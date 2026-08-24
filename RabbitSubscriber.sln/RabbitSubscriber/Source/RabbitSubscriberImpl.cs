@@ -292,7 +292,19 @@ public class RabbitSubscriber<T> : AbstractSubscriber<T>
                 logger.Log(LogLevel.Trace)(" [Received-Thread:{ThreadID}] Message with delivery tag: {Tag}", Environment.CurrentManagedThreadId, ea.DeliveryTag);
 
                 var body = ea.Body.ToArray();
-                var message = JsonSerializer.Deserialize<T>(body);
+
+                T? message;
+                try
+                {
+                    message = JsonSerializer.Deserialize<T>(body);    
+                }
+                catch (JsonException e)
+                {
+                    // Deserialization exception is a final exception and removes the message from the queue.
+                    logger.LogException(LogLevel.Error)(e, "Discarding unparseable message with id: {messageId} and tag: {Tag}", ea.BasicProperties.MessageId, ea.DeliveryTag);
+                    await channel!.BasicNackAsync(deliveryTag: ea.DeliveryTag, multiple: false, requeue: false);
+                    return;
+                }   
 
                 var success = await callback(message);
                 if (success)
@@ -305,13 +317,7 @@ public class RabbitSubscriber<T> : AbstractSubscriber<T>
                     logger.Log(LogLevel.Trace)(" [Rejecting and requeing] Message with delivery tag: {Tag}", ea.DeliveryTag);
                     await channel!.BasicNackAsync(deliveryTag: ea.DeliveryTag, multiple: false, requeue: true);
                 }
-            }
-            catch (JsonException e)
-            {
-                // Deserialization exception is a final exception and removes the message from the queue.
-                logger.LogException(LogLevel.Error)(e, "Discarding unparseable message with id: {messageId} and tag: {Tag}", ea.BasicProperties.MessageId, ea.DeliveryTag);
-                await channel!.BasicNackAsync(deliveryTag: ea.DeliveryTag, multiple: false, requeue: false);
-            }
+            }            
             catch (UnauthorizedAccessException e)
             {
                 // Unauthorized exception is a final exception and removes the message from the queue hopefully to a DLQ.
