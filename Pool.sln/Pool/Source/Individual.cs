@@ -22,7 +22,8 @@ where T : class, IDisposable
 {
 
     private WeakReference? owner;
-    public bool IsDisposed { get; protected set; }
+    private int isValueDisposed = 0;
+    public bool IsDisposed { get; private set; }
 
     /// <summary>
     /// A Stalled individual is not working properly and will not be reclaimed to the pool.
@@ -55,13 +56,23 @@ where T : class, IDisposable
         return value;
     }
 
-    protected internal void DisposeValue(bool disposing)
+    /// <summary>
+    /// Ends the life of this individual, instead of returning it to the pool.
+    /// </summary>
+    protected internal async ValueTask DisposeValueAsync()
     {
-        if (disposing)
-        {
-            IsDisposed = true;
-            value?.Dispose();
-        }
+        if (Interlocked.Exchange(ref isValueDisposed, 1) == 1) return;
+        IsDisposed = true;
+        await CloseValueAsync();
+    }
+
+    /// <summary>
+    /// Disposes the value. Override it if the value needs something else to be closed gracefully. It is called only once.
+    /// </summary>
+    protected virtual async ValueTask CloseValueAsync()
+    {
+        if (value is IAsyncDisposable asyncDisposable) await asyncDisposable.DisposeAsync();
+        else value?.Dispose();
     }
 
     public async ValueTask DisposeAsync()
@@ -71,7 +82,7 @@ where T : class, IDisposable
         if (!isPoolExists)
         {
             // There is no more pool holding this individual.
-            DisposeValue(true);
+            await DisposeValueAsync();
         }
         GC.SuppressFinalize(this);
     }

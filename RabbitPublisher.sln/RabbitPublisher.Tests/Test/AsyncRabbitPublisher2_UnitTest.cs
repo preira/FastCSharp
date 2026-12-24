@@ -2,6 +2,7 @@ using FastCSharp.RabbitPublisher.Impl;
 using FastCSharp.RabbitPublisher.Common;
 using FastCSharp.RabbitCommon;
 using FastCSharp.Observability;
+using FastCSharp.Pool;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Xunit;
@@ -179,6 +180,21 @@ public class AsyncRabbitPublisherTests
         var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         var report = await publisher.ReportHealthStatusAsync();
         Assert.Equal(HealthStatus.Healthy, report.Status);
+    }
+
+    [Fact]
+    public async Task ConnectionPool_DisposeDoesNotWaitForeverForTheBroker()
+    {
+        var connection = new Mock<IConnection>();
+        connection.Setup(c => c.IsOpen).Returns(true);
+        connection.Setup(c => c.CloseAsync(It.IsAny<ushort>(), It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .Returns(new TaskCompletionSource().Task);
+        var pool = new AsyncPool<RabbitConnection, IConnection>(
+            () => Task.FromResult(new RabbitConnection(connection.Object, loggerFactory)), loggerFactory, new PoolConfig { MinSize = 1, MaxSize = 1 });
+        await (await pool.BorrowAsync(this)).DisposeAsync();
+
+        await pool.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        connection.Verify(c => c.DisposeAsync(), Times.Once);
     }
 
     [Fact]

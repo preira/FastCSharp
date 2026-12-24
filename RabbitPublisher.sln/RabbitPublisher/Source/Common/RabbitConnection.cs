@@ -8,6 +8,7 @@ namespace FastCSharp.RabbitPublisher.Common;
 internal class RabbitConnection : Individual<IConnection>, IRabbitConnection
 {
     public bool IsOpen => connection.IsOpen;
+    private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);
     private readonly IConnection connection;
     private PoolConfig PoolConfig { get; }
     private readonly ConcurrentDictionary<Tuple<string, string?, string?>, AsyncPool<RabbitChannel, IChannel>> channelsPools;
@@ -37,28 +38,15 @@ internal class RabbitConnection : Individual<IConnection>, IRabbitConnection
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
 
-        AsyncPool<RabbitChannel, IChannel>? pool;
-        bool poolExists = channelsPools.TryGetValue(Tuple.Create(exchangeName, queue, routingKey), out pool);
-
-        if(!poolExists)
+        var pool = channelsPools.GetOrAdd(Tuple.Create(exchangeName, queue, routingKey), _ =>
         {
-            if(logger.IsEnabled(LogLevel.Debug))
-            {
-                logger.LogDebug("Channel pool for exchange '{ExchangeName}' and queue '{Queue}' does not exist. Creating new pool.", exchangeName, queue);
-            }
-
-            pool = new AsyncPool<RabbitChannel, IChannel>(
+            logger.LogDebug("Creating a channel pool for exchange '{ExchangeName}' and queue '{Queue}'.", exchangeName, queue);
+            return new AsyncPool<RabbitChannel, IChannel>(
                 async () => await CreateAsync(exchangeName, queue, routingKey),
                 LoggerFactory,
                 PoolConfig
             );
-            channelsPools.TryAdd(Tuple.Create(exchangeName, queue, routingKey), pool);
-        }
-
-        if(pool == null)
-        {
-            throw new InvalidOperationException("FastCSharp could not create a new channel.");
-        }
+        });
 
         return await pool.BorrowAsync(owner);
     }
@@ -77,20 +65,31 @@ internal class RabbitConnection : Individual<IConnection>, IRabbitConnection
         return new RabbitChannel(channel, exchangeName, queue, routingKey);
     }
 
+    /// <summary>
+    /// Closes the channels and then the connection, waiting for the broker to acknowledge it.
+    /// Otherwise the broker may see it as a connection loss.
+    /// </summary>
     public async Task CloseAsync() 
     {
-        channelsPools.ToList().ForEach(e => e.Value.Dispose());
+        await Task.WhenAll(channelsPools.Values.Select(async pool => await pool.DisposeAsync()));
         channelsPools.Clear();
-        if(connection?.IsOpen ?? false)
+        if(connection.IsOpen)
         {
             await connection.CloseAsync();
         }
     } 
 
-    public async Task DisposeValue() 
+    protected override async ValueTask CloseValueAsync() 
     {
-        await CloseAsync();
-        connection?.Dispose();
-        IsDisposed = true;
+        try
+        {
+            // An unresponsive broker must not prevent the application from stopping.
+            await CloseAsync().WaitAsync(CloseTimeout);
+        }
+        catch (Exception e)
+        {
+            logger.LogWarning(e, "Could not close the connection gracefully.");
+        }
+        await connection.DisposeAsync();
     }
 }

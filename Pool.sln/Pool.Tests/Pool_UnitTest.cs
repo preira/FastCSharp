@@ -558,6 +558,34 @@ public class Pool_UnitTest
         Assert.InRange(pool.Count, 1, 10);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DisposeWaitsForTheValuesToCloseOnce(bool asyncDispose)
+    {
+        var closed = 0;
+        var pool = new AsyncPool<SlowItem, Int>(
+            () => Task.FromResult(new SlowItem(async () => { await Task.Delay(100); Interlocked.Increment(ref closed); })),
+            TestLoggerFactory,
+            new PoolConfig { MinSize = 3, MaxSize = 3 });
+        var available = await pool.BorrowAsync(this);
+        var inUse = await pool.BorrowAsync(this);
+        await available.DisposeAsync();
+
+        if (asyncDispose) await pool.DisposeAsync(); else pool.Dispose();
+        await pool.DisposeAsync();
+        Assert.Equal(1, closed);
+
+        await inUse.DisposeAsync();
+        await inUse.DisposeAsync();
+        Assert.Equal(2, closed);
+    }
+
+    private class SlowItem(Func<Task> close) : Individual<Int>(new Int())
+    {
+        protected override async ValueTask CloseValueAsync() => await close();
+    }
+
 }
 
 class Item : Individual<Int>
@@ -578,7 +606,7 @@ class Item : Individual<Int>
 
     public void DisposeValue()
     {
-        DisposeValue(true);
+        DisposeValueAsync().AsTask().Wait();
     }
 }
 class Int : IDisposable

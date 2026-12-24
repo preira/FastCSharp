@@ -19,6 +19,8 @@ auth_oauth2.resource_server_id = rabbitmq
 auth_oauth2.default_key = test
 auth_oauth2.signing_keys.test = /etc/rabbitmq/test-key.pem
 collect_statistics_interval = 1000
+log.exchange = true
+log.exchange.level = warning
 CONF
     echo '[rabbitmq_management,rabbitmq_auth_backend_oauth2].' > "$keys/enabled_plugins"
     docker create --name "$name" -p 127.0.0.1:45672:5672 -p 127.0.0.1:45673:15672 rabbitmq:4-management > /dev/null

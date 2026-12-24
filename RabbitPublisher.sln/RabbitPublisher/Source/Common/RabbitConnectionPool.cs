@@ -52,4 +52,6 @@ internal sealed class RabbitConnectionPool : IRabbitConnectionPool
     public Task<IHealthReport> ReportHealthStatusAsync() => pool.ReportHealthStatusAsync();
 
     public void Dispose() => pool.Dispose();
+
+    public ValueTask DisposeAsync() => pool.DisposeAsync();
 }

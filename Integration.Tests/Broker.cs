@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Configuration;
 using RabbitMQ.Client;
+using RabbitMQ.Client.Events;
 using Xunit;
 
 namespace FastCSharp.Integration.Tests;
@@ -118,6 +119,34 @@ public static class Broker
         """;
         return new ConfigurationBuilder().AddJsonStream(new MemoryStream(Encoding.UTF8.GetBytes(json))).Build();
     }
+}
+
+/// <summary>
+/// Listens to the warnings and errors that the broker writes to its log.
+/// </summary>
+public sealed class BrokerWarnings(IConnection connection) : IAsyncDisposable
+{
+    public ConcurrentQueue<string> Messages { get; } = new();
+
+    public static async Task<BrokerWarnings> ListenAsync()
+    {
+        var factory = new ConnectionFactory { HostName = "127.0.0.1", Port = 45672 };
+        var listener = new BrokerWarnings(await factory.CreateConnectionAsync("broker-warnings"));
+        var channel = await listener.connection.CreateChannelAsync();
+        var queue = (await channel.QueueDeclareAsync()).QueueName;
+        await channel.QueueBindAsync(queue, "amq.rabbitmq.log", "#");
+        var consumer = new AsyncEventingBasicConsumer(channel);
+        consumer.ReceivedAsync += (_, message) =>
+        {
+            listener.Messages.Enqueue(Encoding.UTF8.GetString(message.Body.Span));
+            return Task.CompletedTask;
+        };
+        await channel.BasicConsumeAsync(queue, autoAck: true, consumer);
+        return listener;
+    }
+
+    private readonly IConnection connection = connection;
+    public ValueTask DisposeAsync() => connection.DisposeAsync();
 }
 
 /// <summary>

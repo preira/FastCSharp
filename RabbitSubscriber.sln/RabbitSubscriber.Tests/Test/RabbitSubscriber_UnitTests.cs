@@ -415,6 +415,23 @@ public class RabbitSubscriber_UnitTest
     }
 
     [Fact]
+    public async Task Test_DisposeDoesNotWaitForeverForTheBroker()
+    {
+        var channel = new Mock<IChannel>();
+        channel.Setup(c => c.IsOpen).Returns(true);
+        var connection = new Mock<IConnection>();
+        connection.Setup(c => c.IsOpen).Returns(true);
+        connection.Setup(c => c.CreateChannelAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(channel.Object);
+        using var brokerAnswers = new ManualResetEventSlim();
+        connection.Setup(c => c.Dispose()).Callback(() => brokerAnswers.Wait());
+        var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        await subscriber.RegisterAsync(_ => Task.FromResult(true));
+
+        await Task.Run(subscriber.Dispose).WaitAsync(TimeSpan.FromSeconds(10));
+        brokerAnswers.Set();
+    }
+
+    [Fact]
     public async Task Test_DisposeStopsRetrying()
     {
         var subscriber = new RabbitSubscriber<string>(

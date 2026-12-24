@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace FastCSharp.RabbitPublisher.Common;
 
-public interface IRabbitConnectionPool : IDisposable, IHealthReporter
+public interface IRabbitConnectionPool : IDisposable, IAsyncDisposable, IHealthReporter
 {
     Task<IRabbitConnection> GetConnectionAsync(object owner);
 

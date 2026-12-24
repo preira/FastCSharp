@@ -8,7 +8,7 @@ namespace FastCSharp.Pool;
 
 public delegate Task<T> CreateAsync<T>();
 
-public class AsyncPool<T, K>  : IReturnable<K>, IAsyncPool<T>, IDisposable
+public class AsyncPool<T, K>  : IReturnable<K>, IAsyncPool<T>, IDisposable, IAsyncDisposable
 where T : Individual<K>, IAsyncDisposable
 where K : class, IDisposable
 {
@@ -123,9 +123,9 @@ where K : class, IDisposable
 
             isLockAcquired = await _lock.WaitAsync(lockDefaultTimeout);
 
-            if (count >= MaxSize)
+            if (disposed || count >= MaxSize)
             {
-                individual.DisposeValue(true);
+                await individual.DisposeValueAsync();
                 return false;
             }
 
@@ -266,7 +266,7 @@ where K : class, IDisposable
                     Interlocked.Decrement(ref count);
                 }
                 // Else it is not in the inUse list, it is not a valid connection and should be terminated without updating counters.
-                individual.DisposeValue(true);
+                // In both cases it isn't returned, and disposes its value outside of this lock.
 
                 stats?.PoolDisposed();
 
@@ -342,28 +342,20 @@ where K : class, IDisposable
         }
     }
 
-    protected virtual void Dispose(bool disposing)
+    /// <summary>
+    /// Disposes the available individuals and waits for them to close. 
+    /// The ones in use are disposed when their owners return them.
+    /// </summary>
+    public async ValueTask DisposeAsync()
     {
-        if (disposed) return;
-        var isLockAcquired = false;
+        List<Individual<K>> individuals = new();
+        var isLockAcquired = await _lock.WaitAsync(lockDefaultTimeout);
         try
         {
-            isLockAcquired = _lock.Wait(lockDefaultTimeout);
-
-            if (disposing)
-            {
-                // dispose managed state (managed objects)
-                disposed = true;
-                foreach (var individual in available)
-                {
-                    individual.DisposeValue(true);
-                }
-                foreach (var key in inUse.Keys)
-                {
-                    inUse.TryRemove(key, out _);
-                }
-            }
-
+            if (disposed) return;
+            disposed = true;
+            while (available.TryDequeue(out var individual)) individuals.Add(individual);
+            inUse.Clear();
         }
         finally
         {
@@ -372,12 +364,28 @@ where K : class, IDisposable
                 _lock.Release();
             }
         }
+
+        await Task.WhenAll(individuals.Select(async individual =>
+        {
+            try
+            {
+                await individual.DisposeValueAsync();
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Error disposing an individual.");
+            }
+        }));
+        GC.SuppressFinalize(this);
     }
 
+    /// <summary>
+    /// Prefer DisposeAsync: this blocks the thread until all the available individuals are closed.
+    /// </summary>
     public void Dispose()
     {
-        // Do not change this code. Put cleanup code in 'Dispose(bool disposing)' method
-        Dispose(disposing: true);
+        // In another thread, to avoid a deadlock if the caller has a synchronization context.
+        Task.Run(async () => await DisposeAsync()).GetAwaiter().GetResult();
         GC.SuppressFinalize(this);
     }
 

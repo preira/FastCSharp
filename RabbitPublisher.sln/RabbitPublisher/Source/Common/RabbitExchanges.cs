@@ -9,7 +9,7 @@ internal record RabbitExchange(ExchangeConfig Config, TimeSpan Timeout, string P
 /// <summary>
 /// Finds an exchange and the connection pool to reach it. There is a pool for each configured publisher.
 /// </summary>
-internal sealed class RabbitExchanges : IDisposable
+internal sealed class RabbitExchanges : IDisposable, IAsyncDisposable
 {
     private readonly Dictionary<string, RabbitExchange> exchanges = new();
     public IEnumerable<RabbitExchange> All => exchanges.Values;
@@ -38,6 +38,10 @@ internal sealed class RabbitExchanges : IDisposable
 
     public void Dispose()
     {
-        foreach (var pool in exchanges.Values.Select(e => e.Pool).Distinct()) pool.Dispose();
+        foreach (var pool in Pools) pool.Dispose();
     }
+
+    public async ValueTask DisposeAsync() => await Task.WhenAll(Pools.Select(async pool => await pool.DisposeAsync()));
+
+    private IEnumerable<IRabbitConnectionPool> Pools => exchanges.Values.Select(e => e.Pool).Distinct();
 }

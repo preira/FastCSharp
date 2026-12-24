@@ -187,6 +187,26 @@ public class Rabbit_IntegrationTest
     }
 
     [IntegrationFact]
+    public async Task ConnectionsAreClosedGracefully()
+    {
+        await Broker.DeclareAsync("close");
+        await using var warnings = await BrokerWarnings.ListenAsync();
+
+        for (var i = 0; i < 20; i++)
+        {
+            var services = Services(Broker.Configuration("close"));
+            var received = await Consume(services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q"));
+            Assert.True(await Publish(services, "SALES", i));
+            await Received(received, i);
+            // Both ways of stopping an application.
+            if (i % 2 == 0) await services.DisposeAsync(); else services.Dispose();
+        }
+
+        await Task.Delay(1000);
+        Assert.DoesNotContain(warnings.Messages, m => m.Contains("unexpectedly closed") || m.Contains("close-"));
+    }
+
+    [IntegrationFact]
     public async Task CircuitBreakerPausesAndResumesTheSubscriber()
     {
         await Broker.DeclareAsync("breaker");

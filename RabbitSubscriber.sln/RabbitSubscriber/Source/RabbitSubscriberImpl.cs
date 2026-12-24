@@ -73,6 +73,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
     }
 
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);
     // Allows only one thread to connect or register at a time.
     private readonly SemaphoreSlim connectionLock = new(1, 1);
     private readonly CancellationTokenSource disposing = new();
@@ -317,8 +318,13 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
             {
                 this.disposing.Cancel();
                 // dispose managed state (managed objects)
-                channel?.Dispose();
-                connection?.Dispose();
+                // An unresponsive broker must not prevent the application from stopping.
+                var isClosed = Task.Run(() =>
+                {
+                    channel?.Dispose();
+                    connection?.Dispose();
+                }).Wait(CloseTimeout);
+                if (!isClosed) logger.LogWarning("Could not close the connection gracefully.");
             }
         }
     }
