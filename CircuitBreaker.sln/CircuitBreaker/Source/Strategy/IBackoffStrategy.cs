@@ -3,7 +3,7 @@ namespace FastCSharp.Circuit.Breaker;
 /// <summary>
 /// Interface for different Backoff Strategies.
 /// </summary>
-public interface IBackoffStrategy
+internal interface IBackoffStrategy
 {
     /// <summary>
     /// Get the backoff duration according to the backoff strategy.

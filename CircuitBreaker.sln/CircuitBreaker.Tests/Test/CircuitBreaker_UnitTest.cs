@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace Circuit_Breaker.Tests;
 
-public static class Util
+internal static class Util
 {
     static TimeSpan increment = new TimeSpan(1000); // 1000 x 100 nano = 100 micro 
     public readonly static TimeSpan _millisec_backoff = TimeSpan.FromMilliseconds(5);

@@ -3,7 +3,6 @@ using FastCSharp.RabbitPublisher.Common;
 using FastCSharp.RabbitCommon;
 using FastCSharp.Observability;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using Moq;
 using Xunit;
 using RabbitMQ.Client.Exceptions;
@@ -17,41 +16,33 @@ public class AsyncRabbitPublisherTests
     private readonly Mock<IRabbitConnectionPool> poolMock = new();
     private readonly TestLogger logger = new();
     private readonly TestLoggerFactory loggerFactory;
-    private readonly RabbitPublisherConfig config;
-    private readonly IOptions<RabbitPublisherConfig> options;
+    private readonly RabbitExchanges exchanges;
 
     public AsyncRabbitPublisherTests()
     {
-        config = new RabbitPublisherConfig
+        var publisher = new RabbitPublisherConfig
         {
             Timeout = TimeSpan.FromSeconds(1),
-            Exchanges = new Dictionary<string, ExchangeConfig?>
+            Exchanges = new Dictionary<string, ExchangeConfig>
             {
                 { "ex", new ExchangeConfig { Name = "ex", Queues = new Dictionary<string, string?> { { "q", "q" } }, RoutingKeys = new List<string> { "rk" } } }
             }
         };
-        options = Options.Create(config);
+        exchanges = new RabbitExchanges(new RabbitConfig { Publishers = { publisher } }, _ => poolMock.Object);
         loggerFactory = new(logger);
     }
 
     [Fact]
-    public void Constructor_WithOptions_SetsProperties()
+    public void Constructor()
     {
-        var publisher = new AsyncRabbitPublisher<string>(poolMock.Object, loggerFactory, options);
-        Assert.NotNull(publisher);
-    }
-
-    [Fact]
-    public void Constructor_WithConfig_SetsProperties()
-    {
-        var publisher = new AsyncRabbitPublisher<string>(poolMock.Object, loggerFactory, config);
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         Assert.NotNull(publisher);
     }
 
     [Fact]
     public void ForExchange_ValidExchange_Succeeds()
     {
-        var publisher = new AsyncRabbitPublisher<string>(poolMock.Object, loggerFactory, options);
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         var result = publisher.ForExchange("ex");
         Assert.Same(publisher, result);
     }
@@ -59,14 +50,14 @@ public class AsyncRabbitPublisherTests
     [Fact]
     public void ForExchange_InvalidExchange_Throws()
     {
-        var publisher = new AsyncRabbitPublisher<string>(poolMock.Object, loggerFactory, options);
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         Assert.Throws<KeyNotFoundException>(() => publisher.ForExchange("invalid"));
     }
 
     [Fact]
     public void ForQueue_ValidQueue_Succeeds()
     {
-        var publisher = new AsyncRabbitPublisher<string>(poolMock.Object, loggerFactory, options);
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         publisher.ForExchange("ex");
         var result = publisher.ForQueue("q");
         Assert.Same(publisher, result);
@@ -75,7 +66,7 @@ public class AsyncRabbitPublisherTests
     [Fact]
     public void ForQueue_InvalidQueue_Throws()
     {
-        var publisher = new AsyncRabbitPublisher<string>(poolMock.Object, loggerFactory, options);
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         publisher.ForExchange("ex");
         Assert.Throws<KeyNotFoundException>(() => publisher.ForQueue("invalid"));
     }
@@ -83,7 +74,7 @@ public class AsyncRabbitPublisherTests
     [Fact]
     public void ForRouting_ValidKey_Succeeds()
     {
-        var publisher = new AsyncRabbitPublisher<string>(poolMock.Object, loggerFactory, options);
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         publisher.ForExchange("ex");
         var result = publisher.ForRouting("rk");
         Assert.Same(publisher, result);
@@ -92,9 +83,16 @@ public class AsyncRabbitPublisherTests
     [Fact]
     public void ForRouting_InvalidKey_Throws()
     {
-        var publisher = new AsyncRabbitPublisher<string>(poolMock.Object, loggerFactory, options);
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         publisher.ForExchange("ex");
         Assert.Throws<ArgumentException>(() => publisher.ForRouting("invalid"));
+    }
+
+    [Fact]
+    public async Task PublishAsync_WithoutExchange_Throws()
+    {
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => publisher.PublishAsync("msg"));
     }
 
     [Fact]
@@ -111,7 +109,7 @@ public class AsyncRabbitPublisherTests
 
         poolMock.Setup(p => p.GetConnectionAsync(It.IsAny<object>())).ReturnsAsync(connMock.Object);
 
-        var publisher = new AsyncRabbitPublisher<string>(poolMock.Object, loggerFactory, options);
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         publisher.ForExchange("ex").ForQueue("q").ForRouting("rk");
         var result = await publisher.PublishAsync("msg");
         Assert.True(result);
@@ -132,7 +130,7 @@ public class AsyncRabbitPublisherTests
 
         poolMock.Setup(p => p.GetConnectionAsync(It.IsAny<object>())).ReturnsAsync(connMock.Object);
 
-        var publisher = new AsyncRabbitPublisher<string>(poolMock.Object, loggerFactory, options);
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         publisher.ForExchange("ex").ForQueue("q").ForRouting("rk");
         var result = await publisher.PublishAsync("msg");
         Assert.False(result);
@@ -153,7 +151,7 @@ public class AsyncRabbitPublisherTests
 
         poolMock.Setup(p => p.GetConnectionAsync(It.IsAny<object>())).ReturnsAsync(connMock.Object);
 
-        var publisher = new AsyncRabbitPublisher<string>(poolMock.Object, loggerFactory, options);
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         publisher.ForExchange("ex").ForQueue("q").ForRouting("rk");
         var result = await publisher.PublishAsync(new[] { "a", "b" });
         Assert.True(result);
@@ -162,7 +160,7 @@ public class AsyncRabbitPublisherTests
     [Fact]
     public void Dispose_CanBeCalledMultipleTimes()
     {
-        var publisher = new AsyncRabbitPublisher<string>(poolMock.Object, loggerFactory, options);
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         publisher.Dispose();
         publisher.Dispose();
         Assert.True(true); // No exception means success
@@ -178,7 +176,7 @@ public class AsyncRabbitPublisherTests
         poolMock.Setup(p => p.GetConnectionAsync(It.IsAny<object>())).ReturnsAsync(connMock.Object);
         poolMock.Setup(p => p.ReportHealthStatusAsync()).ReturnsAsync(new HealthReport("pool", HealthStatus.Healthy));
 
-        var publisher = new AsyncRabbitPublisher<string>(poolMock.Object, loggerFactory, options);
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         var report = await publisher.ReportHealthStatusAsync();
         Assert.Equal(HealthStatus.Healthy, report.Status);
     }
@@ -190,7 +188,7 @@ public class AsyncRabbitPublisherTests
         poolMock.Setup(p => p.GetConnectionAsync(It.IsAny<object>())).ReturnsAsync(connectionMock.Object);
         poolMock.Setup(p => p.ReportHealthStatusAsync()).ReturnsAsync(new HealthReport("pool", HealthStatus.Healthy));
 
-        var publisher = new AsyncRabbitPublisher<string>(poolMock.Object, loggerFactory, options);
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         var report = await publisher.ReportHealthStatusAsync();
         Assert.Equal(HealthStatus.Unhealthy, report.Status);
     }

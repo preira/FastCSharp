@@ -1,3 +1,5 @@
+using FastCSharp.Exceptions;
+
 namespace FastCSharp.Circuit.Breaker;
 
 /// <summary>
@@ -6,94 +8,107 @@ namespace FastCSharp.Circuit.Breaker;
 public class CircuitBreakerConfig
 {
     public const string SectionName = "CircuitBreaker";
-    /// <summary>
-    /// The type of circuit breaker to use. 
-    /// </summary>
-    /// <value></value>
-    public string? Type { get; set; }
 
     /// <summary>
-    /// The Breaker Strategy to be used to open the circuit.
+    /// CircuitBreaker (default), BlockingCircuitBreaker or EventDrivenCircuitBreaker. 
     /// </summary>
-    public BreakerStrategyConfig? BreakerStrategy { get; set; }
+    public string Type { get; set; } = CircuitBreaker.TypeName;
 
     /// <summary>
-    /// /// The Backoff Strategy to be used on open circuit.
+    /// Set to false to disable the circuit breaker: the circuit never opens. Strategy and Backoff may then be omitted.
     /// </summary>
-    /// <value></value>
-    public BackoffStrategyConfig? BackoffStrategy { get; set; }
+    public bool Enabled { get; set; } = true;
+    public BreakerStrategyConfig? Strategy { get; set; }
+    public BackoffStrategyConfig? Backoff { get; set; }
+
+    internal ICircuitBreaker NewCircuitBreaker()
+    {
+        BreakerStrategy strategy = !Enabled 
+            ? new NeverOpenBreakerStrategy() 
+            : Required(Strategy, nameof(Strategy)).NewStrategy(Required(Backoff, nameof(Backoff)).NewBackoff());
+        return Type switch
+        {
+            CircuitBreaker.TypeName => new CircuitBreaker(strategy),
+            BlockingCircuitBreaker.TypeName => new BlockingCircuitBreaker(strategy),
+            EventDrivenCircuitBreaker.TypeName => new EventDrivenCircuitBreaker(strategy),
+            _ => throw new IncorrectInitializationException($"Circuit breaker type '{Type}' not found.")
+        };
+    }
+
+    internal static T Required<T>(T? value, string name) => 
+        value ?? throw new IncorrectInitializationException($"Circuit breaker configuration is missing the setting '{name}'.");
 }
 
 /// <summary>
-/// Breaker Strategy Configuration.
+/// When to open the circuit.
 /// </summary>
 public class BreakerStrategyConfig
 {
-    public const string SectionName = "Strategy";
-    /// <summary>
-    /// The type of breaker strategy to use.
-    /// </summary>
-    public string? Type { get; set; }
-}
+    public const string FailureThreshold = "FailureThresholdStrategy";
 
-/// <summary>
-/// Breaker Strategy Configuration.
-/// </summary>
-public class FailureThresholdStrategyConfig : BreakerStrategyConfig
-{
-    public new const string SectionName = "FailureThresholdStrategy";
     /// <summary>
-    /// The number of failures before opening the circuit.
+    /// FailureThresholdStrategy (default).
+    /// </summary>
+    public string Type { get; set; } = FailureThreshold;
+
+    /// <summary>
+    /// The number of consecutive failures to tolerate: the circuit opens on the next one.
     /// </summary>
     public int? Threshold { get; set; }
+
+    /// <summary>
+    /// Whether to open the circuit on the first exception that isn't a <see cref="CircuitException"/>.
+    /// </summary>
+    public bool OpenImmediately { get; set; }
+
+    internal BreakerStrategy NewStrategy(IBackoffStrategy backoff) => Type switch
+    {
+        FailureThreshold => new FailuresThresholdBreakerStrategy(
+            (int)CircuitBreakerConfig.Required(Threshold, "Strategy:Threshold")!, backoff, OpenImmediately),
+        _ => throw new IncorrectInitializationException($"Circuit breaker strategy type '{Type}' not found.")
+    };
 }
 
 /// <summary>
-/// Backoff Strategy Configuration.
+/// For how long to keep the circuit open.
 /// </summary>
 public class BackoffStrategyConfig
 {
-    public const string SectionName = "Backoff";
     /// <summary>
-    /// The type of backoff strategy to use.
+    /// FixedBackoff, IncrementalBackoff, RandomBackoff or RandomIncrementalBackoff.
     /// </summary>
     public string? Type { get; set; }
-}
 
-public class FixedBackoffConfig : BackoffStrategyConfig
-{
-    public new const string SectionName = "FixedBackoff";
     /// <summary>
-    /// The duration of the backoff.
+    /// The duration of a FixedBackoff.
     /// </summary>
     public TimeSpan? Duration { get; set; }
-}
 
-public class IncrementalBackoffConfig : BackoffStrategyConfig
-{
-    public new const string SectionName = "IncrementalBackoff";
     /// <summary>
-    /// The duration of the initial backoff.
+    /// The initial duration of all the other types.
     /// </summary>
     public TimeSpan? MinBackoff { get; set; }
 
     /// <summary>
-    /// The increment of the backoff.
+    /// What to add to MinBackoff. For the random types, it is the maximum to add each time.
     /// </summary>
-    /// <value></value>
-    /// <remarks>
-    /// The increment is added to the duration for each request.
-    /// </remarks>
     public TimeSpan? Increment { get; set; }
 
-
     /// <summary>
-    /// The maximum number of increments to be added to the duration.
+    /// How many times the incremental types may add the increment.
     /// </summary>
-    /// <value></value>
-    /// <remarks>
-    /// The maximum number of increments to be added to the duration.
-    /// </remarks>
-    public long? MaxIncrements { get; set; }
-}
+    public long MaxIncrements { get; set; } = 100;
 
+    internal IBackoffStrategy NewBackoff() => Type switch
+    {
+        nameof(FixedBackoff) => new FixedBackoff(Required(Duration, nameof(Duration))),
+        nameof(IncrementalBackoff) => new IncrementalBackoff(Min, Step, MaxIncrements),
+        nameof(RandomBackoff) => new RandomBackoff(Min, Step),
+        nameof(RandomIncrementalBackoff) => new RandomIncrementalBackoff(Min, Step, MaxIncrements),
+        _ => throw new IncorrectInitializationException($"Circuit breaker backoff type '{Type}' not found.")
+    };
+
+    private TimeSpan Min => Required(MinBackoff, nameof(MinBackoff));
+    private TimeSpan Step => Required(Increment, nameof(Increment));
+    private static TimeSpan Required(TimeSpan? value, string name) => (TimeSpan)CircuitBreakerConfig.Required(value, $"Backoff:{name}")!;
+}

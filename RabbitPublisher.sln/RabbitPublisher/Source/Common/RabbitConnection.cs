@@ -1,4 +1,3 @@
-using FastCSharp.RabbitCommon;
 using RabbitMQ.Client;
 using Microsoft.Extensions.Logging;
 using FastCSharp.Pool;
@@ -6,7 +5,7 @@ using System.Collections.Concurrent;
 
 namespace FastCSharp.RabbitPublisher.Common;
 
-public class RabbitConnection : Individual<IConnection>, IRabbitConnection
+internal class RabbitConnection : Individual<IConnection>, IRabbitConnection
 {
     public bool IsOpen => connection.IsOpen;
     private readonly IConnection connection;

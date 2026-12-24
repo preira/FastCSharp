@@ -3,7 +3,7 @@ namespace FastCSharp.Circuit.Breaker;
 /// <summary>
 /// Circuit breaker implementations need to extend from this class in order to profit from BreakerStrategy implementations.
 /// </summary>
-public abstract class Breaker
+internal abstract class Breaker
 {
     protected BreakerStrategy Strategy { get; private set; }
     abstract public bool Open(TimeSpan duration);

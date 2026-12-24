@@ -1,7 +1,9 @@
 using FastCSharp.Pool;
 using RabbitMQ.Client;
 
-namespace FastCSharp.RabbitCommon;
+
+namespace FastCSharp.RabbitPublisher.Common;
+
 public interface IRabbitChannel : IAsyncDisposable
 {
     /// <summary>
@@ -28,7 +30,7 @@ public interface IRabbitChannel : IAsyncDisposable
 }
 
 /// <inheritdoc/>
-public class RabbitChannel : Individual<IChannel>, IRabbitChannel
+internal class RabbitChannel : Individual<IChannel>, IRabbitChannel
 {
     private readonly string exchangeName;
     private readonly string? routingKey;

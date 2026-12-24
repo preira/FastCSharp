@@ -1,4 +1,3 @@
-using FastCSharp.RabbitCommon;
 using FastCSharp.Pool;
 using FastCSharp.Observability;
 using System.Text.Json;

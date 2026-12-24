@@ -2,7 +2,7 @@ namespace FastCSharp.Circuit.Breaker;
 
 // create a circuit breaker that is Event driven, based on the AbstractBreaker class. 
 // It should be able to be used as a decorator for any method that returns a value or void.
-public class EventDrivenCircuitBreaker : CircuitBreaker
+internal class EventDrivenCircuitBreaker : AbstractBreaker, IEventDrivenCircuitBreaker
 {
     public const string TypeName = "EventDrivenCircuitBreaker";
     private TimeSpan _duration;
@@ -51,10 +51,7 @@ public class EventDrivenCircuitBreaker : CircuitBreaker
         return didItChange;
     }
 
-    /// <summary>
-    /// Cancel the backoff and starts the closing of the circuit.
-    /// </summary>
-    /// <returns></returns>
+    /// <inheritdoc/>
     public bool CancelBackoff()
     {
         if (Status != CircuitStatus.CLOSED)

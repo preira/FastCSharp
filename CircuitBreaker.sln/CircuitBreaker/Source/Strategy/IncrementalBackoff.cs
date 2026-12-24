@@ -4,7 +4,7 @@ namespace FastCSharp.Circuit.Breaker;
 /// Incremental backoff strategy adds a time increment to subsequent Duration requests up to maxIncrements times.
 /// The Reset() function resets the Duration back to its initial value. 
 /// </summary>
-public class IncrementalBackoff : IBackoffStrategy
+internal class IncrementalBackoff : IBackoffStrategy
 {
     TimeSpan backoff;
     readonly TimeSpan increment;

@@ -1,9 +1,9 @@
-using Microsoft.Extensions.Configuration;
-using FastCSharp.RabbitPublisher.Common;
-using Microsoft.Extensions.Options;
-using FastCSharp.RabbitPublisher.Injection;
 using FastCSharp.Publisher;
+using FastCSharp.RabbitCommon;
+using FastCSharp.RabbitPublisher.Common;
 using FastCSharp.RabbitPublisher.Impl;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Microsoft.Extensions.DependencyInjection;
 
@@ -12,44 +12,20 @@ namespace Microsoft.Extensions.DependencyInjection;
 /// </summary>
 public static class FrameworkServiceExtension
 {
-    public static void AddRabbitPublisher<TMessage>(this IServiceCollection services, IConfiguration configuration)
+    /// <summary>
+    /// Registers an <see cref="IAsyncPublisher{TMessage}"/>. Call it once per message type.
+    /// </summary>
+    public static void AddRabbitPublisher<TMessage>(
+        this IServiceCollection services, 
+        IConfiguration configuration, 
+        string sectionName = nameof(RabbitConfig))
     {
-        // TO THINK: for having a configuration per message type consider:
-        // services.AddSingleton<IOptions<RabbitPublisherConfig<TMessage>>>
+        services.AddRabbitConfig(configuration, sectionName);
+        services.TryAddSingleton<RabbitExchanges>();
+        // Gives access to the connection pool of an exchange, e.g. for reading its stats.
+        services.TryAddKeyedSingleton<IRabbitConnectionPool>(KeyedService.AnyKey, 
+            (sp, exchange) => sp.GetRequiredService<RabbitExchanges>().Get((string)exchange!).Pool);
 
-        // we must make sure that there in only one configuration per application
-        if (services.All(s => s.ServiceType != typeof(IOptions<RabbitPublisherConfig>)))
-        {
-            services.AddSingleton<IOptions<RabbitPublisherConfig>>(sp => {
-                var section = configuration.GetSection(RabbitOptions.SectionName);
-                RabbitOptions options = new();
-                section.Bind(options.Value);
-                return options;
-            });
-            AddConnecionPool(services);
-        }    
-        AddRabbitPublisher<TMessage>(services);
-    }
-
-    public static void AddRabbitPublisher<TMessage>(this IServiceCollection services, string file)
-    {
-        var configuration = new ConfigurationBuilder()
-            .AddJsonFile(file, true, true)
-            .Build();
-
-        services.AddRabbitPublisher<TMessage>(configuration);
-    }
-
-    private static void AddConnecionPool(IServiceCollection services)
-    {
-        // we must make sure that there is only one connection pool per application
-        if (services.All(s => s.ServiceType != typeof(IRabbitConnectionPool)))
-        {
-            services.AddSingleton<IRabbitConnectionPool, InjectableRabbitConnectionPool>();
-        }
-    }
-    private static void AddRabbitPublisher<TMessage>(IServiceCollection services)
-    {
         services.AddScoped<IAsyncPublisher<TMessage>, AsyncRabbitPublisher<TMessage>>();
     }
 }

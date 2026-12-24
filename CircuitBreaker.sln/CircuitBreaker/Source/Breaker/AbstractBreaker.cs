@@ -2,7 +2,7 @@ using FastCSharp.Observability;
 
 namespace FastCSharp.Circuit.Breaker;
 
-public abstract class AbstractBreaker : Breaker, IHealthReporter
+internal abstract class AbstractBreaker : Breaker, ICircuitBreaker
 {
     protected CircuitStatus Status { get; set; }
     protected DateTime lastOpenTimestamp;
@@ -56,30 +56,83 @@ public abstract class AbstractBreaker : Breaker, IHealthReporter
         return Status == CircuitStatus.OPEN;
     }
 
-    /// <summary>
-    /// Wraps the callback with this circuit breaker.
-    /// </summary>
-    /// <param name="callback">The function to be called when circuit is closed.</param>
-    /// <typeparam name="TResult">The return type for the given callback function</typeparam>
-    /// <returns>The callback return, or throws either any Exception that comes out 
-    /// of the callback call or a OpenCircuitException if the circuit is open.</returns>
-    public abstract Func<TResult> Wrap<TResult>(Func<TResult> callback);
+    public Func<TResult> Wrap<TResult>(Func<TResult> callback)
+    {
+        return () =>
+        {
+            ThrowIfOpen();
+            try
+            {
+                var result = callback();
+                Strategy.RegisterSucess();
+                return result;
+            }
+            catch (Exception e)
+            {
+                RegisterFailure(e);
+                throw;
+            }
+        };
+    }
 
-    public abstract Func<Task<TResult>> WrapAsync<TResult>(Func<Task<TResult>> callback);
+    public Func<TInput, Task<TResult>> WrapAsync<TResult, TInput>(Func<TInput, Task<TResult>> callback)
+    {
+        return async (input) =>
+        {
+            ThrowIfOpen();
+            try
+            {
+                var result = await callback(input);
+                Strategy.RegisterSucess();
+                return result;
+            }
+            catch (Exception e)
+            {
+                RegisterFailure(e);
+                throw;
+            }
+        };
+    }
 
-    public abstract Func<TInput, Task<TResult>> WrapAsync<TResult,TInput>(Func<TInput, Task<TResult>> callback);
+    public Func<Task<TResult>> WrapAsync<TResult>(Func<Task<TResult>> callback)
+    {
+        var wrapped = WrapAsync<TResult, object?>(_ => callback());
+        return () => wrapped(null);
+    }
 
-    /// <summary>
-    /// Simplified version of Wrap<TResult> for methods returning void.
-    /// </summary>
-    /// <param name="callback">The function to be called when circuit is closed.</param>
-    public virtual Func<bool> Wrap(Action callback)
+    public Func<bool> Wrap(Action callback)
     {
         return Wrap(() =>
         {
             callback();
             return true;
         });
+    }
+
+    /// <summary>
+    /// What to do with a call made while the circuit is open, before throwing the OpenCircuitException.
+    /// </summary>
+    protected virtual void OnRejected() { /* fail fast */ }
+
+    private void ThrowIfOpen()
+    {
+        if (IsOpen)
+        {
+            OnRejected();
+            throw new OpenCircuitException();
+        }
+    }
+
+    private void RegisterFailure(Exception e)
+    {
+        if (e is CircuitException)
+        {
+            Strategy.RegisterFailure();
+        }
+        else
+        {
+            Strategy.RegisterUncontrolledFailure();
+        }
     }
 
     public async Task<IHealthReport> ReportHealthStatusAsync()

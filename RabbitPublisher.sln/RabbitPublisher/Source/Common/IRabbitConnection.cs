@@ -1,4 +1,4 @@
-namespace FastCSharp.RabbitCommon;
+namespace FastCSharp.RabbitPublisher.Common;
 
 public interface IRabbitConnection : IAsyncDisposable
 {

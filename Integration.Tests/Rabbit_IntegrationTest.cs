@@ -1,0 +1,251 @@
+using System.Collections.Concurrent;
+using FastCSharp.Circuit.Breaker;
+using FastCSharp.Observability;
+using FastCSharp.Publisher;
+using FastCSharp.Subscriber;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using RabbitMQ.Client;
+using Xunit;
+
+namespace FastCSharp.Integration.Tests;
+
+public record Order(int Id);
+
+public class Rabbit_IntegrationTest
+{
+    private static ServiceProvider Services(IConfiguration configuration, ICredentialsProvider? credentials = null)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddRabbitPublisher<Order>(configuration);
+        services.AddRabbitSubscriber<Order>(configuration, "SALES_Q");
+        services.AddRabbitSubscriber<Order>(configuration, "BILLING_Q");
+        if (credentials != null) services.AddKeyedSingleton("token", credentials);
+        return services.BuildServiceProvider();
+    }
+
+    private static async Task<bool> Publish(IServiceProvider services, string exchange, params int[] ids)
+    {
+        using var scope = services.CreateScope();
+        var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>().ForExchange(exchange).ForRouting("new");
+        return ids.Length == 1 ? await publisher.PublishAsync(new Order(ids[0])) : await publisher.PublishAsync(ids.Select(id => new Order(id)));
+    }
+
+    private static async Task<ConcurrentQueue<int>> Consume(ISubscriber<Order> subscriber)
+    {
+        ConcurrentQueue<int> received = new();
+        await subscriber.RegisterAsync(order => { received.Enqueue(order!.Id); return Task.FromResult(true); });
+        return received;
+    }
+
+    private static Task Received(ConcurrentQueue<int> received, params int[] ids) =>
+        Broker.Eventually(() => Task.FromResult(ids.All(received.Contains)), $"{string.Join(",", ids)} are received");
+
+    [IntegrationFact]
+    public async Task EachVirtualHostGetsItsOwnMessages()
+    {
+        await Broker.DeclareAsync("vhosts");
+        await using var services = Services(Broker.Configuration("vhosts"));
+        var sales = await Consume(services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q"));
+        var billing = await Consume(services.GetRequiredKeyedService<ISubscriber<Order>>("BILLING_Q"));
+
+        Assert.True(await Publish(services, "SALES", 1));
+        Assert.True(await Publish(services, "BILLING", 2));
+        Assert.True(await Publish(services, "SALES", Enumerable.Range(100, 200).ToArray()));
+
+        await Received(sales, [1, .. Enumerable.Range(100, 200)]);
+        await Received(billing, 2);
+        Assert.Equal(201, sales.Count);
+        Assert.Single(billing);
+        await Broker.Eventually(async () => await Broker.MessagesAsync("vhosts") == 0, "every message is acknowledged");
+    }
+
+    [IntegrationFact]
+    public async Task PublishesDirectlyToAQueueAndReportsHealth()
+    {
+        await Broker.DeclareAsync("direct");
+        await using var services = Services(Broker.Configuration("direct"));
+        var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
+        var received = await Consume(subscriber);
+        using var scope = services.CreateScope();
+        var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>();
+
+        var report = await publisher.ReportHealthStatusAsync();
+        Assert.Equal(HealthStatus.Healthy, report.Status);
+        Assert.Equal(2, report.Dependencies.Count);
+        Assert.True(subscriber.IsHealthy);
+
+        Assert.True(await publisher.ForExchange("SALES").ForQueue("Q").PublishAsync(new Order(7)));
+        await Received(received, 7);
+    }
+
+    [IntegrationFact]
+    public async Task FailedMessagesAreRequeuedAndUnparseableOnesDiscarded()
+    {
+        await Broker.DeclareAsync("nack");
+        await using var services = Services(Broker.Configuration("nack"));
+        var attempts = 0;
+        await services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q").RegisterAsync(order =>
+            Interlocked.Increment(ref attempts) switch
+            {
+                1 => throw new InvalidOperationException("try again"),
+                2 => Task.FromResult(false),
+                _ => Task.FromResult(true)
+            });
+
+        await Broker.PublishRawAsync("nack", "this is not json");
+        Assert.True(await Publish(services, "SALES", 1));
+
+        await Broker.Eventually(() => Task.FromResult(attempts == 3), "the message is accepted on the third attempt");
+        await Broker.Eventually(async () => await Broker.MessagesAsync("nack") == 0, "the queue is empty");
+    }
+
+    [IntegrationFact]
+    public async Task ConcurrentResetsAfterAConnectionLossReconnectOnce()
+    {
+        await Broker.DeclareAsync("reset");
+        await using var services = Services(Broker.Configuration("reset"));
+        var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
+        var received = await Consume(subscriber);
+
+        await Broker.CloseConnectionsAsync("reset-sub");
+        await Broker.Eventually(() => Task.FromResult(!subscriber.IsHealthy), "the subscriber notices");
+        await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => subscriber.ResetAsync())).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True(await Publish(services, "SALES", 1));
+        await Received(received, 1);
+        await Broker.Eventually(async () => (await Broker.ConnectionsAsync("reset-sub")).Length > 0, "the new connection is listed");
+        // Give the management API the time to show any other connection.
+        await Task.Delay(3000);
+        Assert.Single(await Broker.ConnectionsAsync("reset-sub"));
+    }
+
+    [IntegrationFact]
+    public async Task ResetWhileConsumingIsHarmless()
+    {
+        await Broker.DeclareAsync("active");
+        await using var services = Services(Broker.Configuration("active"));
+        var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
+        var received = await Consume(subscriber);
+        await Broker.Eventually(async () => (await Broker.ConnectionsAsync("active-sub")).Length == 1, "the connection is listed");
+        var before = await Broker.ConnectionsAsync("active-sub");
+
+        await subscriber.ResetAsync().WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True(await Publish(services, "SALES", 1));
+        await Received(received, 1);
+        await Task.Delay(3000);
+        Assert.Equal(before, await Broker.ConnectionsAsync("active-sub"));
+    }
+
+    [IntegrationFact]
+    public async Task MessageInProgressDuringAReconnectionDoesNotBreakTheNewChannel()
+    {
+        await Broker.DeclareAsync("inflight");
+        await using var services = Services(Broker.Configuration("inflight"));
+        var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
+        ConcurrentQueue<int> done = new();
+        TaskCompletionSource started = new(), release = new();
+        var calls = 0;
+        await subscriber.RegisterAsync(async order =>
+        {
+            // Accept a few messages first, so that delivery tags differ between channels.
+            if (order!.Id == 10 && Interlocked.Increment(ref calls) == 1)
+            {
+                started.SetResult();
+                await release.Task;
+            }
+            done.Enqueue(order.Id);
+            return true;
+        });
+        Assert.True(await Publish(services, "SALES", 1, 2, 3, 10));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await Broker.CloseConnectionsAsync("inflight-sub");
+        await Broker.Eventually(() => Task.FromResult(!subscriber.IsHealthy), "the subscriber notices");
+        await subscriber.ResetAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        await Received(done, 10);
+        release.SetResult();
+        await Task.Delay(1000);
+
+        Assert.True(await Publish(services, "SALES", 11));
+        await Received(done, 11);
+        Assert.True(subscriber.IsHealthy);
+    }
+
+    [IntegrationFact]
+    public async Task PublisherRecoversFromAConnectionLoss()
+    {
+        await Broker.DeclareAsync("recover");
+        await using var services = Services(Broker.Configuration("recover"));
+        Assert.True(await Publish(services, "SALES", 1));
+
+        await Broker.CloseConnectionsAsync("recover-pub");
+
+        await Broker.Eventually(() => Publish(services, "SALES", 2), "publishing works again", seconds: 30);
+    }
+
+    [IntegrationFact]
+    public async Task CircuitBreakerPausesAndResumesTheSubscriber()
+    {
+        await Broker.DeclareAsync("breaker");
+        var configuration = Broker.Configuration("breaker", extra: """
+            , "CircuitBreaker": { 
+                "Type": "EventDrivenCircuitBreaker", 
+                "Strategy": { "Threshold": 1 }, 
+                "Backoff": { "Type": "FixedBackoff", "Duration": "00:00:01" } 
+            }
+            """);
+        var serviceCollection = new ServiceCollection();
+        serviceCollection.AddLogging();
+        serviceCollection.AddRabbitPublisher<Order>(configuration);
+        serviceCollection.AddRabbitSubscriber<Order>(configuration, "SALES_Q");
+        serviceCollection.AddCircuitBreaker(configuration);
+        await using var services = serviceCollection.BuildServiceProvider();
+
+        var subscriber = services.GetRequiredService<ISubscriber<Order>>();
+        var circuit = services.GetRequiredService<IEventDrivenCircuitBreaker>();
+        int opened = 0, reset = 0, attempts = 0;
+        var isWorking = false;
+        circuit.OnOpen += async _ => { Interlocked.Increment(ref opened); await subscriber.UnSubscribeAsync(); };
+        circuit.OnReset += async _ => { await subscriber.ResetAsync(); Interlocked.Increment(ref reset); };
+        var onMessage = circuit.WrapAsync<bool, Order?>(_ =>
+        {
+            Interlocked.Increment(ref attempts);
+            return Volatile.Read(ref isWorking) ? Task.FromResult(true) : throw new InvalidOperationException("resource is down");
+        });
+        await subscriber.RegisterAsync(order => onMessage(order));
+
+        Assert.True(await Publish(services, "SALES", 1));
+        await Broker.Eventually(() => Task.FromResult(reset >= 2), "the circuit opens and resets twice");
+        Assert.InRange(attempts, 2, 20);
+        Volatile.Write(ref isWorking, true);
+
+        await Broker.Eventually(async () => !circuit.IsOpen && await Broker.MessagesAsync("breaker") == 0, "the message is processed");
+        Assert.True(opened >= 2);
+    }
+
+    [IntegrationFact]
+    public async Task TokensAreRenewedWhileTheConnectionIsOpen()
+    {
+        await Broker.DeclareAsync("token");
+        var tokens = new TokenProvider(TimeSpan.FromSeconds(6));
+        await using var services = Services(Broker.Configuration("token", auth: "\"Credential\": \"token\""), tokens);
+        var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
+        var received = await Consume(subscriber);
+        Assert.True(await Publish(services, "SALES", 1));
+        await Received(received, 1);
+        await Broker.Eventually(async () => (await Broker.ConnectionsAsync("token-sub")).Length == 1, "the connection is listed");
+        var before = await Broker.ConnectionsAsync("token-sub");
+
+        // Well after the expiration of the first token.
+        await Task.Delay(TimeSpan.FromSeconds(15));
+
+        Assert.True(subscriber.IsHealthy);
+        Assert.Equal(before, await Broker.ConnectionsAsync("token-sub"));
+        Assert.True(await Publish(services, "SALES", 2));
+        await Received(received, 2);
+        Assert.True(tokens.Issued > 3);
+    }
+}

@@ -2,61 +2,29 @@
 RabbitPublisher provides a simple approach for publishing messages to a RabbitMQ exchange.  
 It is a wrapper around the [RabbitMQ.Client](https://www.nuget.org/packages/RabbitMQ.Client/) library.
 
-## Batch Publishing
-It includes an implementation for batch publishing. Send an IEnumerable of messages and they will be published in a single batch. This is useful when you need to publish a large number of messages with very high throughput.
-
 ## Usage
-All you need to do is create a new publisher to an existing exchange and publish a message.  
-The example below shows how to publish a message to a direct exchange. Swagger is also configured to allow testing.  
-The code needed to run is manly in the Runner class.  
-Checkout **FastCSharp.TestRabbitImpl** project for a more complete example.  
-
-### Dependency injection Example (Check out BasicPublisher project at FastCSharp.TestRabbitImpl for full project)  
 Create a new minimal API project.
 ```Console
 dotnet new web -o BasicPublisher
 cd .\BasicPublisher\
 dotnet add package FastCSharp.RabbitPublisher
 ```
-Add the following configuration to appsettings.json.  
+Add the following configuration to `appsettings.json`.  
 
 ```json
-  "RabbitPublisherConfig" : {
-    "Timeout" : "00:00:10",
-    "Exchanges" : 
-    {
-        "DIRECT_EXCHANGE" : {
-            "Name" : "amq.direct",
-            "Type" : "direct"
-        }
-    }
+  "RabbitConfig": {
+    "Connections": {
+      "MAIN": { "HostName": "localhost" }
+    },
+    "Publishers": [
+      {
+        "Connection": "MAIN",
+        "Exchanges": { "DIRECT_EXCHANGE": { "Name": "amq.direct", "Type": "direct" } }
+      }
+    ]
   }
 ```
-The file should look something like this.  
-
-```json
-{
-  "Logging": {
-    "LogLevel": {
-      "Default": "Information",
-      "Microsoft.AspNetCore": "Warning"
-    }
-  },
-  "AllowedHosts": "*",
-  "RabbitPublisherConfig" : {
-    "Timeout" : "00:00:10",
-    "Exchanges" : 
-    {
-        "DIRECT_EXCHANGE" : {
-            "Name" : "amq.direct",
-            "Type" : "direct"
-        }
-    }
-  }
-}
-```
-
-Open Program.cs and replace the code with the one below.  
+Replace the code in `Program.cs` with the one below.  
 
 ```csharp
 using FastCSharp.Publisher;
@@ -67,112 +35,36 @@ builder.Services.AddRabbitPublisher<string>(builder.Configuration);
 
 var app = builder.Build();
 
-
-app.MapGet("/", async (string message, IAsyncRabbitPublisher<string> publisher) => {
+app.MapGet("/", async (string message, IAsyncPublisher<string> publisher) => {
     return await publisher.ForExchange("DIRECT_EXCHANGE").PublishAsync(message);
 });
 
 app.Run();
 ```
 
-Create a queue (e.g. named "test") in RabbitMQ and bin it to the exchange ```amq.direct```.  
+Create a queue (e.g. named "test") in RabbitMQ and bind it to the exchange ```amq.direct```.  
 
-Run the code.  
-    
-```Console
-dotnet run
-```
-
-Execute the endpoint with a message visiting the created endpoint (replace the 5033 port for the one configured in your API).  
+Run the code with `dotnet run` and visit the endpoint (replace the 5033 port for the one configured in your API).  
 http://localhost:5033/?message=Hello%20World
 
 That's it. You should see the message in the queue.
 
-### Example using new (Check out BasicPublisher project at FastCSharp.TestRabbitImpl for full project)  
-We will use the same configuration as the previous example.  
-
-Create a new minimal API project.  
-```Console
-dotnet new web -o BasicPublisher
-cd .\BasicPublisher\
-dotnet add package FastCSharp.RabbitPublisher
-```
-Add the following configuration to appsettings.json.  
-
-```json
-  "RabbitPublisherConfig" : {
-    "Timeout" : "00:00:10",
-    "Exchanges" : 
-    {
-        "DIRECT_EXCHANGE" : {
-            "Name" : "amq.direct",
-            "Type" : "direct"
-        }
-    }
-  }
-```
-The file should look something like this.  
-
-```json
-{
-  "Logging": {
-    "LogLevel": {
-      "Default": "Information",
-      "Microsoft.AspNetCore": "Warning"
-    }
-  },
-  "AllowedHosts": "*",
-  "RabbitPublisherConfig" : {
-    "Timeout" : "00:00:10",
-    "Exchanges" : 
-    {
-        "DIRECT_EXCHANGE" : {
-            "Name" : "amq.direct",
-            "Type" : "direct"
-        }
-    }
-  }
-}
-```
-
-Open Program.cs and replace the code with the one below.  
-
+## Configuration
+A publisher publishes to an exchange, optionally with a routing key or directly to a queue. These must be declared in the configuration of the exchange, in `RoutingKeys` and `Queues`:  
 ```csharp
-using FastCSharp.Publisher;
-using FastCSharp.RabbitPublisher.Common;
-using FastCSharp.RabbitPublisher.Impl;
-using FastCSharp.RabbitPublisher.Injection;
-
-var builder = WebApplication.CreateBuilder(args);
-
-RabbitPublisherConfig config = new();
-builder.Configuration.GetSection(RabbitOptions.SectionName).Bind(config);
-
-ILoggerFactory loggerFactory = LoggerFactory.Create(builder => builder.AddConsole());
-
-var connectionPool = new RabbitConnectionPool(config, loggerFactory);
-
-
-var app = builder.Build();
-
-app.MapGet("/", async (string message) => {
-    IAsyncRabbitPublisher<string> publisher = new AsyncRabbitPublisher<string>(connectionPool, loggerFactory, config);
-    return await publisher.ForExchange("DIRECT_EXCHANGE").PublishAsync(message);
-});
-
-app.Run();
+await publisher.ForExchange("ORDERS").PublishAsync(order);
+await publisher.ForExchange("ORDERS").ForRouting("order.new").PublishAsync(order);
+await publisher.ForExchange("INVOICES").ForQueue("INVOICES_QUEUE").PublishAsync(invoice);
 ```
+Each entry in `Publishers` has its own connection pool, and may also set `Timeout` (10 seconds by default), `ClientName` and `Pool`. Read the stats of a pool by injecting it with the key of an exchange: `[FromKeyedServices("ORDERS")] IRabbitConnectionPool pool`.  
 
-Create a queue (e.g. named "test") in RabbitMQ and bin it to the exchange ```amq.direct```.  
+See [FastCSharp.RabbitCommon](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md) for the whole configuration: several clusters, several virtual hosts and other kinds of credentials, such as OAuth 2 tokens.  
 
-Run the code.  
-    
-```Console
-dotnet run
-```
+## Batch Publishing
+Send an IEnumerable of messages and they will be published in a single batch. This is useful when you need to publish a large number of messages with very high throughput.
 
-Execute the endpoint with a message visiting the created endpoint (replace the 5033 port for the one configured in your API).  
-http://localhost:5033/?message=Hello%20World
-
-That's it. You should see the message in the queue.
-
+## Migrating to 3.0
+* Publishers are only available through dependency injection: replace `new AsyncRabbitPublisher<T>(...)` with `services.AddRabbitPublisher<T>(configuration)` and inject `IAsyncPublisher<T>`.
+* The section `RabbitPublisherConfig` was replaced with `RabbitConfig`. Move the hosts and credentials to `Connections`, and the exchanges, `Timeout` and `Pool` to `Publishers`.
+* `AddRabbitPublisher<T>(file)` was removed. Add the file to the configuration of your host: `builder.Configuration.AddJsonFile(file)`.
+* .NET 10 is required.

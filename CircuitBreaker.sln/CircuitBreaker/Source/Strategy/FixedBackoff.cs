@@ -3,7 +3,7 @@ namespace FastCSharp.Circuit.Breaker;
 /// <summary>
 /// Fixed backoff strategy simply stores a fixed duration.
 /// </summary>
-public class FixedBackoff : IBackoffStrategy
+internal class FixedBackoff : IBackoffStrategy
 {
     TimeSpan backoff;
     public TimeSpan Duration { get => backoff; private set => backoff = value; }

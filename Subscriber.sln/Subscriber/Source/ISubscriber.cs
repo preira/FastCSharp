@@ -13,32 +13,20 @@ public delegate T? Handler<T>(T? message);
 /// See the Subscriber implementation for further configuration options.
 /// </summary>
 /// <typeparam name="T">The type of the message object transmited.</typeparam>
-/// <remarks>
-/// The Subscriber is a generic class that can be used to subscribe to a message queue or any other
-/// message origin. The message origin is defined by the implementation of the ISubscriberFactory
-/// interface. The Subscriber is a generic class that can be used to subscribe to a message queue or any other
-/// message origin. The message origin is defined by the implementation of the ISubscriberFactory
-/// interface.
-/// </remarks>
 /// <example>
-/// 
 /// <code>
-/// // Create a new SubscriberFactory
-/// ISubscriberFactory factory = new SubscriberFactory();
-/// 
-/// // Create a new Subscriber for the message origin "MyQueue"
-/// ISubscriber<MyMessage> subscriber = factory.NewSubscriber<MyMessage>("MyQueue");
-/// 
-/// // Register a callback function to process the message
-/// subscriber.Register((MyMessage? message) => {
-///    // Do something with the message
-///   return true;
-/// });
-/// 
-/// // Start the subscriber
-/// subscriber.Start();
+/// public class Worker(ISubscriber&lt;MyMessage&gt; subscriber) : BackgroundService
+/// {
+///     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+///     {
+///         await subscriber.RegisterAsync(async (message) =>
+///         {
+///             // Do something with the message
+///             return true;
+///         });
+///     }
+/// }
 /// </code>
-/// 
 /// </example>
 public interface ISubscriber<T> : IDisposable, IHealthReporter
 {

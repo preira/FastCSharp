@@ -3,10 +3,10 @@ using Moq;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Configuration;
 using System.Text.Json;
 using FastCSharp.Exceptions;
 using FastCSharp.Subscriber;
+using FastCSharp.RabbitCommon;
 using FastCSharp.RabbitSubscriber.Impl;
 using FastCSharp.Observability;
 
@@ -15,55 +15,6 @@ namespace FastCSharp.RabbitSubscriber.Test;
 public class RabbitSubscriber_UnitTest
 {
     ILoggerFactory loggerFactory;
-
-    IConfiguration configuration;
-    IConfiguration noQueueConfiguration;
-    IConfiguration emptyConfiguration;
-    IConfiguration badQueueConfiguration1;
-    IConfiguration badQueueConfiguration2;
-
-    Dictionary<string, string?> configGeneral = new Dictionary<string, string?>
-    {
-        ["SecretKey"] = "Dictionary MyKey Value",
-        ["TransientFaultHandlingOptions:Enabled"] = bool.TrueString,
-        ["TransientFaultHandlingOptions:AutoRetryDelay"] = "00:00:07",
-        ["Logging:LogLevel:Default"] = "Warning",
-    };
-    Dictionary<string, string?> configRabbit = new Dictionary<string, string?>
-    {
-        ["RabbitPublisherConfig:ClientName"] = "FCS Test",
-        ["RabbitSubscriberConfig:HostName"] = "localhost",
-        ["RabbitPublisherConfig:VirtualHost"] = "MyVirtualHost",
-        ["RabbitSubscriberConfig:Port"] = "5672",
-        ["RabbitSubscriberConfig:Password"] = "Password",
-        ["RabbitSubscriberConfig:UserName"] = "UserName",
-        ["RabbitSubscriberConfig:HeartbeatTimeout"] = "00:00:20",
-    };
-    Dictionary<string, string?> configQueue = new Dictionary<string, string?>
-    {
-        ["RabbitSubscriberConfig:Queues:QUEUE_TOKEN:Name"] = "queue.name",
-        ["RabbitSubscriberConfig:Queues:QUEUE_TOKEN:PrefetchCount"] = "1",
-        ["RabbitSubscriberConfig:Queues:QUEUE_TOKEN:PrefetchSize"] = "0",
-    };
-    Dictionary<string, string?> configBadQueue = new Dictionary<string, string?>
-    {
-        ["RabbitSubscriberConfig:Queues:QUEUE_TOKEN:PrefetchCount"] = "1",
-        ["RabbitSubscriberConfig:Queues:QUEUE_TOKEN:PrefetchSize"] = "0",
-    };
-    Dictionary<string, string?> configBadQueue2 = new Dictionary<string, string?>
-    {
-        ["RabbitSubscriberConfig:Queues:QUEUE_TOKEN:Name"] = String.Empty,
-        ["RabbitSubscriberConfig:Queues:QUEUE_TOKEN:PrefetchCount"] = "1",
-        ["RabbitSubscriberConfig:Queues:QUEUE_TOKEN:PrefetchSize"] = "0",
-    };
-    Dictionary<string, string?> configTaskQueue = new Dictionary<string, string?>
-    {
-
-        ["RabbitSubscriberConfig:Queues:TASK_QUEUE:Name"] = "test.direct.q",
-        ["RabbitSubscriberConfig:Queues:TASK_QUEUE:PrefetchCount"] = "1",
-        ["RabbitSubscriberConfig:Queues:TASK_QUEUE:PrefetchSize"] = "0",
-
-    };
 
     public RabbitSubscriber_UnitTest()
     {
@@ -76,88 +27,10 @@ public class RabbitSubscriber_UnitTest
                 .SetMinimumLevel(LogLevel.Trace)
                 .AddConsole();
         });
-
-        emptyConfiguration = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-            })
-            .Build();
-
-        configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(
-                configGeneral
-                    .Concat(configRabbit)
-                    .Concat(configQueue)
-                    .Concat(configTaskQueue)
-                    .ToDictionary(x => x.Key, x => x.Value))
-            .Build();
-
-        noQueueConfiguration = new ConfigurationBuilder()
-            .AddInMemoryCollection(
-                configGeneral
-                    .Concat(configRabbit)
-                    .ToDictionary(x => x.Key, x => x.Value))
-            .Build();
-
-        badQueueConfiguration1 = new ConfigurationBuilder()
-            .AddInMemoryCollection(
-                configGeneral
-                    .Concat(configRabbit)
-                    .Concat(configBadQueue)
-                    .ToDictionary(x => x.Key, x => x.Value))
-            .Build();
-
-        badQueueConfiguration2 = new ConfigurationBuilder()
-            .AddInMemoryCollection(
-                configGeneral
-                    .Concat(configRabbit)
-                    .Concat(configBadQueue2)
-                    .ToDictionary(x => x.Key, x => x.Value))
-            .Build();
     }
 
     [Fact]
-    public void RabbitSubscriberFactory_New()
-    {
-        var factory = new RabbitSubscriberFactory(configuration, loggerFactory);
-        Assert.NotNull(factory);
-    }
-
-    [Fact]
-    public void RabbitSubscriberFactory_FailConnectionConfig()
-    {
-        Assert.Throws<IncorrectInitializationException>(() => new RabbitSubscriberFactory(emptyConfiguration, loggerFactory));
-    }
-
-    [Fact]
-    public void RabbitSubscriberFactory_FailQueueConfig()
-    {
-        Assert.Throws<IncorrectInitializationException>(() => new RabbitSubscriberFactory(noQueueConfiguration, loggerFactory));
-    }
-
-    [Fact]
-    public void RabbitSubscriberFactory_WrongQueueConfig()
-    {
-        var rabbitsFactory = new RabbitSubscriberFactory(configuration, loggerFactory);
-        Assert.Throws<ArgumentException>(() => rabbitsFactory.NewSubscriber<object>("WRONG_QUEUE"));
-    }
-
-    [Fact]
-    public void RabbitSubscriberFactory_BadQueueConfig()
-    {
-        var rabbitsFactory = new RabbitSubscriberFactory(badQueueConfiguration1, loggerFactory);
-        Assert.Throws<ArgumentException>(() => rabbitsFactory.NewSubscriber<object>("ANY_QUEUE"));
-    }
-
-    [Fact]
-    public void RabbitSubscriberFactory_BadQueueConfig2()
-    {
-        var rabbitsFactory = new RabbitSubscriberFactory(badQueueConfiguration2, loggerFactory);
-        Assert.Throws<ArgumentException>(() => rabbitsFactory.NewSubscriber<object>("ANY_QUEUE"));
-    }
-
-    [Fact]
-    public void RabbitSubscriberFactory_NewSubscriber()
+    public void RabbitSubscriber_New()
     {
         var connectionFactory = new Mock<IConnectionFactory>();
         var queue = new QueueConfig()
@@ -170,26 +43,9 @@ public class RabbitSubscriber_UnitTest
 
         connectionFactory.Setup(factory => factory.CreateConnectionAsync(CancellationToken.None)).ReturnsAsync(connection.Object);
 
-        using var subscriber = new RabbitSubscriber<object>(connectionFactory.Object, queue, loggerFactory, null);
+        using var subscriber = new RabbitSubscriber<object>(() => connectionFactory.Object.CreateConnectionAsync(CancellationToken.None), queue, loggerFactory);
         Assert.NotNull(subscriber);
     }
-
-    [Fact]
-    public void RabbitSubscriberFactory_FailCreateWithEmptyQueueName()
-    {
-        var factory = new RabbitSubscriberFactory(badQueueConfiguration2, loggerFactory);
-        Assert.NotNull(factory);
-        Assert.Throws<ArgumentException>(() => factory.NewSubscriber<object>("QUEUE_TOKEN"));
-    }
-
-    [Fact]
-    public void RabbitSubscriberFactory_CreateWithNullQueueName()
-    {
-        var factory = new RabbitSubscriberFactory(badQueueConfiguration1, loggerFactory);
-        Assert.NotNull(factory);
-        Assert.Throws<ArgumentException>(() => factory.NewSubscriber<object>("QUEUE_TOKEN"));
-    }
-
 
     [Fact]
     public async Task RabbitSubscriber_Register()
@@ -210,7 +66,7 @@ public class RabbitSubscriber_UnitTest
         connection.Setup(conn => conn.IsOpen).Returns(true);
         channel.Setup(_channel => _channel.IsOpen).Returns(true);
 
-        using (var subscriber = new RabbitSubscriber<string>(connectionFactory.Object, queue, loggerFactory, null))
+        using (var subscriber = new RabbitSubscriber<string>(() => connectionFactory.Object.CreateConnectionAsync(CancellationToken.None), queue, loggerFactory))
         {
             // connection.IsOpen && channel.IsOpen
             await subscriber.RegisterAsync(async (msg) => await new Task<bool>(() => true));
@@ -246,7 +102,7 @@ public class RabbitSubscriber_UnitTest
         connection.Setup(conn => conn.CreateChannelAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(channel.Object);
         connection.Setup(conn => conn.IsOpen).Returns(true);
 
-        using (var subscriber = new RabbitSubscriber<string>(connectionFactory.Object, queue, loggerFactory, null))
+        using (var subscriber = new RabbitSubscriber<string>(() => connectionFactory.Object.CreateConnectionAsync(CancellationToken.None), queue, loggerFactory))
         {
             await subscriber.RegisterAsync(async (msg) => await new Task<bool>(() => true));
             var basicProperties = new Mock<IBasicProperties>();
@@ -306,7 +162,7 @@ public class RabbitSubscriber_UnitTest
 
 
 
-        using (var subscriber = new RabbitSubscriber<string>(connectionFactory.Object, queue, loggerFactory, null))
+        using (var subscriber = new RabbitSubscriber<string>(() => connectionFactory.Object.CreateConnectionAsync(CancellationToken.None), queue, loggerFactory))
         {
             await subscriber.RegisterAsync(async (msg) => await new Task<bool>(() => true));
             var basicProperties = new Mock<IBasicProperties>();
@@ -375,7 +231,7 @@ public class RabbitSubscriber_UnitTest
         connection.Setup(conn => conn.IsOpen).Returns(true);
         channel.Setup(_channel => _channel.IsOpen).Returns(true);
 
-        using (var subscriber = new RabbitSubscriber<string>(connectionFactory.Object, queue, loggerFactory, null))
+        using (var subscriber = new RabbitSubscriber<string>(() => connectionFactory.Object.CreateConnectionAsync(CancellationToken.None), queue, loggerFactory))
         {
             await subscriber.RegisterAsync(async (msg) => await new Task<bool>(() => true));
             connection.Setup(conn => conn.IsOpen).Returns(false);
@@ -421,7 +277,7 @@ public class RabbitSubscriber_UnitTest
         connection.Setup(conn => conn.IsOpen).Returns(true);
         channel.Setup(_channel => _channel.IsOpen).Returns(true);
 
-        using (var subscriber = new RabbitSubscriber<string>(connectionFactory.Object, queue, loggerFactory, null))
+        using (var subscriber = new RabbitSubscriber<string>(() => connectionFactory.Object.CreateConnectionAsync(CancellationToken.None), queue, loggerFactory))
         {
             await subscriber.RegisterAsync(async (msg) => await new Task<bool>(() => true));
             channel.Verify(channel => channel.Dispose(), Times.Never);
@@ -472,7 +328,7 @@ public class RabbitSubscriber_UnitTest
                 .QueueDeclarePassiveAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .ThrowsAsync(new Exception("Queue not found"));
 
-        using (var subscriber = new RabbitSubscriber<string>(connectionFactory.Object, queue, loggerFactory, null))
+        using (var subscriber = new RabbitSubscriber<string>(() => connectionFactory.Object.CreateConnectionAsync(CancellationToken.None), queue, loggerFactory))
         {
             Assert.False(subscriber.IsHealthy);
         }
@@ -502,7 +358,7 @@ public class RabbitSubscriber_UnitTest
         //         .QueueDeclarePassiveAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
         //         .ThrowsAsync(new Exception("Queue not found"));
 
-        using (var subscriber = new RabbitSubscriber<string>(connectionFactory.Object, queue, loggerFactory, null))
+        using (var subscriber = new RabbitSubscriber<string>(() => connectionFactory.Object.CreateConnectionAsync(CancellationToken.None), queue, loggerFactory))
         {
             await Assert.ThrowsAsync<IncorrectInitializationException>(async () => await subscriber.ResetAsync());
             Assert.False(subscriber.IsHealthy);
@@ -529,12 +385,50 @@ public class RabbitSubscriber_UnitTest
         connection.Setup(conn => conn.IsOpen).Returns(true);
         channel.Setup(_channel => _channel.IsOpen).Returns(true);
 
-        using (var subscriber = new RabbitSubscriber<string>(connectionFactory.Object, queue, loggerFactory, null))
+        using (var subscriber = new RabbitSubscriber<string>(() => connectionFactory.Object.CreateConnectionAsync(CancellationToken.None), queue, loggerFactory))
         {
             await subscriber.RegisterAsync(async (msg) => await new Task<bool>(() => true));
             await subscriber.ResetAsync();
         }
         channel.Verify(channel => channel.QueueDeclarePassiveAsync(queue.Name, It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task Test_ConcurrentResetsConnectOnce()
+    {
+        var channel = new Mock<IChannel>();
+        channel.Setup(c => c.IsOpen).Returns(true);
+        var connection = new Mock<IConnection>();
+        connection.Setup(c => c.IsOpen).Returns(true);
+        connection.Setup(c => c.CreateChannelAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(channel.Object);
+        var connections = 0;
+
+        using var subscriber = new RabbitSubscriber<string>(async () =>
+        {
+            Interlocked.Increment(ref connections);
+            await Task.Delay(100);
+            return connection.Object;
+        }, new QueueConfig { Name = "queue.name" }, loggerFactory);
+
+        await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => subscriber.ResetConnectionAsync()));
+        Assert.Equal(1, connections);
+    }
+
+    [Fact]
+    public async Task Test_DisposeStopsRetrying()
+    {
+        var subscriber = new RabbitSubscriber<string>(
+            () => throw new InvalidOperationException("no broker"), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        var registration = subscriber.RegisterAsync(_ => Task.FromResult(true));
+        await Task.Delay(100);
+        Assert.False(registration.IsCompleted);
+
+        subscriber.Dispose();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => registration.WaitAsync(TimeSpan.FromSeconds(3)));
+
+        // Events may still call these after the subscriber is gone.
+        await subscriber.ResetAsync();
+        await subscriber.UnSubscribeAsync();
     }
 
     [Fact]
@@ -557,7 +451,7 @@ public class RabbitSubscriber_UnitTest
         connection.Setup(conn => conn.IsOpen).Returns(true);
         channel.Setup(_channel => _channel.IsOpen).Returns(true);
 
-        using (var subscriber = new RabbitSubscriber<string>(connectionFactory.Object, queue, loggerFactory, null))
+        using (var subscriber = new RabbitSubscriber<string>(() => connectionFactory.Object.CreateConnectionAsync(CancellationToken.None), queue, loggerFactory))
         {
             await subscriber.RegisterAsync(async (msg) => await new Task<bool>(() => true));
             await subscriber.UnSubscribeAsync();
@@ -589,7 +483,7 @@ public class RabbitSubscriber_UnitTest
         connection.Setup(conn => conn.IsOpen).Returns(true);
         channel.Setup(_channel => _channel.IsOpen).Returns(true);
 
-        using (var subscriber = new RabbitSubscriber<string>(connectionFactory.Object, queue, loggerFactory, null))
+        using (var subscriber = new RabbitSubscriber<string>(() => connectionFactory.Object.CreateConnectionAsync(CancellationToken.None), queue, loggerFactory))
         {
             await subscriber.RegisterAsync(async (msg) => await new Task<bool>(() => true));
             await subscriber.CloseChannel();

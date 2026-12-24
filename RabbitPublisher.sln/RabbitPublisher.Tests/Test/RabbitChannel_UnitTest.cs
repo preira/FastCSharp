@@ -1,8 +1,10 @@
 using Moq;
 using RabbitMQ.Client;
 using FastCSharp.Pool;
+using FastCSharp.RabbitPublisher.Common;
+using Xunit;
 
-namespace FastCSharp.RabbitCommon.Tests
+namespace FastCSharp.RabbitPublisher.Tests
 {
     public class RabbitChannelTest
     {
