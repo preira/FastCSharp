@@ -809,6 +809,124 @@ public class EventDrivenCircuitBreaker_UnitTest
     }
 }
 
+public class HalfClosedCircuit_UnitTest
+{
+    private static readonly TimeSpan Backoff = TimeSpan.FromMilliseconds(200);
+
+    private static void Fail(AbstractBreaker circuit) => Util.ExecuteThrowNotImplementedException(circuit, false);
+
+    [Fact]
+    public async Task OnlyOneCallTestsTheResource()
+    {
+        var circuit = new CircuitBreaker(new FailuresThresholdBreakerStrategy(0, new FixedBackoff(Backoff)));
+        Fail(circuit);
+        circuit.Closing();
+
+        TaskCompletionSource<bool> resource = new();
+        var call = circuit.WrapAsync(() => resource.Task);
+        var probe = call();
+        for (var i = 0; i < 5; i++) await Assert.ThrowsAsync<OpenCircuitException>(call);
+
+        resource.SetResult(true);
+        Assert.True(await probe);
+        Assert.True(circuit.IsClosed);
+        Assert.True(await call());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EventDrivenCallsWaitForTheTest(bool isWorking)
+    {
+        var circuit = new EventDrivenCircuitBreaker(new FailuresThresholdBreakerStrategy(0, new FixedBackoff(Util._10_sec_backoff)));
+        Fail(circuit);
+        circuit.CancelBackoff();
+        Assert.True(circuit.IsHalfclosed);
+
+        TaskCompletionSource<bool> resource = new();
+        var executed = 0;
+        var call = circuit.WrapAsync(() => { Interlocked.Increment(ref executed); return resource.Task; });
+        var probe = call();
+        var others = Enumerable.Range(0, 5).Select(_ => call()).ToList();
+        await Task.Delay(50);
+        Assert.Equal(1, executed);
+        Assert.DoesNotContain(others, o => o.IsCompleted);
+
+        if (isWorking)
+        {
+            resource.SetResult(true);
+            await Task.WhenAll(others).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(6, executed);
+        }
+        else
+        {
+            resource.SetException(new NotImplementedException());
+            await Assert.ThrowsAsync<NotImplementedException>(() => probe);
+            foreach (var other in others) await Assert.ThrowsAsync<OpenCircuitException>(() => other.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal(1, executed);
+        }
+    }
+
+    [Fact]
+    public async Task ATestThatNeverEndsDoesNotBlockTheCircuit()
+    {
+        var circuit = new EventDrivenCircuitBreaker(new FailuresThresholdBreakerStrategy(0, new FixedBackoff(Backoff)));
+        Fail(circuit);
+        circuit.CancelBackoff();
+        _ = circuit.WrapAsync(() => new TaskCompletionSource<bool>().Task)();
+
+        Assert.True(await circuit.WrapAsync(() => Task.FromResult(true))().WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(circuit.IsClosed);
+    }
+
+    [Fact]
+    public async Task CancellingABackoffKeepsTheNextOne()
+    {
+        var circuit = new EventDrivenCircuitBreaker(new FailuresThresholdBreakerStrategy(0, new FixedBackoff(Backoff)));
+        var resets = 0;
+        circuit.OnReset += _ => { if (++resets == 1) Fail(circuit); };
+        Fail(circuit);
+
+        circuit.CancelBackoff();
+        await Task.Delay(Backoff * 4);
+        Assert.Equal(2, resets);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CallsStartedBeforeOpeningAreIgnored(bool succeeds)
+    {
+        var backoff = new IncrementalBackoff(Util._10_sec_backoff, Util._10_sec_backoff);
+        var circuit = new CircuitBreaker(new FailuresThresholdBreakerStrategy(0, backoff));
+        TaskCompletionSource<bool> resource = new();
+        var older = circuit.WrapAsync(() => resource.Task)();
+        Fail(circuit);
+
+        if (succeeds) resource.SetResult(true); else resource.SetException(new NotImplementedException());
+        await Task.WhenAny(older);
+
+        Assert.True(circuit.IsOpen);
+        // It didn't count as another incident either.
+        Assert.Equal(Util._10_sec_backoff * 2, backoff.Duration);
+    }
+
+    [Fact]
+    public void BackoffGrowsUntilTheResourceRecovers()
+    {
+        var backoff = new IncrementalBackoff(Util._10_sec_backoff, Util._10_sec_backoff);
+        var circuit = new CircuitBreaker(new FailuresThresholdBreakerStrategy(0, backoff));
+        Fail(circuit);
+        circuit.Closing();
+        Fail(circuit);
+        Assert.Equal(Util._10_sec_backoff * 3, backoff.Duration);
+
+        circuit.Closing();
+        circuit.Wrap(() => true)();
+        Assert.Equal(Util._10_sec_backoff, backoff.Duration);
+    }
+}
+
 public class CircuitException_Tests
 {
     [Fact]

@@ -4,72 +4,111 @@ namespace FastCSharp.Circuit.Breaker;
 
 internal abstract class AbstractBreaker : Breaker, ICircuitBreaker
 {
-    protected CircuitStatus Status { get; set; }
-    protected DateTime lastOpenTimestamp;
-    protected DateTime closeTimestamp;
-    protected SemaphoreSlim semaphoreSlim = new SemaphoreSlim(1, 1);
+    // Protects the fields below. Never held while calling callbacks or event listeners.
+    private readonly object stateLock = new();
+    private CircuitStatus status = CircuitStatus.CLOSED;
+    private DateTime closeTimestamp;
+    private TimeSpan backoff;
+    // How many times the circuit opened. Tells which calls started before the last time it did.
+    private long openings;
+    // The attempt that decides whether a half closed circuit closes or opens again.
+    private TaskCompletionSource? probe;
+    private DateTime probeDeadline;
+
     protected AbstractBreaker(BreakerStrategy strategy) : base(strategy)
     {
-        Status = CircuitStatus.CLOSED;
     }
 
     public override bool Open(TimeSpan duration)
     {
-        return WithLock(() =>
+        lock (stateLock)
         {
-            var previousStatus = Status;
-            lastOpenTimestamp = DateTime.Now;
-            closeTimestamp = lastOpenTimestamp + duration;
-            Status = CircuitStatus.OPEN;
-            return previousStatus != Status;
-        });
+            backoff = duration;
+            closeTimestamp = DateTime.UtcNow + duration;
+            if (!ChangeStatus(CircuitStatus.OPEN)) return false;
+            openings++;
+            return true;
+        }
     }
-    public override bool Close() 
-    {
-        return WithLock(() =>
-        {
-            var previousStatus = Status;
-            Status = CircuitStatus.CLOSED;
-            return previousStatus != Status;
-        });
-    } 
+
+    public override bool Close() => ChangeStatus(CircuitStatus.CLOSED);
 
     public override bool Closing()
     {
-        var previousStatus = Status;
-        Status = CircuitStatus.HALF_CLOSED;
-        return previousStatus != Status;
-    } 
+        var hasChanged = ChangeStatus(CircuitStatus.HALF_CLOSED);
+        if (hasChanged) OnHalfClosed();
+        return hasChanged;
+    }
 
-    public bool IsOpen => IsItStillOpen() && Status == CircuitStatus.OPEN;
-    public bool IsClosed => !IsItStillOpen() && Status == CircuitStatus.CLOSED;
+    /// <summary>
+    /// After the backoff, half closing allows for one attempt to be performed.
+    /// </summary>
+    protected void HalfCloseIfBackoffIsOver()
+    {
+        lock (stateLock)
+        {
+            if (status != CircuitStatus.OPEN || DateTime.UtcNow < closeTimestamp) return;
+            status = CircuitStatus.HALF_CLOSED;
+        }
+        OnHalfClosed();
+    }
+
+    protected virtual void OnHalfClosed() { /* no one to notify */ }
+
+    private bool ChangeStatus(CircuitStatus newStatus)
+    {
+        lock (stateLock)
+        {
+            var hasChanged = status != newStatus;
+            status = newStatus;
+            return hasChanged;
+        }
+    }
+
+    public bool IsOpen
+    {
+        get
+        {
+            HalfCloseIfBackoffIsOver();
+            return Status == CircuitStatus.OPEN;
+        }
+    }
+    public bool IsClosed => !IsOpen && Status == CircuitStatus.CLOSED;
     public bool IsHalfclosed => Status == CircuitStatus.HALF_CLOSED;
 
-    bool IsItStillOpen()
+    protected CircuitStatus Status { get { lock (stateLock) return status; } }
+
+    protected TimeSpan RemainingBackoff
     {
-        if (Status == CircuitStatus.OPEN && DateTime.Now > closeTimestamp)
+        get
         {
-            // closing will allow for one attempt to be performed.
-            Closing();
-            return false;
+            lock (stateLock)
+            {
+                var remaining = closeTimestamp - DateTime.UtcNow;
+                return status == CircuitStatus.OPEN && remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+            }
         }
-        return Status == CircuitStatus.OPEN;
+    }
+
+    protected void EndBackoff()
+    {
+        lock (stateLock) closeTimestamp = DateTime.UtcNow;
     }
 
     public Func<TResult> Wrap<TResult>(Func<TResult> callback)
     {
         return () =>
         {
-            ThrowIfOpen();
+            var call = Enter() ?? throw Rejected();
             try
             {
                 var result = callback();
-                Strategy.RegisterSucess();
+                Register(call, null);
                 return result;
             }
-            catch (Exception e)
+            catch (Exception e) when (!call.IsRegistered)
             {
-                RegisterFailure(e);
+                Register(call, e);
                 throw;
             }
         };
@@ -79,16 +118,16 @@ internal abstract class AbstractBreaker : Breaker, ICircuitBreaker
     {
         return async (input) =>
         {
-            ThrowIfOpen();
+            var call = await EnterAsync() ?? throw Rejected();
             try
             {
                 var result = await callback(input);
-                Strategy.RegisterSucess();
+                Register(call, null);
                 return result;
             }
-            catch (Exception e)
+            catch (Exception e) when (!call.IsRegistered)
             {
-                RegisterFailure(e);
+                Register(call, e);
                 throw;
             }
         };
@@ -110,28 +149,85 @@ internal abstract class AbstractBreaker : Breaker, ICircuitBreaker
     }
 
     /// <summary>
-    /// What to do with a call made while the circuit is open, before throwing the OpenCircuitException.
+    /// What to do with a call that isn't allowed, before throwing the OpenCircuitException.
     /// </summary>
     protected virtual void OnRejected() { /* fail fast */ }
 
-    private void ThrowIfOpen()
+    /// <summary>
+    /// Returns null if the call isn't allowed.
+    /// </summary>
+    protected virtual ValueTask<Call?> EnterAsync() => ValueTask.FromResult(Enter());
+
+    protected sealed class Call(long openings, TaskCompletionSource? probe)
     {
-        if (IsOpen)
+        public long Openings => openings;
+        public TaskCompletionSource? Probe => probe;
+        public bool IsRegistered { get; set; }
+    }
+
+    protected Call? Enter()
+    {
+        if (IsOpen) return null;
+        lock (stateLock)
         {
-            OnRejected();
-            throw new OpenCircuitException();
+            if (status == CircuitStatus.OPEN) return null;
+            if (status == CircuitStatus.CLOSED) return new(openings, null);
+            if (IsProbing) return null;
+
+            probe = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            probeDeadline = DateTime.UtcNow + backoff;
+            return new(openings, probe);
         }
     }
 
-    private void RegisterFailure(Exception e)
+    // A probe that never ends must not block the circuit forever: after another backoff, a new one is allowed.
+    private bool IsProbing => status == CircuitStatus.HALF_CLOSED && probe?.Task.IsCompleted == false && DateTime.UtcNow < probeDeadline;
+
+    /// <summary>
+    /// Waits for the current attempt to close a half closed circuit.
+    /// </summary>
+    /// <returns>False if there is none.</returns>
+    protected async Task<bool> WaitForProbeAsync()
     {
-        if (e is CircuitException)
+        Task current;
+        TimeSpan limit;
+        lock (stateLock)
         {
-            Strategy.RegisterFailure();
+            if (!IsProbing) return false;
+            current = probe!.Task;
+            limit = probeDeadline - DateTime.UtcNow;
         }
-        else
+        await Task.WhenAny(current, Delay(limit));
+        return true;
+    }
+
+    // Rounded up, since a delay is truncated at milliseconds and would end too soon.
+    protected static Task Delay(TimeSpan interval, CancellationToken cancellationToken = default) => 
+        Task.Delay((int)Math.Clamp(Math.Ceiling(interval.TotalMilliseconds), 0, int.MaxValue), cancellationToken);
+
+    private OpenCircuitException Rejected()
+    {
+        OnRejected();
+        return new OpenCircuitException();
+    }
+
+    private void Register(Call call, Exception? failure)
+    {
+        call.IsRegistered = true;
+        try
         {
-            Strategy.RegisterUncontrolledFailure();
+            // The circuit opened after this call started, so its result says nothing about the current state of the resource.
+            bool isOutdated;
+            lock (stateLock) isOutdated = call.Openings != openings;
+            if (isOutdated) return;
+
+            if (failure == null) Strategy.RegisterSucess();
+            else if (failure is CircuitException) Strategy.RegisterFailure();
+            else Strategy.RegisterUncontrolledFailure();
+        }
+        finally
+        {
+            call.Probe?.TrySetResult();
         }
     }
 
@@ -146,22 +242,5 @@ internal abstract class AbstractBreaker : Breaker, ICircuitBreaker
             };
             return report;
         });
-    }
-
-    protected T WithLock<T>(Func<T> action)
-    {
-        bool isLockAcquired = false;
-        try
-        {
-            isLockAcquired = semaphoreSlim.Wait(TimeSpan.FromMilliseconds(100));
-            return action();
-        }
-        finally
-        {
-            if (isLockAcquired)
-            {
-                semaphoreSlim.Release();
-            }
-        }
     }
 }

@@ -13,10 +13,6 @@ internal class BlockingCircuitBreaker : AbstractBreaker
 
     protected override void OnRejected()
     {
-        // Since Sleep truncates the interval value at milliseconds, we need to round up
-        // to make sure the elapse time is greater than the remaing interval.
-        // The backoff may have ended meanwhile: a negative value would throw or, if -1, sleep forever.
-        var interval = (closeTimestamp - DateTime.Now).TotalMilliseconds;
-        Thread.Sleep((int)Math.Max(0, Math.Round(interval, MidpointRounding.AwayFromZero)));
+        Delay(RemainingBackoff).Wait();
     }
 }

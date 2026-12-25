@@ -64,7 +64,14 @@ To disable a circuit breaker, set `"Enabled": false`. The wrapped code is always
 | `RandomBackoff` | `MinBackoff`, and `Increment` as the maximum random value to add |
 | `RandomIncrementalBackoff` | `MinBackoff`, `Increment` as the maximum random value to add each time, `MaxIncrements` (100 by default) |
 
+The incremental types keep growing while the resource fails, and return to `MinBackoff` on the first success.  
+
 An incomplete configuration throws an `IncorrectInitializationException` when the circuit breaker is injected.  
+
+## After the backoff
+* A single call is allowed, to test the resource: the circuit closes if it succeeds. If the test takes longer than the backoff, another call is allowed.
+* Meanwhile, the other calls throw an `OpenCircuitException`. The exception is `WrapAsync` with an `EventDrivenCircuitBreaker`, whose calls wait for the result of the test. This way a subscriber doesn't keep returning messages to the queue.
+* Calls that started before the circuit opened are ignored, whether they succeed or fail.
 
 ## Circuit Breaker Workflows
 
