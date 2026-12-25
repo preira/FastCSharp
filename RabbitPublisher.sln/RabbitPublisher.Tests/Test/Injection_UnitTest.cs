@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using FastCSharp.Exceptions;
 using FastCSharp.Observability;
 using FastCSharp.Publisher;
 using FastCSharp.RabbitPublisher.Common;
@@ -50,6 +51,20 @@ public class InjectionTests
         var pool = services.GetRequiredKeyedService<IRabbitConnectionPool>("EX_1");
         Assert.Same(pool, services.GetRequiredKeyedService<IRabbitConnectionPool>("EX_1B"));
         Assert.NotSame(pool, services.GetRequiredKeyedService<IRabbitConnectionPool>("EX_2"));
+    }
+
+    [Fact]
+    public void InvalidStatsLogScheduleThrowsWhenAPublisherIsInjected()
+    {
+        var settings = Settings();
+        settings["RabbitConfig:Publishers:1:Pool:GatherStats"] = "true";
+        settings["RabbitConfig:Publishers:1:Pool:StatsLog:Schedule"] = "0 25 * * *";
+        using var services = Services(settings);
+        using var scope = services.CreateScope();
+
+        var error = Assert.Throws<IncorrectInitializationException>(() => scope.ServiceProvider.GetRequiredService<IAsyncPublisher<string>>());
+        Assert.Contains("TWO:billing [EX_2]", error.Message);
+        Assert.Contains("'0 25 * * *'", error.Message);
     }
 
     [Fact]

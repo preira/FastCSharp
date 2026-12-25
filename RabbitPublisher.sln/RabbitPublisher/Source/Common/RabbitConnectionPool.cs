@@ -15,17 +15,17 @@ internal sealed class RabbitConnectionPool : IRabbitConnectionPool
     public IPoolStats? Stats => pool.Stats;
     public JsonDocument? FullStatsReport => pool.FullStatsReport;
 
-    public RabbitConnectionPool(RabbitPublisherConfig config, RabbitConnector connector, ILoggerFactory loggerFactory)
+    public RabbitConnectionPool(string name, RabbitPublisherConfig config, RabbitConnector connector, ILoggerFactory loggerFactory)
     {
         var logger = loggerFactory.CreateLogger<RabbitConnectionPool>();
         pool = new AsyncPool<RabbitConnection, IConnection>(
             async () =>
             {
-                var name = $"{config.ClientName ?? "FastCSharp.RabbitPublisher"}-{Interlocked.Increment(ref instanceCount):D6}";
+                var clientName = $"{config.ClientName ?? "FastCSharp.RabbitPublisher"}-{Interlocked.Increment(ref instanceCount):D6}";
                 try
                 {
-                    var connection = await connector.ConnectAsync(config, name);
-                    logger.LogInformation("Created RabbitConnection with name '{ClientProvidedName}'", name);
+                    var connection = await connector.ConnectAsync(config, clientName);
+                    logger.LogInformation("Created RabbitConnection with name '{ClientProvidedName}'", clientName);
                     return new RabbitConnection(connection, loggerFactory);
                 }
                 catch (Exception ex)
@@ -38,6 +38,8 @@ internal sealed class RabbitConnectionPool : IRabbitConnectionPool
             loggerFactory,
             new PoolConfig
             {
+                Name = name,
+                StatsLog = config.Pool?.StatsLog,
                 MinSize = config.Pool?.MinSize ?? 1,
                 MaxSize = config.Pool?.MaxSize ?? 5,
                 Initialize = config.Pool?.Initialize ?? false,

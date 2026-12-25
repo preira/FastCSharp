@@ -1,12 +1,27 @@
-
 namespace FastCSharp.Pool;
 
 public class PoolConfig
 {
+    /// <summary>
+    /// Identifies the pool in the log.
+    /// </summary>
+    public string? Name { get; set; }
     public int MinSize { get; set; }
     public int MaxSize { get; set; }
     public bool? Initialize { get; set; }
     public bool? GatherStats { get; set; }
+    /// <summary>
+    /// When to write the statistics to the log. Only applies when gathering them.
+    /// </summary>
+    public PoolStatsLogConfig? StatsLog { get; set; }
     public TimeSpan? DefaultWaitTimeout { get; set; }
+}
 
+public class PoolStatsLogConfig
+{
+    public bool Enabled { get; set; } = true;
+    /// <summary>
+    /// A cron expression with 5 fields, in the local time of the server. By default, every day at 02:00.
+    /// </summary>
+    public string Schedule { get; set; } = "0 2 * * *";
 }

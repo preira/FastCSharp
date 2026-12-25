@@ -15,7 +15,7 @@ internal sealed class RabbitExchanges : IDisposable, IAsyncDisposable
     public IEnumerable<RabbitExchange> All => exchanges.Values;
 
     public RabbitExchanges(IOptions<RabbitConfig> options, RabbitConnector connector, ILoggerFactory loggerFactory)
-        : this(options.Value, publisher => new RabbitConnectionPool(publisher, connector, loggerFactory))
+        : this(options.Value, publisher => new RabbitConnectionPool(PoolName(publisher), publisher, connector, loggerFactory))
     {
     }
 
@@ -24,13 +24,16 @@ internal sealed class RabbitExchanges : IDisposable, IAsyncDisposable
         foreach (var publisher in config.Publishers.Where(p => p.Exchanges.Count > 0))
         {
             var pool = newPool(publisher);
-            var poolName = $"{publisher.Connection}:{publisher.VHost ?? "/"} [{string.Join(", ", publisher.Exchanges.Keys)}]";
+            var poolName = PoolName(publisher);
             foreach (var (key, exchange) in publisher.Exchanges)
             {
                 exchanges.Add(key, new(exchange, publisher.Timeout, poolName, pool));
             }
         }
     }
+
+    private static string PoolName(RabbitPublisherConfig publisher) => 
+        $"{publisher.Connection}:{publisher.VHost ?? "/"} [{string.Join(", ", publisher.Exchanges.Keys)}]";
 
     public RabbitExchange Get(string key) => exchanges.TryGetValue(key, out var exchange) 
         ? exchange

@@ -56,7 +56,9 @@ await publisher.ForExchange("ORDERS").PublishAsync(order);
 await publisher.ForExchange("ORDERS").ForRouting("order.new").PublishAsync(order);
 await publisher.ForExchange("INVOICES").ForQueue("INVOICES_QUEUE").PublishAsync(invoice);
 ```
-Each entry in `Publishers` has its own connection pool, and may also set `Timeout` (10 seconds by default), `ClientName` and `Pool`. Read the stats of a pool by injecting it with the key of an exchange: `[FromKeyedServices("ORDERS")] IRabbitConnectionPool pool`.  
+Each entry in `Publishers` has its own connection pool, and may also set `Timeout` (10 seconds by default), `ClientName` and `Pool`.  
+
+Set `"GatherStats": true` in the `Pool` to gather statistics and write them to the log every day. Read them at any time by injecting the pool with the key of an exchange: `[FromKeyedServices("ORDERS")] IRabbitConnectionPool pool`. See [FastCSharp.Pool](https://github.com/preira/FastCSharp/blob/main/Pool.sln/Pool/README.md#statistics).  
 
 See [FastCSharp.RabbitCommon](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md) for the whole configuration: several clusters, several virtual hosts and other kinds of credentials, such as OAuth 2 tokens.  
 

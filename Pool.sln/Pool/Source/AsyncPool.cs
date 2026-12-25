@@ -13,7 +13,7 @@ where T : Individual<K>, IAsyncDisposable
 where K : class, IDisposable
 {
     public TimeSpan DefaultTimeout { get; private set;}
-    public IPoolStats? Stats { get => stats?.AllTimeStats; }
+    public IPoolStats? Stats { get => stats?.Total; }
     public JsonDocument? FullStatsReport => stats?.ToJson();
      
     public int MinSize { get; private set; }
@@ -29,6 +29,7 @@ where K : class, IDisposable
 
     private bool disposed;
     private readonly PoolStats? stats;
+    private readonly PoolStatsLog? statsLog;
     private readonly SemaphoreSlim _lock = new (1, 1);
     private readonly TimeSpan lockDefaultTimeout = TimeSpan.FromMilliseconds(60000);
 
@@ -59,7 +60,8 @@ where K : class, IDisposable
     public AsyncPool(
         CreateAsync<T> createIndividualAsync,
         ILoggerFactory loggerFactory,
-        PoolConfig? poolConfig = null)
+        PoolConfig? poolConfig = null,
+        TimeProvider? timeProvider = null)
     {
         logger = loggerFactory.CreateLogger<AsyncPool<T, K>>();
 
@@ -81,12 +83,17 @@ where K : class, IDisposable
         available = new();
         inUse = new();
 
+        if (registerStats)
+        {
+            timeProvider ??= TimeProvider.System;
+            stats = new PoolStats(timeProvider);
+            var log = poolConfig?.StatsLog ?? new();
+            if (log.Enabled) statsLog = new PoolStatsLog(stats, poolConfig?.Name ?? typeof(T).Name, log.Schedule, loggerFactory, timeProvider);
+        }
         if (initialize)
         {
             _ = DefferedInitializationAsync(minSize);
         }
-        if (registerStats) stats = new PoolStats();
-        stats?.UpdateSize(Count);
     }
 
     private async Task DefferedInitializationAsync(int minSize)
@@ -153,8 +160,8 @@ where K : class, IDisposable
 
     public async Task<T> BorrowAsync(object caller, double timeoutInMilliseconds = -1)
     {
-        // request guid help determine the unique request for statistical purposes
-        Guid requestGuid = Guid.NewGuid();
+        // Each request counts once in the statistics, no matter how many attempts it takes.
+        bool isFirstAttempt = true;
 
         ObjectDisposedException.ThrowIf(disposed, this);
 
@@ -176,21 +183,22 @@ where K : class, IDisposable
                 if (!isLockAcquired || remaining == TimeSpan.Zero)
                 {
                     // Throws TimeoutException if timed out
-                    CheckPoolTimeoutAsync(timeoutSpan, GetRemainingTime(timeLimit) == TimeSpan.Zero);
+                    CheckPoolTimeout(timeoutSpan, GetRemainingTime(timeLimit) == TimeSpan.Zero, isLockAcquired, isFirstAttempt);
                 }
 
-                individual = GetIndividualAsync(caller, requestGuid);
-
+                individual = GetIndividual(caller);
+                if (isFirstAttempt)
+                {
+                    stats?.AddRequest(isHit: individual != null);
+                    if (individual == null) stats?.Add(PoolEvent.Wait);
+                    isFirstAttempt = false;
+                }
             }
             finally
             {
                 if (isLockAcquired)
                 {
                     _lock.Release();
-                }
-                else
-                {
-                    stats?.PoolWaitForRequest(requestGuid);
                 }
             }
         }
@@ -210,13 +218,11 @@ where K : class, IDisposable
         return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
     }
 
-    private Individual<K>? GetIndividualAsync(object caller, Guid requestGuid)
+    private Individual<K>? GetIndividual(object caller)
     {
         Individual<K>? individual;
 
-        var isHit = available.TryDequeue(out individual);
-
-        stats?.PoolRequestForRequestGuid(isHit, Count, requestGuid);
+        available.TryDequeue(out individual);
 
         if (individual != null)
         {
@@ -224,8 +230,8 @@ where K : class, IDisposable
         }
         else
         {
-            stats?.PoolWaitForRequest(requestGuid);
-            if (Interlocked.CompareExchange(ref isAddingIndividual, 1, 0) == 0 && count < MaxSize)
+            // The size comes first: the flag is only reset by AddIndividualAsync.
+            if (count < MaxSize && Interlocked.CompareExchange(ref isAddingIndividual, 1, 0) == 0)
             {
                 // trigger add a new Individual and go back to waiting for an individual.
                 _ = Task.Run(async () =>
@@ -239,12 +245,14 @@ where K : class, IDisposable
         return individual;
     }
 
-    private void CheckPoolTimeoutAsync(TimeSpan timeout, bool timedout)
+    private void CheckPoolTimeout(TimeSpan timeout, bool timedout, bool isLockAcquired, bool isFirstAttempt)
     {
         if (timedout)
         {
-            stats?.PoolTimeout();
-            if (stats?.TimeoutRatio > 0.5) _PurgeInUse();
+            if (isFirstAttempt) stats?.AddRequest(isHit: false);
+            stats?.Add(PoolEvent.Timeout);
+            // The pool may be exhausted by individuals that were lost, instead of being returned.
+            if (isLockAcquired) _PurgeInUse();
             throw new TimeoutException($"Could not get a {typeof(T)} from the pool within the {timeout.TotalMilliseconds} ms timeout.");
         }
     }
@@ -268,13 +276,14 @@ where K : class, IDisposable
                 // Else it is not in the inUse list, it is not a valid connection and should be terminated without updating counters.
                 // In both cases it isn't returned, and disposes its value outside of this lock.
 
-                stats?.PoolDisposed();
+                stats?.UpdateSize(Count);
+                stats?.Add(PoolEvent.Disposed);
 
                 return false;
             }
 
             available.Enqueue(individual);
-            stats?.PoolReturn(Count);
+            stats?.Add(PoolEvent.Return);
 
             return true;
         }
@@ -311,12 +320,15 @@ where K : class, IDisposable
 
     private void _PurgeInUse()
     {
-        inUse
-            .Where(e => !e.Value.TryGetTarget(out var _) || e.Value.TryGetTarget(out var individual) && individual.IsDisposed)
-            .ToList()
-            .ForEach(e => inUse.TryRemove(e.Key, out _));
+        var lost = inUse.Where(e => !e.Value.TryGetTarget(out var individual) || individual.IsDisposed).ToList();
+        lost.ForEach(e => inUse.TryRemove(e.Key, out _));
         Interlocked.Exchange(ref count, inUse.Count + available.Count);
-        stats?.PoolPurge(Count);
+        stats?.UpdateSize(Count);
+        if (lost.Count > 0)
+        {
+            stats?.Add(PoolEvent.Purge);
+            logger.LogWarning("{Count} {Type} were not returned to the pool and will be replaced. Make sure that they are always disposed.", lost.Count, typeof(T).Name);
+        }
     }
 
     private void PutInUse(object caller, Individual<K> individual)
@@ -337,6 +349,7 @@ where K : class, IDisposable
         }
         catch 
         {
+            stats?.Add(PoolEvent.Error);
             logger.LogWarning("The AsyncPool got an Error from IndividualFactoryAsync while attempting to create an individual.");
             throw;
         }
@@ -376,6 +389,7 @@ where K : class, IDisposable
                 logger.LogWarning(ex, "Error disposing an individual.");
             }
         }));
+        statsLog?.Dispose();
         GC.SuppressFinalize(this);
     }
 

@@ -383,7 +383,7 @@ public class Pool_UnitTest
                 DefaultWaitTimeout = TimeSpan.FromMilliseconds(1000)
             }
             );
-        DateTime start = DateTime.Now;
+        DateTime start = DateTime.UtcNow;
         Thread[] threads = new Thread[threadCount];
         for (int i = 0; i < threads.Length; i++)
         {
