@@ -53,7 +53,7 @@ public static class RabbitSubscriberServiceExtension
 
         var connector = services.GetRequiredService<RabbitConnector>();
         return new RabbitSubscriber<TMessage>(
-            () => connector.ConnectAsync(subscriber, subscriber.ClientName ?? "FastCSharp.RabbitMQSubscriber", automaticRecovery: false),
+            () => connector.ConnectAsync(subscriber, subscriber.ClientName ?? "FastCSharp.RabbitMQSubscriber"),
             subscriber.Queues[queue],
             services.GetRequiredService<ILoggerFactory>());
     }

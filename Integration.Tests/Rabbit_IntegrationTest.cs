@@ -5,6 +5,7 @@ using FastCSharp.Publisher;
 using FastCSharp.Subscriber;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 using Xunit;
 
@@ -14,10 +15,10 @@ public record Order(int Id);
 
 public class Rabbit_IntegrationTest
 {
-    private static ServiceProvider Services(IConfiguration configuration, ICredentialsProvider? credentials = null)
+    private static ServiceProvider Services(IConfiguration configuration, ICredentialsProvider? credentials = null, ILoggerProvider? logs = null)
     {
         var services = new ServiceCollection();
-        services.AddLogging();
+        services.AddLogging(logging => { if (logs != null) logging.AddProvider(logs); });
         services.AddRabbitPublisher<Order>(configuration);
         services.AddRabbitSubscriber<Order>(configuration, "SALES_Q");
         services.AddRabbitSubscriber<Order>(configuration, "BILLING_Q");
@@ -184,6 +185,86 @@ public class Rabbit_IntegrationTest
         await Broker.CloseConnectionsAsync("recover-pub");
 
         await Broker.Eventually(() => Publish(services, "SALES", 2), "publishing works again", seconds: 30);
+    }
+
+    [IntegrationFact]
+    public async Task SubscriberRecoversFromAConnectionLoss()
+    {
+        await Broker.DeclareAsync("subrecover");
+        await using var services = Services(Broker.Configuration("subrecover"));
+        var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
+        var received = await Consume(subscriber);
+
+        await Broker.CloseConnectionsAsync("subrecover-sub");
+        await Broker.Eventually(() => Task.FromResult(!subscriber.IsHealthy), "the subscriber notices");
+
+        Assert.True(await Publish(services, "SALES", 1));
+        await Received(received, 1);
+        Assert.True(subscriber.IsHealthy);
+    }
+
+    [IntegrationTheory]
+    [InlineData("pausedbefore", true)]
+    [InlineData("pausedafter", false)]
+    public async Task PausedSubscriberStaysPausedAfterAConnectionLoss(string name, bool isPausedBefore)
+    {
+        await Broker.DeclareAsync(name);
+        await using var services = Services(Broker.Configuration(name));
+        var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
+        var received = await Consume(subscriber);
+
+        if (isPausedBefore) await subscriber.UnSubscribeAsync();
+        await Broker.CloseConnectionsAsync($"{name}-sub");
+        await Broker.Eventually(() => Task.FromResult(!subscriber.IsHealthy), "the subscriber notices");
+        if (!isPausedBefore) await subscriber.UnSubscribeAsync();
+
+        Assert.True(await Publish(services, "SALES", 1));
+        // The client recovers after 5 seconds.
+        await Task.Delay(8000);
+        Assert.Empty(received);
+
+        await subscriber.ResetAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        await Received(received, 1);
+    }
+
+    [IntegrationFact]
+    public async Task RepeatedRedeliveriesAreLogged()
+    {
+        await Broker.DeclareAsync("poison");
+        using var logs = new LogCollector();
+        await using var services = Services(Broker.Configuration("poison"), logs: logs);
+        var attempts = 0;
+        await services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q").RegisterAsync(_ =>
+        {
+            Interlocked.Increment(ref attempts);
+            return Task.FromResult(false);
+        });
+
+        Assert.True(await Publish(services, "SALES", 1));
+
+        // The default delivery limit of the broker: the message is delivered once and then again 20 times.
+        await Broker.Eventually(async () => attempts >= 21 && await Broker.MessagesAsync("poison") == 0, "the broker gives up");
+        Assert.Equal(21, attempts);
+        Assert.Equal([5, 10, 15, 20], logs.Warnings.Where(w => w.Contains("delivered again")).Select(w => int.Parse(w.Split("again ")[1].Split(' ')[0])));
+    }
+
+    [IntegrationFact]
+    public async Task MessagesArePersistentAndMayHaveNoDestination()
+    {
+        await Broker.DeclareAsync("persistent");
+        await using var services = Services(Broker.Configuration("persistent"));
+        using var scope = services.CreateScope();
+        var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>().ForExchange("SALES");
+
+        Assert.True(await publisher.ForRouting("nobody").PublishAsync(new Order(1)));
+        Assert.True(await publisher.ForRouting("new").PublishAsync(new Order(2)));
+
+        await using var connection = await new ConnectionFactory { HostName = "127.0.0.1", Port = 45672, VirtualHost = Broker.Sales }.CreateConnectionAsync();
+        await using var channel = await connection.CreateChannelAsync();
+        var message = await channel.BasicGetAsync("persistent.q", autoAck: true);
+        Assert.Equal(new Order(2), System.Text.Json.JsonSerializer.Deserialize<Order>(message!.Body.Span));
+        Assert.True(message.BasicProperties.Persistent);
+        Assert.Null(await channel.BasicGetAsync("persistent.q", autoAck: true));
     }
 
     [IntegrationFact]

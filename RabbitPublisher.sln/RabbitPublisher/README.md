@@ -60,6 +60,15 @@ Each entry in `Publishers` has its own connection pool, and may also set `Timeou
 
 See [FastCSharp.RabbitCommon](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md) for the whole configuration: several clusters, several virtual hosts and other kinds of credentials, such as OAuth 2 tokens.  
 
+## What a successful publish means
+`PublishAsync` returns `true` when the broker accepts the message, which **doesn't mean that it reached a queue**. If no queue is bound to receive it, e.g. because of a missing binding, the broker discards it.  
+
+This is a decision: having no one interested in an event may be normal, and the publisher doesn't have to know the topology. To keep those messages set an alternate exchange in the broker, and watch its metric of unroutable dropped messages. See [Topology](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#topology).  
+
+Messages are published as persistent.  
+
+*Future feature:* choosing, for each exchange, to be told when a message has no destination (the `mandatory` flag of RabbitMQ).  
+
 ## Batch Publishing
 Send an IEnumerable of messages and they will be published in a single batch. This is useful when you need to publish a large number of messages with very high throughput.
 
@@ -67,4 +76,5 @@ Send an IEnumerable of messages and they will be published in a single batch. Th
 * Publishers are only available through dependency injection: replace `new AsyncRabbitPublisher<T>(...)` with `services.AddRabbitPublisher<T>(configuration)` and inject `IAsyncPublisher<T>`.
 * The section `RabbitPublisherConfig` was replaced with `RabbitConfig`. Move the hosts and credentials to `Connections`, and the exchanges, `Timeout` and `Pool` to `Publishers`.
 * `AddRabbitPublisher<T>(file)` was removed. Add the file to the configuration of your host: `builder.Configuration.AddJsonFile(file)`.
+* Messages are published as persistent.
 * .NET 10 is required.

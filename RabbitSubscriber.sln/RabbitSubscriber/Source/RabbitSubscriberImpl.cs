@@ -119,6 +119,11 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
                 connection = await connect();
                 if (disposedValue) connection.Dispose();
                 connection.ConnectionShutdownAsync += ShutdownEventHandler("Connection");
+                connection.RecoverySucceededAsync += (_, _) =>
+                {
+                    logger.LogInformation("The connection was recovered. Consumer '{Tag}', queue '{Queue}'.", ConsumerTag, QConfig.Name);
+                    return Task.CompletedTask;
+                };
 
                 channel = await connection.CreateChannelAsync();
                 channel.ChannelShutdownAsync += ShutdownEventHandler("channel");
@@ -148,7 +153,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         {
             if (logger.IsEnabled(LogLevel.Warning))
             {
-                logger.LogWarning("RabbitMQ {Subject} shutdown: {Message}. FastCSharp Client will NOT try to recover. You should have a watch dog to handle reconnection.", subcjet, args.ReplyText);
+                logger.LogWarning("RabbitMQ {Subject} shutdown: {Message}. A lost connection is recovered automatically, unless AutomaticRecoveryEnabled is false.", subcjet, args.ReplyText);
             }
             await Task.Yield();
         };
@@ -243,6 +248,8 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
             {
                 logger.LogWarning("Channel is not open. Cannot unsubscribe consumer '{Tag}' from queue '{Queue}'.", ConsumerTag, QConfig.Name);
             }
+            // Otherwise the automatic recovery would bring the consumer back. ResetAsync opens another connection.
+            if (!disposedValue) connection?.Dispose();
             return;
         }
         await CancelConsumer();
@@ -259,6 +266,22 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         await channel!.CloseAsync(421, "Consumer temporarily unavailable.");
     }
 
+    /// <summary>
+    /// Limiting the redeliveries is up to the topology. This only makes them noticed.
+    /// </summary>
+    private void WarnAboutRedeliveries(BasicDeliverEventArgs ea)
+    {
+        if (QConfig.RedeliveriesPerWarning <= 0) return;
+        if (ea.BasicProperties.Headers?.TryGetValue("x-delivery-count", out var header) != true || header is not IConvertible) return;
+
+        var redeliveries = Convert.ToInt64(header);
+        if (redeliveries > 0 && redeliveries % QConfig.RedeliveriesPerWarning == 0)
+        {
+            logger.LogWarning("Message with id: {MessageId} and tag: {Tag} was delivered again {Redeliveries} times from queue '{Queue}'.", 
+                ea.BasicProperties.MessageId, ea.DeliveryTag, redeliveries, QConfig.Name);
+        }
+    }
+
     public AsyncEventHandler<BasicDeliverEventArgs> GetAsyncListener(OnMessageCallback<T> callback)
     {
         return async (consumer, ea) =>
@@ -268,6 +291,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
             try
             {
                 logger.Log(LogLevel.Trace)(" [Received-Thread:{ThreadID}] Message with delivery tag: {Tag}", Environment.CurrentManagedThreadId, ea.DeliveryTag);
+                WarnAboutRedeliveries(ea);
 
                 var body = ea.Body.ToArray();
                 var message = JsonSerializer.Deserialize<T>(body);
@@ -280,27 +304,28 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
                 }
                 else
                 {
+                    // Since RabbitMQ 4.3 a nack doesn't count towards the delivery limit of the queue, and a reject does.
                     logger.Log(LogLevel.Trace)(" [Rejecting and requeing] Message with delivery tag: {Tag}", ea.DeliveryTag);
-                    await source.BasicNackAsync(deliveryTag: ea.DeliveryTag, multiple: false, requeue: true);
+                    await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: true);
                 }
             }
             catch (JsonException e)
             {
                 // Deserialization exception is a final exception and removes the message from the queue.
                 logger.LogException(LogLevel.Error)(e, "Discarding unparseable message with id: {messageId} and tag: {Tag}", ea.BasicProperties.MessageId, ea.DeliveryTag);
-                await source.BasicNackAsync(deliveryTag: ea.DeliveryTag, multiple: false, requeue: false);
+                await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: false);
             }
             catch (UnauthorizedAccessException e)
             {
                 // Unauthorized exception is a final exception and removes the message from the queue hopefully to a DLQ.
                 logger.LogException(LogLevel.Error)(e, "Unacking unauthorized message with tag '{Tag}' with requeue set to false. Hope you have DLQ set.", ea.DeliveryTag);
-                await source.BasicNackAsync(deliveryTag: ea.DeliveryTag, multiple: false, requeue: false);
+                await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: false);
             }
             catch (Exception e)
             {
                 // Any other exception is considered a transient error and the message will be requeued.
                 logger.LogException(LogLevel.Error)(e, "Callback error processing message with tag: {Tag}. Message will be requeued until dead letter policy takes action.", ea.DeliveryTag);
-                await source.BasicNackAsync(deliveryTag: ea.DeliveryTag, multiple: false, requeue: true);
+                await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: true);
             }
             finally
             {   

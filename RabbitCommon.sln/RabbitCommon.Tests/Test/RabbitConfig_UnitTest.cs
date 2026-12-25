@@ -45,8 +45,8 @@ public class RabbitConfigTests
         var config = services.GetRequiredService<IOptions<RabbitConfig>>().Value;
         var connector = services.GetRequiredService<RabbitConnector>();
 
-        var sales = connector.NewConnectionFactory(config.Publishers[0], "client", automaticRecovery: true);
-        var billing = connector.NewConnectionFactory(config.Publishers[1], "client", automaticRecovery: true);
+        var sales = connector.NewConnectionFactory(config.Publishers[0], "client");
+        var billing = connector.NewConnectionFactory(config.Publishers[1], "client");
 
         Assert.Equal(("main-host", 5673, "sales", "user", "pass"), (sales.HostName, sales.Port, sales.VirtualHost, sales.UserName, sales.Password));
         Assert.Equal(("main-host", "billing"), (billing.HostName, billing.VirtualHost));
@@ -63,11 +63,11 @@ public class RabbitConfigTests
         using var services = Services(Json, credentials);
         var config = services.GetRequiredService<IOptions<RabbitConfig>>().Value;
 
-        var factory = services.GetRequiredService<RabbitConnector>().NewConnectionFactory(config.Subscribers[0], "client", automaticRecovery: false);
+        var factory = services.GetRequiredService<RabbitConnector>().NewConnectionFactory(config.Subscribers[0], "client");
 
         Assert.Same(credentials, factory.CredentialsProvider);
         Assert.Equal("/", factory.VirtualHost);
-        Assert.False(factory.AutomaticRecoveryEnabled);
+        Assert.True(factory.AutomaticRecoveryEnabled);
         Assert.Equal(new[] { "node-1", "node-2" }, factory.EndpointResolverFactory([]).All().Select(e => e.HostName).Order());
     }
 

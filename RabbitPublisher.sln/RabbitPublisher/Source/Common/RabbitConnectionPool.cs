@@ -24,7 +24,7 @@ internal sealed class RabbitConnectionPool : IRabbitConnectionPool
                 var name = $"{config.ClientName ?? "FastCSharp.RabbitPublisher"}-{Interlocked.Increment(ref instanceCount):D6}";
                 try
                 {
-                    var connection = await connector.ConnectAsync(config, name, automaticRecovery: true);
+                    var connection = await connector.ConnectAsync(config, name);
                     logger.LogInformation("Created RabbitConnection with name '{ClientProvidedName}'", name);
                     return new RabbitConnection(connection, loggerFactory);
                 }

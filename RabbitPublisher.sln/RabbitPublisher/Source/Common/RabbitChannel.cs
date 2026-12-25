@@ -32,6 +32,8 @@ public interface IRabbitChannel : IAsyncDisposable
 /// <inheritdoc/>
 internal class RabbitChannel : Individual<IChannel>, IRabbitChannel
 {
+    // Quorum queues always store the messages on disk, but a queue is only a quorum queue if declared as such.
+    private static readonly BasicProperties Persistent = new() { Persistent = true };
     private readonly string exchangeName;
     private readonly string? routingKey;
     private readonly string? queue;
@@ -69,7 +71,8 @@ internal class RabbitChannel : Individual<IChannel>, IRabbitChannel
         object owner,
         byte[] body,
         CancellationToken cancellationToken = default) 
-        => await GetValue(owner).BasicPublishAsync(exchangeName, queue ?? routingKey ?? "",  body, cancellationToken);
+        // Not mandatory: whether there is a queue for the message is up to the topology. See the README.
+        => await GetValue(owner).BasicPublishAsync(exchangeName, queue ?? routingKey ?? "", mandatory: false, Persistent, body, cancellationToken);
 
     /// <inheritdoc/>
     public async Task<ulong?> NextPublishSeqNoAsync(object owner) => await GetValue(owner)!.GetNextPublishSequenceNumberAsync();

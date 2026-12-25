@@ -55,3 +55,26 @@ var client = await new OAuth2ClientBuilder("client-id", "client-secret", new Uri
 builder.Services.AddKeyedSingleton<ICredentialsProvider>("cloud-token", new OAuth2ClientCredentialsProvider("cloud-token", client));
 ```
 Credentials with an expiration are renewed while the connection is open.  
+
+## Connection loss
+Publishers and subscribers recover by themselves when the connection is lost. Set `"AutomaticRecoveryEnabled": false` in the connection to disable it, and `NetworkRecoveryInterval` to change the time between attempts (5 seconds by default).  
+
+## Topology
+These packages publish to and consume from a topology that already exists: they check that exchanges and queues exist, but don't declare nor change them. Keeping the topology healthy is up to whoever manages the broker.  
+
+**Only quorum queues are supported.** Declare the queues with the type `quorum`, since RabbitMQ creates classic queues when no type is given. Others may work, but they aren't tested, don't count redeliveries and don't have a delivery limit.  
+
+What to set in the broker, preferably with policies:  
+
+| Need | Setting |
+|---|---|
+| Give up on a message that always fails | `delivery-limit`, 20 by default |
+| Keep the messages given up on | `dead-letter-exchange`. **Without it they are lost.** |
+| Wait before delivering a failed message again | `delayed-retry-type`, `delayed-retry-min` and `delayed-retry-max`, since RabbitMQ 4.3 |
+| Keep the messages that no queue is bound to receive | `alternate-exchange`, in the exchange |
+
+```Console
+rabbitmqctl set_policy orders "^orders" '{"delivery-limit": 20, "dead-letter-exchange": "dead-letters", "delayed-retry-type": "failed", "delayed-retry-min": 1000, "delayed-retry-max": 30000}' --apply-to quorum_queues
+rabbitmqctl set_policy unroutable "^orders$" '{"alternate-exchange": "unroutable"}' --apply-to exchanges
+```
+See the RabbitMQ documentation on [quorum queues](https://www.rabbitmq.com/docs/quorum-queues), [dead lettering](https://www.rabbitmq.com/docs/dlx) and [alternate exchanges](https://www.rabbitmq.com/docs/ae).  

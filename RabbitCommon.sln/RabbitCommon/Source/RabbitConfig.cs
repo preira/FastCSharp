@@ -80,9 +80,9 @@ public class RabbitConnectionConfig
     public TimeSpan? Heartbeat { get; set; }
     public TimeSpan? NetworkRecoveryInterval { get; set; }
     /// <summary>
-    /// When omitted, it is enabled for publishers and disabled for subscribers.
+    /// Whether publishers and subscribers recover by themselves when the connection is lost. Enabled by default.
     /// </summary>
-    public bool? AutomaticRecoveryEnabled { get; set; }
+    public bool AutomaticRecoveryEnabled { get; set; } = true;
     /// <seealso href="https://www.rabbitmq.com/channels.html"/>
     public ushort? ChannelMax { get; set; }
 }
@@ -141,6 +141,13 @@ public class QueueConfig
     /// Prefetch window in octets. May be set to zero, meaning "no specific limit".
     /// </summary>
     public ushort? PrefetchSize { get; set; }
+
+    /// <summary>
+    /// Logs a warning every time a message is delivered again this number of times, 0 to disable. 
+    /// Should be lower than the delivery limit of the queue. Only quorum queues count the deliveries.
+    /// </summary>
+    /// <seealso href="https://www.rabbitmq.com/docs/quorum-queues#poison-message-handling"/>
+    public int RedeliveriesPerWarning { get; set; } = 5;
 
     public IConfigurationSection? Options { get; set; }
 }

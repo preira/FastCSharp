@@ -27,9 +27,9 @@ public sealed class RabbitConnector
         }
     }
 
-    public async Task<IConnection> ConnectAsync(RabbitClientConfig client, string clientName, bool automaticRecovery)
+    public async Task<IConnection> ConnectAsync(RabbitClientConfig client, string clientName)
     {
-        var factory = NewConnectionFactory(client, clientName, automaticRecovery);
+        var factory = NewConnectionFactory(client, clientName);
         var connection = await factory.CreateConnectionAsync();
         if (factory.CredentialsProvider != null)
         {
@@ -38,13 +38,13 @@ public sealed class RabbitConnector
         return connection;
     }
 
-    internal ConnectionFactory NewConnectionFactory(RabbitClientConfig client, string clientName, bool automaticRecovery)
+    internal ConnectionFactory NewConnectionFactory(RabbitClientConfig client, string clientName)
     {
         var connection = config.Connections[client.Connection!];
         var factory = new ConnectionFactory
         {
             ClientProvidedName = clientName,
-            AutomaticRecoveryEnabled = connection.AutomaticRecoveryEnabled ?? automaticRecovery
+            AutomaticRecoveryEnabled = connection.AutomaticRecoveryEnabled
         };
 
         if (connection.HostName != null) factory.HostName = connection.HostName;

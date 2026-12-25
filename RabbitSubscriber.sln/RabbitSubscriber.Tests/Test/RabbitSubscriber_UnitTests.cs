@@ -123,13 +123,13 @@ public class RabbitSubscriber_UnitTest
             channel.Verify(channel => channel.BasicAckAsync(deliveryTag, false, It.IsAny<CancellationToken>()), Times.Once);
 
             await AsyncInvoke_GetListenerAndAwaitTaskCompletion(channel, subscriber, deliverEventArgs, new Task<bool>(() => false));
-            channel.Verify(channel => channel.BasicNackAsync(deliveryTag, false, true, It.IsAny<CancellationToken>()), Times.Once);
+            channel.Verify(channel => channel.BasicRejectAsync(deliveryTag, true, It.IsAny<CancellationToken>()), Times.Once);
 
             await AsyncInvoke_GetListenerAndAwaitTaskCompletion(channel, subscriber, deliverEventArgs, new Task<bool>(() => throw new JsonException()));
-            channel.Verify(channel => channel.BasicNackAsync(deliveryTag, false, false, It.IsAny<CancellationToken>()), Times.Once);
+            channel.Verify(channel => channel.BasicRejectAsync(deliveryTag, false, It.IsAny<CancellationToken>()), Times.Once);
 
             await AsyncInvoke_GetListenerAndAwaitTaskCompletion(channel, subscriber, deliverEventArgs, new Task<bool>(() => throw new Exception()));
-            channel.Verify(channel => channel.BasicNackAsync(deliveryTag, false, true, It.IsAny<CancellationToken>()), Times.Exactly(2));
+            channel.Verify(channel => channel.BasicRejectAsync(deliveryTag, true, It.IsAny<CancellationToken>()), Times.Exactly(2));
 
             var report = await subscriber.ReportHealthStatusAsync();
             Assert.NotNull(report);
@@ -181,7 +181,7 @@ public class RabbitSubscriber_UnitTest
                     AsyncBooleanTrue()
                 );
             await eventHandlerAsync(channel, deliverEventArgs);
-            channel.Verify(channel => channel.BasicNackAsync(deliverEventArgs.DeliveryTag, false, false, It.IsAny<CancellationToken>()), Times.Once);
+            channel.Verify(channel => channel.BasicRejectAsync(deliverEventArgs.DeliveryTag, false, It.IsAny<CancellationToken>()), Times.Once);
         }
     }
 

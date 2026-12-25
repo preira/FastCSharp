@@ -65,6 +65,19 @@ public class Worker([FromKeyedServices("DIRECT_QUEUE")] ISubscriber<string> subs
 ## Configuration
 See [FastCSharp.RabbitCommon](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md) for the whole configuration: several clusters, several virtual hosts and other kinds of credentials, such as OAuth 2 tokens.  
 
+## Failures
+| What happens | What the subscriber does |
+|---|---|
+| The callback returns `true` | The message is removed from the queue |
+| The callback returns `false`, or throws | The message returns to the queue and counts towards its delivery limit |
+| The message can't be read, or the callback throws `UnauthorizedAccessException` | The message is rejected for good |
+| The connection is lost | It is recovered automatically and the subscriber keeps consuming, unless it was unsubscribed |
+| Only the channel is closed, or the queue is deleted | Nothing: check `IsHealthy` and call `ResetAsync()` |
+
+The subscriber doesn't limit the attempts nor waits between them: that is up to the queue. **Set a delivery limit and a dead letter exchange**, as described in [Topology](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#topology).  
+
+A warning is logged every 5 times that a message is delivered again. To change it set `RedeliveriesPerWarning` in the queue to a number lower than its delivery limit, or to 0 to disable it.  
+
 ## Adding a Circuit Breaker
 
 Add the following package to the project:
@@ -106,6 +119,8 @@ public class Worker(ISubscriber<string> subscriber, IEventDrivenCircuitBreaker c
 }
 ```
 
+Every time that the circuit closes to test the resource, a message is delivered and, if the resource is still down, returns to the queue. This counts towards the delivery limit, so choose a limit and a backoff that outlast the failures you expect, and have a dead letter exchange.  
+
 ### Breaking down subscriber flux control 
 
 The subscriber can be stopped by calling:
@@ -127,5 +142,8 @@ Check the FastCSharp.CircuitBreaker package for more information on circuit brea
 * Subscribers are only available through dependency injection and there is no factory: replace `new RabbitSubscriberFactory(...)` and `NewSubscriber<T>("QUEUE")` with `services.AddRabbitSubscriber<T>(configuration, "QUEUE")`, and inject `ISubscriber<T>`. The container disposes it.
 * The section `RabbitSubscriberConfig` was replaced with `RabbitConfig`. Move the hosts and credentials to `Connections`, `VirtualHost` to `VHost` in `Subscribers`, and the queues to `Subscribers`.
 * `ChannelMax` was being ignored when set in the configuration and is now applied.
+* The subscriber recovers from a lost connection by itself. If you had a watch dog calling `ResetAsync`, you may remove it, or set `"AutomaticRecoveryEnabled": false` in the connection to keep it in charge.
+* Failed messages return to the queue with `basic.reject` instead of `basic.nack`, which stopped counting towards the delivery limit in RabbitMQ 4.3.
+* Only quorum queues are supported.
 * `NetworkRecoveryInterval` defaults to the RabbitMQ.Client value, 5 seconds, instead of 10.
 * .NET 10 is required.

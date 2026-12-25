@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 using Xunit;
@@ -24,6 +25,27 @@ public sealed class IntegrationFactAttribute : FactAttribute
     }
 }
 
+public sealed class IntegrationTheoryAttribute : TheoryAttribute
+{
+    public IntegrationTheoryAttribute() => Skip = new IntegrationFactAttribute().Skip;
+}
+
+/// <summary>
+/// Keeps the warnings logged by the application.
+/// </summary>
+public sealed class LogCollector : ILoggerProvider, ILogger
+{
+    public ConcurrentQueue<string> Warnings { get; } = new();
+    public ILogger CreateLogger(string categoryName) => this;
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(LogLevel logLevel) => logLevel == LogLevel.Warning;
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+    {
+        if (IsEnabled(logLevel)) Warnings.Enqueue(formatter(state, exception));
+    }
+    public void Dispose() { /* nothing to dispose */ }
+}
+
 /// <summary>
 /// Prepares the broker started by broker.sh, using its management API.
 /// </summary>
@@ -31,6 +53,7 @@ public static class Broker
 {
     public const string Sales = "it-sales";
     public const string Billing = "it-billing";
+    private static readonly Dictionary<string, object> QuorumQueue = new() { ["x-queue-type"] = "quorum" };
     private static readonly HttpClient http = new() { BaseAddress = new("http://127.0.0.1:45673/api/") };
 
     static Broker()
@@ -49,7 +72,7 @@ public static class Broker
             await Send(HttpMethod.Put, $"permissions/{vhost}/guest", new { configure = ".*", write = ".*", read = ".*" });
             await Send(HttpMethod.Put, $"exchanges/{vhost}/{name}.ex", new { type = "topic", durable = true });
             await Send(HttpMethod.Delete, $"queues/{vhost}/{name}.q", mayFail: true);
-            await Send(HttpMethod.Put, $"queues/{vhost}/{name}.q", new { durable = true });
+            await Send(HttpMethod.Put, $"queues/{vhost}/{name}.q", new { durable = true, arguments = QuorumQueue });
             await Send(HttpMethod.Post, $"bindings/{vhost}/e/{name}.ex/q/{name}.q", new { routing_key = "new" });
             await Send(HttpMethod.Post, $"bindings/{vhost}/e/{name}.ex/q/{name}.q", new { routing_key = $"{name}.q" });
         }
