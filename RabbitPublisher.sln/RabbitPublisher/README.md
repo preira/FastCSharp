@@ -97,6 +97,8 @@ This is a decision: having no one interested in an event may be normal, and the 
 
 **`ForQueue` is different**, since the publisher chose who receives the message: if it doesn't reach any queue, `PublishAsync` throws a `PermanentFailureException`. The exchange must have a binding whose routing key is the name of the queue.  
 
+The broker only tells that the message reached **some** queue, and not which. The queue is checked once per connection, so if it is deleted later and another one also receives the message, as in a `fanout` exchange, `PublishAsync` returns `true`. Routing is up to the topology: if only one queue must receive the message, bind only that one.  
+
 Messages are published as persistent.  
 
 *Future feature:* choosing, for each exchange, to be told when a message published with a routing key has no destination (the `mandatory` flag of RabbitMQ).  

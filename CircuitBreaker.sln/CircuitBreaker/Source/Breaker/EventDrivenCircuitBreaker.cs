@@ -40,22 +40,37 @@ public class EventDrivenCircuitBreaker : AbstractBreaker, IEventDrivenCircuitBre
         return true;
     }
 
-    protected override Task OnOpenedAsync() => CallAsync(OnOpenListenners, nameof(OnOpen));
+    protected override Task OnOpenedAsync()
+    {
+        Call(OnOpenListenners, nameof(OnOpen));
+        return Task.CompletedTask;
+    }
 
-    protected override Task OnHalfClosedAsync() => CallAsync(OnResetListenners, nameof(OnReset));
+    protected override Task OnHalfClosedAsync()
+    {
+        Call(OnResetListenners, nameof(OnReset));
+        return Task.CompletedTask;
+    }
 
-    private async Task CallAsync(Func<object, Task>? listeners, string name)
+    // By order, but without waiting for them to end: resetting a subscriber may take as long as its queue is missing, 
+    // and meanwhile the other listeners must be called, and all of them must know if the circuit opens again.
+    private void Call(Func<object, Task>? listeners, string name)
     {
         foreach (var listener in listeners?.GetInvocationList().Cast<Func<object, Task>>() ?? [])
         {
-            try
-            {
-                await listener(this).ConfigureAwait(false);
-            }
-            catch (Exception e)
-            {
-                Logger.LogError(e, "A listener of {Event} failed.", name);
-            }
+            _ = CallAsync(listener, name);
+        }
+    }
+
+    private async Task CallAsync(Func<object, Task> listener, string name)
+    {
+        try
+        {
+            await listener(this).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            Logger.LogError(e, "A listener of {Event} failed.", name);
         }
     }
 

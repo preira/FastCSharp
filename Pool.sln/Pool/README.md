@@ -58,6 +58,8 @@ No more are created than the requests need at the same time.
 
 The one returned longest ago is lent first. Override `Priority` in the individual to lend others first: the lowest value goes first, and it may change at any time. Override `OnAvailabilityChanged` to know when an individual becomes available, or no longer is.  
 
+If one of them throws, the error is logged and the individual is still lent, since it only affects the order: with `Priority`, it is the last one. If the individual must be closed instead, set `IsStalled`. See [Broken individuals](#broken-individuals).  
+
 The request ends in one of these ways:  
 
 | What happens | The request |

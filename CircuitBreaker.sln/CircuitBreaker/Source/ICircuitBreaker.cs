@@ -25,9 +25,9 @@ public interface ICircuitBreaker : IHealthReporter
 /// Suits resources that can be paused, such as a subscriber.
 /// </summary>
 /// <remarks>
-/// The listeners are called one at a time, in the order of the changes: each one only starts after the previous one ends. 
+/// The listeners are called in the order of the changes, without waiting for the tasks they return: 
+/// the ones of OnReset may be called before the ones of OnOpen end. 
 /// One that fails is logged, and doesn't affect the others nor the circuit. 
-/// One that never ends prevents the next ones from being called, but not the circuit from recovering.
 /// </remarks>
 public interface IEventDrivenCircuitBreaker : ICircuitBreaker
 {

@@ -82,6 +82,17 @@ public static class Broker
 
     public static Task DeleteExchangeAsync(string name) => Send(HttpMethod.Delete, $"exchanges/{Sales}/{name}.ex");
 
+    /// <summary>
+    /// Creates another queue with the same binding as the one with this name.
+    /// </summary>
+    public static async Task DeclareTwinQueueAsync(string name)
+    {
+        await Send(HttpMethod.Put, $"queues/{Sales}/{name}.twin", new { durable = true, arguments = QuorumQueue });
+        await Send(HttpMethod.Post, $"bindings/{Sales}/e/{name}.ex/q/{name}.twin", new { routing_key = $"{name}.q" });
+    }
+
+    public static Task DeleteTwinQueueAsync(string name) => Send(HttpMethod.Delete, $"queues/{Sales}/{name}.twin");
+
     public static Task DeleteQueueAsync(string name) => Send(HttpMethod.Delete, $"queues/{Sales}/{name}.q");
 
     /// <summary>

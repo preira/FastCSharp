@@ -1001,23 +1001,20 @@ public class HalfClosedCircuit_UnitTest
     }
 
     [Fact]
-    public async Task ListenersAreCalledInOrderAndOneAtATime()
+    public async Task AListenerThatDoesNotEndDoesNotDelayTheOthers()
     {
         var circuit = new EventDrivenCircuitBreaker(new FailuresThresholdBreakerStrategy(0, new FixedBackoff(TimeSpan.FromMilliseconds(20))));
         System.Collections.Concurrent.ConcurrentQueue<string> events = new();
-        TaskCompletionSource paused = new(), reset = new();
-        // Pausing takes longer than the backoff.
-        circuit.OnOpen += async _ => { events.Enqueue("pausing"); await paused.Task; events.Enqueue("paused"); };
-        circuit.OnReset += _ => { events.Enqueue("resumed"); reset.SetResult(); return Task.CompletedTask; };
+        TaskCompletionSource never = new(), openedAgain = new();
+        circuit.OnOpen += async _ => { events.Enqueue("open 1"); await never.Task; };
+        circuit.OnOpen += _ => { events.Enqueue("open 2"); if (events.Count > 4) openedAgain.SetResult(); return Task.CompletedTask; };
+        circuit.OnReset += async _ => { events.Enqueue("reset 1"); await never.Task; };
+        // The circuit opens again while the first one is still resetting.
+        circuit.OnReset += _ => { events.Enqueue("reset 2"); if (events.Count == 4) circuit.Open(Util._10_sec_backoff); return Task.CompletedTask; };
 
         Fail(circuit);
-        await Task.Delay(200);
-        Assert.True(circuit.IsHalfclosed);
-        Assert.Equal(["pausing"], events);
-
-        paused.SetResult();
-        await reset.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(["pausing", "paused", "resumed"], events);
+        await openedAgain.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(["open 1", "open 2", "reset 1", "reset 2", "open 1", "open 2"], events);
     }
 
     [Fact]

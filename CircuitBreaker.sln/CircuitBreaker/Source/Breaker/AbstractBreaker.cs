@@ -65,12 +65,13 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     }
 
     /// <summary>
-    /// The circuit opened. Called once each time.
+    /// The circuit opened. Called once each time. The next change is only handled after the task ends.
     /// </summary>
     protected virtual Task OnOpenedAsync() => Task.CompletedTask;
 
     /// <summary>
-    /// The backoff is over. Called once each time, whether it was noticed by the timer or by a call.
+    /// The backoff is over. Called once each time, whether it was noticed by the timer or by a call. 
+    /// The next change is only handled after the task ends.
     /// </summary>
     protected virtual Task OnHalfClosedAsync() => Task.CompletedTask;
 
@@ -88,7 +89,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
         _ = NotifyAsync();
     }
 
-    // One at a time, so that what is done when the circuit opens ends before what is done when it resets.
+    // One at a time, so that they are always handled by order.
     private async Task NotifyAsync()
     {
         while (true)

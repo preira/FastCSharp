@@ -124,10 +124,11 @@ builder.Services.AddCircuitBreaker(builder.Configuration);
 circuit.OnOpen += async _ => await subscriber.UnSubscribeAsync();
 circuit.OnReset += async _ => await subscriber.ResetAsync();
 ```
-* They are called one at a time, in the order of the changes. A reset is only notified after the listeners of `OnOpen` end, even if they take longer than the backoff.
+* They are called in the order of the changes, but the circuit breaker doesn't wait for them to end. A slow one, such as a subscriber waiting for its queue, doesn't delay the others.
+* `OnReset` may be called before the listeners of `OnOpen` end, if they take longer than the backoff. The subscribers of FastCSharp handle it: the last call wins. If yours can't overlap, synchronize them.
 * If one fails, the error is logged, and neither the other listeners nor the circuit are affected.
 * The protected call doesn't wait for them, nor gets their errors.
-* One that never ends prevents the next notifications, so give it a time limit. The circuit still recovers.
+* The part of a listener before its first `await` does delay the others, so don't block there.
 
 ## Circuit Breaker Workflows
 

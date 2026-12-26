@@ -485,8 +485,8 @@ public class Rabbit_IntegrationTest
     [IntegrationFact]
     public async Task ADeletedQueueIsNoticedByThePublisherAndTheSubscriber()
     {
-        await Broker.DeclareAsync("deleted");
-        await using var services = Services(Broker.Configuration("deleted"));
+        await Broker.DeclareAsync("deletedqueue");
+        await using var services = Services(Broker.Configuration("deletedqueue"));
         var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
         var received = await Consume(subscriber);
         using var scope = services.CreateScope();
@@ -495,20 +495,38 @@ public class Rabbit_IntegrationTest
         await Received(received, 1);
         Assert.True(subscriber.IsHealthy);
 
-        await Broker.DeleteQueueAsync("deleted");
+        await Broker.DeleteQueueAsync("deletedqueue");
         // The connection is the same, and knew the queue.
         for (var i = 0; i < 2; i++) await Assert.ThrowsAsync<PermanentFailureException>(() => publisher.ForQueue("Q").PublishAsync(new Order(2)));
         await Assert.ThrowsAsync<PermanentFailureException>(() => publisher.ForQueue("Q").PublishAsync([new Order(2), new Order(3)]));
         // It doesn't matter for the others.
         Assert.True(await publisher.ForRouting("nobody").PublishAsync(new Order(2)));
 
-        await Broker.DeclareAsync("deleted");
+        await Broker.DeclareAsync("deletedqueue");
         Assert.True(await publisher.ForQueue("Q").PublishAsync(new Order(4)));
         // The queue is there, but the consumer isn't.
         Assert.False(subscriber.IsHealthy);
         await subscriber.ResetAsync().WaitAsync(TimeSpan.FromSeconds(30));
         await Received(received, 4);
         Assert.True(subscriber.IsHealthy);
+    }
+
+    [IntegrationFact]
+    public async Task ForQueueOnlyGuaranteesThatSomeQueueGetsTheMessage()
+    {
+        await Broker.DeclareAsync("twin");
+        await Broker.DeclareTwinQueueAsync("twin");
+        await using var services = Services(Broker.Configuration("twin"));
+        using var scope = services.CreateScope();
+        var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>().ForExchange("SALES").ForQueue("Q");
+        Assert.True(await publisher.PublishAsync(new Order(1)));
+
+        await Broker.DeleteQueueAsync("twin");
+        // It is up to the topology: the other queue has the same binding.
+        Assert.True(await publisher.PublishAsync(new Order(2)));
+
+        await Broker.DeleteTwinQueueAsync("twin");
+        await Assert.ThrowsAsync<PermanentFailureException>(() => publisher.PublishAsync(new Order(3)));
     }
 
     [IntegrationFact]
@@ -638,6 +656,65 @@ public class Rabbit_IntegrationTest
 
         await Broker.Eventually(async () => !circuit.IsOpen && await Broker.MessagesAsync("breaker") == 0, "the message is processed");
         Assert.True(opened >= 2);
+    }
+
+    [IntegrationTheory]
+    [InlineData("missingfirst", true)]
+    [InlineData("missinglast", false)]
+    public async Task ASubscriberWithoutAQueueDoesNotAffectTheOthersOfTheSameCircuit(string name, bool isFirst)
+    {
+        await Broker.DeclareAsync(name);
+        var configuration = Broker.Configuration(name, extra: """
+            , "CircuitBreaker": { 
+                "Type": "EventDrivenCircuitBreaker", 
+                "Strategy": { "Threshold": 1 }, 
+                "Backoff": { "Type": "FixedBackoff", "Duration": "00:00:01" } 
+            }
+            """);
+        var serviceCollection = new ServiceCollection();
+        serviceCollection.AddLogging();
+        serviceCollection.AddRabbitPublisher<Order>(configuration);
+        serviceCollection.AddRabbitSubscriber<Order>(configuration, "SALES_Q");
+        serviceCollection.AddRabbitSubscriber<Order>(configuration, "BILLING_Q");
+        serviceCollection.AddCircuitBreaker(configuration);
+        await using var services = serviceCollection.BuildServiceProvider();
+
+        var sales = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
+        var billing = services.GetRequiredKeyedService<ISubscriber<Order>>("BILLING_Q");
+        var circuit = services.GetRequiredService<IEventDrivenCircuitBreaker>();
+        foreach (var subscriber in isFirst ? new[] { sales, billing } : [billing, sales])
+        {
+            circuit.OnOpen += async _ => await subscriber.UnSubscribeAsync();
+            circuit.OnReset += async _ => await subscriber.ResetAsync();
+        }
+        var deliveries = 0;
+        ConcurrentQueue<int> processed = new();
+        var onMessage = circuit.WrapAsync<bool, Order?>(order => { processed.Enqueue(order!.Id); return Task.FromResult(true); });
+        foreach (var subscriber in new[] { sales, billing })
+        {
+            await subscriber.RegisterAsync(order => { Interlocked.Increment(ref deliveries); return onMessage(order); });
+        }
+
+        ((AbstractBreaker)circuit).Open(TimeSpan.FromSeconds(1));
+        await Broker.DeleteQueueAsync(name);
+        Assert.True(await Publish(services, "BILLING", 1));
+        await Received(processed, 1);
+
+        // Opens again while the other one is still waiting for its queue, which is then declared.
+        ((AbstractBreaker)circuit).Open(TimeSpan.FromMinutes(5));
+        await Broker.Eventually(async () => (await billing.ReportHealthStatusAsync()).Description!.Contains("paused"), "the subscriber is paused");
+        await Task.Delay(500);
+        Volatile.Write(ref deliveries, 0);
+        await Broker.DeclareAsync(name);
+        Assert.True(await Publish(services, "BILLING", 2));
+        Assert.True(await Publish(services, "SALES", 3));
+        // It would try again after 5 seconds.
+        await Task.Delay(7000);
+        Assert.Equal(0, deliveries);
+
+        circuit.CancelBackoff();
+        await Received(processed, 2, 3);
+        Assert.Equal(3, processed.Count);
     }
 
     [IntegrationFact]

@@ -26,7 +26,10 @@ public class PoolShrink_UnitTest
         public long Rank;
         public int Available;
         public bool IsFaulty;
-        private T Check<T>(T result) => IsFaulty ? throw new InvalidOperationException("faulty") : result;
+        // Only this one throws. Otherwise, all of them.
+        public string? Faulty;
+        private T Check<T>(T result, [CallerMemberName] string name = "") => 
+            IsFaulty && (Faulty ?? name) == name ? throw new InvalidOperationException("faulty") : result;
         public override bool IsStalled { get => Check(base.IsStalled); set => base.IsStalled = value; }
         protected internal override long Priority => Check(Rank);
         protected internal override void OnAvailabilityChanged(bool isAvailable) => Available += Check(isAvailable ? 1 : -1);
@@ -244,6 +247,44 @@ public class PoolShrink_UnitTest
         await Return([items[1], other]);
         await PassPeriod();
         Assert.InRange(pool.Count, 0, 2);
+    }
+
+    [Fact]
+    public async Task AnIndividualThatFailsToTellItsPriorityIsTheLastOne()
+    {
+        await using var pool = NewPool(0, 2);
+        var items = await Use(pool, 2);
+        items[0].Faulty = nameof(Individual<Value>.Priority);
+        items[0].IsFaulty = true;
+        items[1].Rank = 100;
+        await Return(items);
+
+        Assert.Same(items[1], await pool.BorrowAsync(this));
+        Assert.Same(items[0], await pool.BorrowAsync(this));
+        Assert.Equal((2, 0), (created, items[0].Inner.Closing));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnIndividualThatFailsToHandleItsAvailabilityIsStillLent(bool isReturned)
+    {
+        await using var pool = NewPool(0, 1);
+        var item = (await Use(pool, 1))[0];
+        item.Faulty = nameof(Individual<Value>.OnAvailabilityChanged);
+        // When it becomes available, or only when it is lent.
+        item.IsFaulty = isReturned;
+        await item.DisposeAsync();
+        item.IsFaulty = !isReturned;
+
+        // There is no place for another one, and no place was lost.
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.Same(item, await pool.BorrowAsync(this));
+            item.IsFaulty = true;
+            await item.DisposeAsync();
+        }
+        Assert.Equal((1, 1, 0), (created, pool.Count, item.Inner.Closing));
     }
 
     [Fact]
