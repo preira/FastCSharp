@@ -294,7 +294,19 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
                 WarnAboutRedeliveries(ea);
 
                 var body = ea.Body.ToArray();
-                var message = JsonSerializer.Deserialize<T>(body);
+
+                T? message;
+                try
+                {
+                    message = JsonSerializer.Deserialize<T>(body);
+                }
+                catch (JsonException e)
+                {
+                    // Deserialization exception is a final exception and removes the message from the queue.
+                    logger.LogException(LogLevel.Error)(e, "Discarding unparseable message with id: {messageId} and tag: {Tag}", ea.BasicProperties.MessageId, ea.DeliveryTag);
+                    await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: false);
+                    return;
+                }
 
                 var success = await callback(message);
                 if (success)
@@ -308,12 +320,6 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
                     logger.Log(LogLevel.Trace)(" [Rejecting and requeing] Message with delivery tag: {Tag}", ea.DeliveryTag);
                     await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: true);
                 }
-            }
-            catch (JsonException e)
-            {
-                // Deserialization exception is a final exception and removes the message from the queue.
-                logger.LogException(LogLevel.Error)(e, "Discarding unparseable message with id: {messageId} and tag: {Tag}", ea.BasicProperties.MessageId, ea.DeliveryTag);
-                await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: false);
             }
             catch (UnauthorizedAccessException e)
             {

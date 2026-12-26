@@ -9,6 +9,7 @@ using FastCSharp.Subscriber;
 using FastCSharp.RabbitCommon;
 using FastCSharp.RabbitSubscriber.Impl;
 using FastCSharp.Observability;
+using System.Text;
 
 namespace FastCSharp.RabbitSubscriber.Test;
 
@@ -125,11 +126,13 @@ public class RabbitSubscriber_UnitTest
             await AsyncInvoke_GetListenerAndAwaitTaskCompletion(channel, subscriber, deliverEventArgs, new Task<bool>(() => false));
             channel.Verify(channel => channel.BasicRejectAsync(deliveryTag, true, It.IsAny<CancellationToken>()), Times.Once);
 
+            // Only the message itself is discarded when it can't be read. This error is from the callback.
             await AsyncInvoke_GetListenerAndAwaitTaskCompletion(channel, subscriber, deliverEventArgs, new Task<bool>(() => throw new JsonException()));
-            channel.Verify(channel => channel.BasicRejectAsync(deliveryTag, false, It.IsAny<CancellationToken>()), Times.Once);
+            channel.Verify(channel => channel.BasicRejectAsync(deliveryTag, true, It.IsAny<CancellationToken>()), Times.Exactly(2));
+            channel.Verify(channel => channel.BasicRejectAsync(deliveryTag, false, It.IsAny<CancellationToken>()), Times.Never);
 
             await AsyncInvoke_GetListenerAndAwaitTaskCompletion(channel, subscriber, deliverEventArgs, new Task<bool>(() => throw new Exception()));
-            channel.Verify(channel => channel.BasicRejectAsync(deliveryTag, true, It.IsAny<CancellationToken>()), Times.Exactly(2));
+            channel.Verify(channel => channel.BasicRejectAsync(deliveryTag, true, It.IsAny<CancellationToken>()), Times.Exactly(3));
 
             var report = await subscriber.ReportHealthStatusAsync();
             Assert.NotNull(report);
@@ -182,6 +185,59 @@ public class RabbitSubscriber_UnitTest
                 );
             await eventHandlerAsync(channel, deliverEventArgs);
             channel.Verify(channel => channel.BasicRejectAsync(deliverEventArgs.DeliveryTag, false, It.IsAny<CancellationToken>()), Times.Once);
+        }
+    }
+
+    [Fact]
+    public async Task RabbitSubscriber_TestMalformedJson()
+    {
+        var connectionFactory = new Mock<IConnectionFactory>();
+        var queue = new QueueConfig()
+        {
+            Name = "queue.name",
+            PrefetchCount = 1,
+            PrefetchSize = 0,
+        };
+        var connection = new Mock<IConnection>();
+        connectionFactory.Setup(factory => factory.CreateConnectionAsync(CancellationToken.None)).ReturnsAsync(connection.Object);
+        var channel = new Mock<IChannel>();
+        channel.Setup(_channel => _channel.IsOpen).Returns(true);
+        channel.Setup(_channel => _channel.BasicAckAsync(It.IsAny<ulong>(), It.IsAny<bool>(), CancellationToken.None));
+
+        
+        connection.Setup(conn => conn.CreateChannelAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(channel.Object);
+        connection.Setup(conn => conn.IsOpen).Returns(true);
+
+        using (var subscriber = new RabbitSubscriber<string>(() => connectionFactory.Object.CreateConnectionAsync(CancellationToken.None), queue, loggerFactory))
+        {
+            await subscriber.RegisterAsync(async (msg) => await new Task<bool>(() => true));
+            var basicProperties = new Mock<IBasicProperties>();
+            basicProperties.SetupGet(prop => prop.MessageId).Returns("TestMessageId-1");
+            ulong deliveryTag = 1;
+
+            var deliverEventArgs = new BasicDeliverEventArgs(
+                    Guid.NewGuid().ToString(),
+                    deliveryTag,
+                    false,
+                    "exchange",
+                    "routingKey",
+                    basicProperties.Object,
+                    Encoding.UTF8.GetBytes("message") // malformed json
+                );
+
+            var eventHandler = subscriber.GetAsyncListener(
+                async (msg) =>
+                {
+                    return true;
+                });
+            await eventHandler.Invoke(channel, deliverEventArgs);
+
+            channel.Verify(channel => channel.BasicRejectAsync(deliveryTag, false, It.IsAny<CancellationToken>()), Times.Once);
+
+            var report = await subscriber.ReportHealthStatusAsync();
+            Assert.NotNull(report);
+            Assert.Equal(HealthStatus.Unhealthy, report.Status);
+            Assert.NotNull(report.Summarize());
         }
     }
 

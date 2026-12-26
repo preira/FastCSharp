@@ -164,6 +164,7 @@ Check the FastCSharp.CircuitBreaker package for more information on circuit brea
 * `ChannelMax` was being ignored when set in the configuration and is now applied.
 * The subscriber recovers from a lost connection by itself. If you had a watch dog calling `ResetAsync`, you may remove it, or set `"AutomaticRecoveryEnabled": false` in the connection to keep it in charge.
 * Failed messages return to the queue with `basic.reject` instead of `basic.nack`, which stopped counting towards the delivery limit in RabbitMQ 4.3. Only a `ResourceUnavailableException` still uses `basic.nack`.
+* A `JsonException` thrown by the callback returns the message to the queue, like any other error. Only a message that can't be read itself is rejected for good.
 * Only quorum queues are supported.
 * `NetworkRecoveryInterval` defaults to the RabbitMQ.Client value, 5 seconds, instead of 10.
 * .NET 10 is required.
