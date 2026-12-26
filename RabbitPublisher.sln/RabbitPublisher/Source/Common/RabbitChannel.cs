@@ -38,31 +38,49 @@ internal class RabbitChannel : Individual<IChannel>, IRabbitChannel
     private readonly string? routingKey;
     private readonly string? queue;
 
-    public RabbitChannel(
+    private RabbitChannel(
         IChannel channel, 
         string exchangeName, 
-        string? queue = null, 
-        string? routingKey = null) 
+        string? queue, 
+        string? routingKey) 
     : base(channel)
     {
         this.exchangeName = exchangeName;
         this.routingKey = routingKey;
         this.queue = queue;
-
-        var verifyTask = VerifyChannelHealth(channel, exchangeName, queue);
-        verifyTask.Wait();
-        if (verifyTask.IsFaulted)
-        {
-            throw verifyTask.Exception!;
-        }
     }
 
-    private static async Task VerifyChannelHealth(IChannel channel, string exchangeName, string? queue)
+    /// <summary>
+    /// Checks that the exchange and the queue exist before using the channel, which is closed if they don't.
+    /// </summary>
+    public static async Task<RabbitChannel> CreateAsync(IChannel channel, string exchangeName, string? queue = null, string? routingKey = null)
     {
-        await channel.ExchangeDeclarePassiveAsync(exchangeName);
-        if (!string.IsNullOrWhiteSpace(queue))
+        try
         {
-            await channel.QueueDeclarePassiveAsync(queue);
+            await channel.ExchangeDeclarePassiveAsync(exchangeName);
+            if (!string.IsNullOrWhiteSpace(queue))
+            {
+                await channel.QueueDeclarePassiveAsync(queue);
+            }
+        }
+        catch
+        {
+            // Not awaited: with an unresponsive broker it would delay the error. DisposeAsync has its own limit.
+            _ = CloseQuietlyAsync(channel);
+            throw;
+        }
+        return new RabbitChannel(channel, exchangeName, queue, routingKey);
+    }
+
+    private static async Task CloseQuietlyAsync(IChannel channel)
+    {
+        try
+        {
+            await channel.DisposeAsync();
+        }
+        catch (Exception)
+        {
+            // The error that matters is the one of the verification.
         }
     }
 

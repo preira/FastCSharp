@@ -82,7 +82,7 @@ internal class RabbitConnection : Individual<IConnection>, IRabbitConnection
         {
             throw new InvalidOperationException("FastCSharp could not create a new channel.");
         }
-        return new RabbitChannel(channel, exchangeName, queue, routingKey);
+        return await RabbitChannel.CreateAsync(channel, exchangeName, queue, routingKey);
     }
 
     /// <summary>
