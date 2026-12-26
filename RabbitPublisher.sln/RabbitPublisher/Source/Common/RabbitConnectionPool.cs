@@ -47,7 +47,7 @@ internal sealed class RabbitConnectionPool : IRabbitConnectionPool
                 MaxSize = config.Pool?.MaxSize ?? 5,
                 Initialize = config.Pool?.Initialize ?? false,
                 GatherStats = config.Pool?.GatherStats ?? false,
-                DefaultWaitTimeout = config.Pool?.DefaultWaitTimeout ?? TimeSpan.FromMilliseconds(100),
+                DefaultWaitTimeout = config.Pool?.DefaultWaitTimeout,
                 Shrink = shrink,
                 CloseTimeout = config.Pool?.CloseTimeout
             },

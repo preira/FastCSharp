@@ -11,9 +11,10 @@ public class PoolShrinkConfig
 {
     public const string LowLoad = "LowLoad";
     public const string Unused = "Unused";
+    public const string Combined = "Combined";
 
     /// <summary>
-    /// LowLoad (default), Unused, or the name given to AddPoolShrinkStrategy.
+    /// LowLoad (default), Unused, Combined, or the name given to AddPoolShrinkStrategy.
     /// </summary>
     public string Strategy { get; set; } = LowLoad;
 
@@ -23,9 +24,14 @@ public class PoolShrinkConfig
     public TimeSpan Period { get; set; } = TimeSpan.FromSeconds(60);
 
     /// <summary>
-    /// For LowLoad, the fraction of the minimum size below which the load is low.
+    /// For LowLoad and Combined, the fraction of the minimum size below which the load is low.
     /// </summary>
     public double LoadThreshold { get; set; } = 0.8;
+
+    /// <summary>
+    /// For Combined, how many periods in a row an individual must be unnecessary to be closed, when the load isn't low.
+    /// </summary>
+    public int UnusedPeriods { get; set; } = 10;
 
     /// <summary>
     /// The settings of a custom strategy.
@@ -40,10 +46,12 @@ public class PoolShrinkConfig
     {
         Ensure(Period > TimeSpan.Zero && Period.TotalMilliseconds < int.MaxValue, $"the {nameof(Period)} '{Period}' must be positive and less than 24 days");
         Ensure(LoadThreshold is > 0 and <= 1, $"the {nameof(LoadThreshold)} '{LoadThreshold}' must be greater than 0 and up to 1");
+        Ensure(UnusedPeriods > 0, $"{nameof(UnusedPeriods)} '{UnusedPeriods}' must be greater than 0");
         return Strategy switch
         {
             LowLoad => new LowLoadShrinkStrategy(LoadThreshold),
             Unused => new UnusedShrinkStrategy(),
+            Combined => new CombinedShrinkStrategy(LoadThreshold, UnusedPeriods),
             _ => services?.GetKeyedService<Func<IServiceProvider, PoolShrinkConfig, IPoolShrinkStrategy>>(Strategy)?.Invoke(services, this)
                 ?? throw new IncorrectInitializationException($"Pool shrink strategy '{Strategy}' not found. If it is yours, add it to the services.")
         };

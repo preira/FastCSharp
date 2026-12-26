@@ -604,10 +604,76 @@ public class Pool_UnitTest
     }
 
     [Fact]
-    public async Task TheTimeoutDoesNotIncludeTheCreation()
+    public async Task ACreationSlowerThanTheTimeoutServesTheNextRequest()
     {
-        await using var pool = NewPool(1, async () => { await Task.Delay(300); return new Item(new Int()); });
-        Assert.NotNull(await pool.BorrowAsync(this, 1));
+        var created = 0;
+        var mayCreate = new TaskCompletionSource();
+        await using var pool = NewPool(1, async () => { created++; await mayCreate.Task; return new Item(new Int()); });
+        await Assert.ThrowsAsync<TimeoutException>(() => pool.BorrowAsync(this, 50)).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, pool.Count);
+
+        var next = pool.BorrowAsync(this, 60000);
+        mayCreate.SetResult();
+
+        Assert.NotNull(await next.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(1, created);
+    }
+
+    [Fact]
+    public async Task ACreationThatFailsAfterTheTimeoutGivesItsPlaceToAnother()
+    {
+        var attempts = 0;
+        var mayFail = new TaskCompletionSource();
+        await using var pool = NewPool(1, async () =>
+        {
+            if (Interlocked.Increment(ref attempts) > 1) return new Item(new Int());
+            await mayFail.Task;
+            throw new IOException("broker down");
+        });
+        await Assert.ThrowsAsync<TimeoutException>(() => pool.BorrowAsync(this, 50));
+        var next = pool.BorrowAsync(this, 60000);
+        mayFail.SetResult();
+        // The error belongs to a request that gave up.
+        Assert.NotNull(await next.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(1, pool.Count);
+    }
+
+    [Fact]
+    public async Task ARequestThatIsCreatingGetsTheFirstOneAvailable()
+    {
+        var created = 0;
+        var mayCreate = new TaskCompletionSource();
+        await using var pool = NewPool(2, async () =>
+        {
+            if (Interlocked.Increment(ref created) > 1) await mayCreate.Task;
+            return new Item(new Int());
+        });
+        var item = await pool.BorrowAsync(this);
+        var second = pool.BorrowAsync(this, 60000);
+        await Task.Delay(50);
+        await item.DisposeAsync();
+
+        Assert.Same(item, await second.WaitAsync(TimeSpan.FromSeconds(5)));
+        mayCreate.SetResult();
+        Assert.NotSame(item, await pool.BorrowAsync(this, 5000));
+        Assert.Equal(2, created);
+    }
+
+    [Fact]
+    public async Task EveryRequestGetsTheErrorOfItsOwnCreation()
+    {
+        var number = 0;
+        await using var pool = NewPool(5, async () =>
+        {
+            var mine = Interlocked.Increment(ref number);
+            await Task.Yield();
+            throw new IOException(mine.ToString());
+        });
+        // More requests than places, so some only create after others fail. None may be left sleeping.
+        var errors = await Task.WhenAll(Enumerable.Range(0, 200).Select(async _ =>
+            (await Assert.ThrowsAsync<IOException>(() => pool.BorrowAsync(new Owner(), 60000))).Message)).WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal(200, errors.Distinct().Count());
+        Assert.Equal(0, pool.Count);
     }
 
     [Fact]
@@ -622,7 +688,7 @@ public class Pool_UnitTest
             await allStarted.Task;
             return new Item(new Int());
         });
-        var items = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => pool.BorrowAsync(new Owner(), 1))).WaitAsync(TimeSpan.FromSeconds(5));
+        var items = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => pool.BorrowAsync(new Owner(), 60000))).WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(5, items.Distinct().Count());
         // It doesn't grow beyond the maximum.
         await Assert.ThrowsAsync<TimeoutException>(() => pool.BorrowAsync(this, 1));
@@ -662,9 +728,11 @@ public class Pool_UnitTest
         var request = pool.BorrowAsync(this);
 
         await pool.DisposeAsync();
-        mayCreate.SetResult();
-
+        // The request doesn't wait for the creation.
         await Assert.ThrowsAsync<ObjectDisposedException>(() => request.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        mayCreate.SetResult();
+        for (var i = 0; i < 100 && !item.IsDisposed; i++) await Task.Delay(50);
         Assert.True(item.IsDisposed);
     }
 

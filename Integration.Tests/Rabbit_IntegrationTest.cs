@@ -64,14 +64,16 @@ public class Rabbit_IntegrationTest
     }
 
     [IntegrationFact]
-    public async Task TheFirstMessageWaitsForTheConnection()
+    public async Task AConnectionSlowerThanTheTimeoutServesTheNextMessage()
     {
         await Broker.DeclareAsync("first");
         var configuration = Broker.Configuration("first");
-        // Much less than it takes to connect: it only limits the wait for a connection that is in use.
+        // Much less than it takes to connect.
         configuration["RabbitConfig:Publishers:0:Pool:DefaultWaitTimeout"] = "00:00:00.001";
         await using var services = Services(configuration);
-        Assert.True(await Publish(services, "SALES", 1));
+        Assert.False(await Publish(services, "SALES", 1));
+        // The connection is still created and stays in the pool.
+        await Broker.Eventually(() => Publish(services, "SALES", 2), "the connection is available");
     }
 
     [IntegrationFact]

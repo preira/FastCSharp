@@ -100,9 +100,10 @@ public class PoolShrink_UnitTest
     [Theory]
     [InlineData("LowLoad", 10)]
     [InlineData("Unused", 6)]
+    [InlineData("Combined", 6)]
     public async Task TheStrategyIsConfigurable(string strategy, int expected)
     {
-        await using var pool = NewPool(2, 10, new() { Strategy = strategy });
+        await using var pool = NewPool(2, 10, new() { Strategy = strategy, UnusedPeriods = 2 });
         await Return(await Use(pool, 10));
         await PassPeriod();
         var items = await Use(pool, 6);
@@ -113,6 +114,25 @@ public class PoolShrink_UnitTest
         await PassPeriod();
         await PassPeriod();
         Assert.Equal(2, pool.Count);
+    }
+
+    [Fact]
+    public void CombinedReactsAtOnceToALowLoadAndLaterToUnusedIndividuals()
+    {
+        var strategy = new PoolShrinkConfig { Strategy = "Combined", UnusedPeriods = 3 }.NewStrategy();
+        int excess(int size, int peak) => strategy.GetExcess(new(5, 20, size, peak));
+
+        Assert.Equal(0, excess(20, 20));
+        Assert.Equal(0, excess(20, 6));
+        Assert.Equal(0, excess(20, 6));
+        // The peak of 20 is now older than 3 periods.
+        Assert.Equal(12, excess(20, 8));
+        // A new peak starts again.
+        Assert.Equal(0, excess(15, 15));
+        Assert.Equal(0, excess(15, 4));
+        // Less than 80% of the minimum.
+        Assert.Equal(10, excess(15, 3));
+        Assert.Throws<IncorrectInitializationException>(() => new PoolShrinkConfig { UnusedPeriods = 0 }.NewStrategy());
     }
 
     [Fact]

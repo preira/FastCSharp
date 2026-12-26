@@ -14,6 +14,9 @@ public class PoolConfig
     /// When to write the statistics to the log. Only applies when gathering them.
     /// </summary>
     public PoolStatsLogConfig? StatsLog { get; set; }
+    /// <summary>
+    /// How long a request may take to get an individual, 1 second by default.
+    /// </summary>
     public TimeSpan? DefaultWaitTimeout { get; set; }
     /// <summary>
     /// When to reduce the pool, after growing beyond MinSize.

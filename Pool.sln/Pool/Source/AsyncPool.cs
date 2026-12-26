@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using FastCSharp.Observability;
 using Microsoft.Extensions.Logging;
@@ -169,18 +170,10 @@ where K : class, IDisposable
         // -1 signals to use default
         var timeoutSpan = timeoutInMilliseconds > -1 ? TimeSpan.FromMilliseconds(timeoutInMilliseconds) : DefaultTimeout;
 
-        return await GetAvailableOrReserveAsync(caller, timeoutSpan).ConfigureAwait(false) 
-            // The timeout is for waiting for the others. How long a creation may take is up to who creates.
-            ?? await CreateReservedAsync(caller).ConfigureAwait(false);
-    }
+        var timeLimit = DateTime.UtcNow.Add(timeoutSpan);
+        // Creates an individual for this request, but the first one available will do.
+        Creation? creation = null;
 
-    /// <summary>
-    /// Waits until there is an individual available, or room for a new one.
-    /// </summary>
-    /// <returns>Null if there is room for a new one. The place is reserved and must be filled with CreateReservedAsync.</returns>
-    private async Task<T?> GetAvailableOrReserveAsync(object caller, TimeSpan timeout)
-    {
-        var timeLimit = DateTime.UtcNow.Add(timeout);
         await _lock.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -194,18 +187,26 @@ where K : class, IDisposable
                 if (available.TryDequeue(out var individual))
                 {
                     PutInUse(caller, individual);
-                    // The next request may also have an individual available, or room for a new one.
+                    // The next request may also have an individual available.
                     Pulse();
                     return (T)individual;
                 }
 
-                if (count < MaxSize)
+                if (creation is { IsDone: true })
+                {
+                    if (creation.Error != null) ExceptionDispatchInfo.Throw(creation.Error);
+                    // Another request was faster to get it.
+                    creation = null;
+                }
+
+                if (creation == null && count < MaxSize)
                 {
                     Interlocked.Increment(ref count);
                     creating++;
                     ObserveUsage();
-                    Pulse();
-                    return null;
+                    // In another task, which goes on if this request gives up.
+                    var started = creation = new();
+                    _ = Task.Run(() => CreateReservedAsync(started));
                 }
 
                 var remaining = GetRemainingTime(timeLimit);
@@ -213,7 +214,7 @@ where K : class, IDisposable
                 {
                     // The pool may be exhausted by individuals that were lost, instead of being returned.
                     _PurgeInUse();
-                    throw TimedOut(timeout);
+                    throw TimedOut(timeoutSpan);
                 }
 
                 await WaitForPulseAsync(remaining).ConfigureAwait(false);
@@ -226,38 +227,51 @@ where K : class, IDisposable
     }
 
     /// <summary>
-    /// Creates an individual for the caller, in the place that was reserved. It doesn't hold the lock, so several can be created at the same time.
-    /// If it fails, the caller gets the error and the place is given to another request.
+    /// The creation started by a request. Only accessed with the lock.
     /// </summary>
-    private async Task<T> CreateReservedAsync(object caller)
+    private sealed class Creation
+    {
+        public bool IsDone;
+        public Exception? Error;
+    }
+
+    /// <summary>
+    /// Creates an individual in a place that was reserved, and makes it available. It doesn't hold the lock while creating, 
+    /// so several can be created at the same time. If it fails, the place is given to another request.
+    /// </summary>
+    private async Task CreateReservedAsync(Creation creation)
     {
         T? individual = null;
-        var isInUse = false;
+        Exception? error = null;
         try
         {
             individual = await CreateIndividualAsync().ConfigureAwait(false);
         }
-        finally
+        catch (Exception ex)
         {
-            await _lock.WaitAsync().ConfigureAwait(false);
-            creating--;
-            if (individual != null && !disposed)
-            {
-                PutInUse(caller, individual);
-                stats?.UpdateSize(Count);
-                isInUse = true;
-            }
-            else
-            {
-                Interlocked.Decrement(ref count);
-                Pulse();
-            }
-            _lock.Release();
+            // For the request that started it, unless it has already given up. It was logged in any case.
+            error = ex;
         }
-        if (isInUse) return individual;
 
-        await CloseAsync(individual, hasPlace: false).ConfigureAwait(false);
-        throw new ObjectDisposedException(GetType().FullName);
+        await _lock.WaitAsync().ConfigureAwait(false);
+        creating--;
+        var isAdded = individual != null && !disposed;
+        if (isAdded)
+        {
+            available.Enqueue(individual!);
+            stats?.UpdateSize(Count);
+        }
+        else
+        {
+            Interlocked.Decrement(ref count);
+        }
+        creation.Error = error;
+        creation.IsDone = true;
+        // The request that started it must know, even if another one gets the individual.
+        PulseAll();
+        _lock.Release();
+
+        if (!isAdded && individual != null) await CloseAsync(individual, hasPlace: false).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -289,7 +303,8 @@ where K : class, IDisposable
     /// </summary>
     private void PulseAll()
     {
-        if (waiting > 0) _signal.Release(waiting);
+        var asleep = waiting - _signal.CurrentCount;
+        if (asleep > 0) _signal.Release(asleep);
     }
 
     /// <summary>
@@ -361,7 +376,8 @@ where K : class, IDisposable
         Interlocked.Decrement(ref count);
         stats?.UpdateSize(Count);
         stats?.Add(PoolEvent.Disposed);
-        Pulse();
+        // There is room, which a request that is already creating doesn't use.
+        PulseAll();
         _lock.Release();
         return isClosed;
     }
@@ -450,7 +466,7 @@ where K : class, IDisposable
         if (lost.Count > 0)
         {
             stats?.Add(PoolEvent.Purge);
-            Pulse();
+            PulseAll();
             logger.LogWarning("{Count} {Type} were not returned to the pool and will be replaced. Make sure that they are always disposed.", lost.Count, typeof(T).Name);
         }
     }
@@ -472,10 +488,10 @@ where K : class, IDisposable
             individual.ReturnAddress = this;
             return individual;
         }
-        catch 
+        catch (Exception ex)
         {
             stats?.Add(PoolEvent.Error);
-            logger.LogWarning("The AsyncPool got an Error from IndividualFactoryAsync while attempting to create an individual.");
+            logger.LogWarning(ex, "The AsyncPool got an Error from IndividualFactoryAsync while attempting to create an individual.");
             throw;
         }
     }

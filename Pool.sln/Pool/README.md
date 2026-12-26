@@ -8,7 +8,7 @@ Object Pool composed by individuals that can be used and reused. When disposed, 
 |---|---|
 | `Name` | Identifies the pool in the log |
 | `MinSize`, `MaxSize` | How many individuals to keep, and how many there may be at most |
-| `DefaultWaitTimeout` | How long to wait for an individual when all are in use, before throwing a `TimeoutException`, 1 second by default |
+| `DefaultWaitTimeout` | How long a request waits for an individual before throwing a `TimeoutException`, 1 second by default |
 | `Shrink` | When to reduce the pool, after growing beyond `MinSize`. See [Reducing the pool](#reducing-the-pool) |
 | `CloseTimeout` | How long an individual may take to close, 10 seconds by default |
 | `Initialize` | Whether to create `MinSize` individuals at once, instead of when needed |
@@ -50,11 +50,20 @@ Keep in mind that:
 * If the process is killed, what happened since the last line is lost.
 
 ## Getting an individual
-A request gets one that is available. If there is none, what happens depends on the size of the pool:  
-* **Below `MaxSize`**, the request creates a new individual. Several requests can do it at the same time, so the pool grows as fast as needed. An error is thrown to the request that got it, and the next request tries again.
-* **At `MaxSize`**, the request sleeps, without using a thread, until an individual is returned or there is room for a new one. It throws a `TimeoutException` if that takes longer than the timeout, or an `ObjectDisposedException` if the pool is disposed meanwhile.
+A request gets one that is available. If there is none, it sleeps, without using a thread, until there is:  
+* **Below `MaxSize`**, the request starts the creation of a new individual. Several can be created at the same time, so the pool grows as fast as needed. The request gets the first one available, whether it is the new one or one that was returned meanwhile.
+* **At `MaxSize`**, the request waits until an individual is returned or there is room for a new one.
 
-The timeout is only for waiting for the others. It doesn't limit the creation, which must have its own timeout.  
+The request ends in one of these ways:  
+
+| What happens | The request |
+|---|---|
+| An individual is available within the timeout | Gets it |
+| The creation it started fails within the timeout | Throws the error of the creation |
+| The timeout is reached | Throws a `TimeoutException` |
+| The pool is disposed | Throws an `ObjectDisposedException` |
+
+**The timeout limits the request, not the creation**, which goes on. The individual stays in the pool for the next requests, so a slow creation isn't wasted. If it fails after the timeout, the error is only logged. The creation should have its own timeout, because it takes a place in the pool until it ends.  
 
 ## Reducing the pool
 A returned individual is always kept, since closing it could mean creating another one in the next request. When the pool is larger than `MinSize`, a strategy is asked at the end of each `Period` how many individuals are in excess. The pool is never reduced below `MinSize`.  
@@ -63,17 +72,19 @@ A returned individual is always kept, since closing it could mean creating anoth
 |---|---|---|
 | `LowLoad` (default) | During the whole period, the individuals in use were less than `LoadThreshold` × `MinSize`, or none | `MinSize` |
 | `Unused` | There are individuals that weren't needed at any moment of the period | The highest number that was in use at the same time |
+| `Combined` | Like `LowLoad`, after one period of low load. Otherwise, there are individuals that weren't needed at any moment of the last `UnusedPeriods` | `MinSize` with a low load. Otherwise, the highest number that was in use at the same time |
 
 ```json
 "Pool": {
   "MinSize": 5, "MaxSize": 20,
-  "Shrink": { "Strategy": "LowLoad", "Period": "00:01:00", "LoadThreshold": 0.8 }
+  "Shrink": { "Strategy": "LowLoad", "Period": "00:01:00", "LoadThreshold": 0.8, "UnusedPeriods": 10 }
 }
 ```
 These are the default values: this pool returns to 5 after a whole minute with less than 4 in use.  
 
-* **`LowLoad` keeps what a peak created while the load is above the threshold.** In the example, after a peak of 20, a constant use of 5 keeps the 20. Choose `Unused` if that isn't acceptable, or raise `MinSize` to the usual load.
+* **`LowLoad` keeps what a peak created while the load is above the threshold.** In the example, after a peak of 20, a constant use of 5 keeps the 20. Choose `Combined` if that isn't acceptable, or raise `MinSize` to the usual load.
 * With a `MinSize` of 1 or 0, `LowLoad` only reduces the pool after a period without any use.
+* `Unused` reacts in one period whatever the load is, so peaks that repeat after more than a `Period` create individuals again. `Combined` waits for `UnusedPeriods` in a row, 10 minutes by default, before closing what a peak created.
 * It may take up to two periods, since the current one may include the end of the peak.
 
 ### Your own strategy

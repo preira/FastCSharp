@@ -77,7 +77,7 @@ Messages are published as persistent.
 | What happens | `PublishAsync` | What to do |
 |---|---|---|
 | The broker can't be reached, the connection is lost, or the limit of connections was reached | Returns `false` | Try again later |
-| No connection was available within the `DefaultWaitTimeout` of the pool | Returns `false` | Try again later |
+| No connection was available within the `DefaultWaitTimeout` of the pool, 1 second by default. A slow connection is still created, for the next messages | Returns `false` | Try again later |
 | The broker refused the message, e.g. because a queue with `reject-publish` is full | Returns `false` | Try again later |
 | The broker didn't confirm within `Timeout` | Returns `false` | Try again later. The message may have been published, so it may be duplicated |
 | The exchange or the queue doesn't exist | Throws `PermanentFailureException` | Fix the topology or the configuration |
@@ -95,6 +95,7 @@ Send an IEnumerable of messages and they will be published in a single batch. Th
 ## Migrating to 3.0
 * `PublishAsync` throws when trying again is useless, instead of returning `false`. See [When publishing fails](#when-publishing-fails).
 * Publishers are only available through dependency injection: replace `new AsyncRabbitPublisher<T>(...)` with `services.AddRabbitPublisher<T>(configuration)` and inject `IAsyncPublisher<T>`.
+* The default `DefaultWaitTimeout` of the connection pool is now 1 second, instead of 100 ms.
 * The section `RabbitPublisherConfig` was replaced with `RabbitConfig`. Move the hosts and credentials to `Connections`, and the exchanges, `Timeout` and `Pool` to `Publishers`.
 * `AddRabbitPublisher<T>(file)` was removed. Add the file to the configuration of your host: `builder.Configuration.AddJsonFile(file)`.
 * Messages are published as persistent.
