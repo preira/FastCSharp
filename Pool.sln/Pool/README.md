@@ -54,6 +54,10 @@ A request gets one that is available. If there is none, it sleeps, without using
 * **Below `MaxSize`**, the request starts the creation of a new individual. Several can be created at the same time, so the pool grows as fast as needed. The request gets the first one available, whether it is the new one or one that was returned meanwhile.
 * **At `MaxSize`**, the request waits until an individual is returned or there is room for a new one.
 
+No more are created than the requests need at the same time.  
+
+The one returned longest ago is lent first. Override `Priority` in the individual to lend others first: the lowest value goes first.  
+
 The request ends in one of these ways:  
 
 | What happens | The request |
@@ -112,7 +116,7 @@ Always dispose an individual, preferably with `await using`. If one is garbage c
 Returning an individual that is already available does nothing. **Don't return it again later**: the pool lends the same object to others, so it would be taken from its new owner.  
 
 ## Broken individuals
-Set `IsStalled`, or override it to calculate it, when an individual stops working. The pool closes it, instead of lending it again, both when it is returned and when it was already available.  
+Set `IsStalled`, or override it to calculate it, when an individual stops working. The pool closes it, instead of lending it again, both when it is returned and when it was already available. The available ones are checked when they are about to be lent and at the end of each `Period` of `Shrink`.  
 
 ## Migrating to 3.0
 * `PoolConfig.MinSize` and `MaxSize` are now `int?`. What is missing in the configuration has the default value, instead of 0.

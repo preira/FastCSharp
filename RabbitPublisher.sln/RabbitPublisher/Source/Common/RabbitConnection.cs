@@ -1,115 +1,65 @@
-using RabbitMQ.Client;
-using Microsoft.Extensions.Logging;
-using FastCSharp.Pool;
 using System.Collections.Concurrent;
+using RabbitMQ.Client;
 
 namespace FastCSharp.RabbitPublisher.Common;
 
-internal class RabbitConnection : Individual<IConnection>, IRabbitConnection
+/// <summary>
+/// A connection shared by several channels. Its state belongs to RabbitConnections, and only changes with its lock.
+/// </summary>
+internal sealed class RabbitConnection(long number, bool isRecoverable)
 {
-    public bool IsOpen => connection.IsOpen;
-    private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);
-    private readonly IConnection connection;
-    private PoolConfig PoolConfig { get; }
-    private readonly Func<IPoolShrinkStrategy>? newShrinkStrategy;
-    private readonly ConcurrentDictionary<Tuple<string, string?, string?>, AsyncPool<RabbitChannel, IChannel>> channelsPools;
-    readonly private ILogger logger;
-    private ILoggerFactory LoggerFactory { get; set; }
+    private readonly TaskCompletionSource closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private volatile IConnection? value;
+    private volatile bool isDraining;
+    private volatile bool isFailed;
 
-    private readonly bool isRecoverable;
+    /// <summary>The oldest connection has the lowest number.</summary>
+    public long Number => number;
 
     /// <summary>
-    /// A lost connection is only useful if it can be recovered.
+    /// How many channels it has, including the ones being created. It is only closed when there are none.
     /// </summary>
-    public override bool IsStalled
-    {
-        get => base.IsStalled || (!isRecoverable && !connection.IsOpen);
-        set => base.IsStalled = value;
-    }
+    public int Channels { get; set; }
 
-    public RabbitConnection(
-        IConnection connection, 
-        ILoggerFactory loggerFactory, 
-        PoolShrinkConfig? shrink = null, 
-        Func<IPoolShrinkStrategy>? newShrinkStrategy = null, 
-        bool isRecoverable = true)
-    : base(connection)
-    {
-        this.connection = connection;
-        this.isRecoverable = isRecoverable;
-        LoggerFactory = loggerFactory;
-        logger = loggerFactory.CreateLogger<RabbitConnection>();
-        channelsPools = new();
+    /// <summary>
+    /// It isn't needed: its channels are closed when they are returned, and then the connection too.
+    /// </summary>
+    public bool IsDraining { get => isDraining; set => isDraining = value; }
 
-        this.newShrinkStrategy = newShrinkStrategy;
-        PoolConfig = new PoolConfig
+    public bool IsClosing { get; set; }
+    public Task Closed => closed.Task;
+
+    /// <summary>
+    /// It could not be opened, or was lost and doesn't recover by itself.
+    /// </summary>
+    public bool IsLost => isFailed || (!isRecoverable && value is { IsOpen: false });
+    public bool IsOpen => value is { IsOpen: true };
+
+    /// <summary>
+    /// The exchanges and queues that are known to exist.
+    /// </summary>
+    public ConcurrentDictionary<(string Exchange, string? Queue), bool> Destinations { get; } = new();
+
+    /// <summary>The same task for all the channels that are waiting for the connection.</summary>
+    public Task<IConnection> Opening { get; private set; } = null!;
+
+    public void Open(Func<Task<IConnection>> open)
+    {
+        Opening = Task.Run(async () =>
+        {
+            try
             {
-                MinSize = 1,
-                MaxSize = 10,
-                DefaultWaitTimeout = TimeSpan.FromMilliseconds(1000),
-                GatherStats = false,
-                Initialize = false,
-                Shrink = shrink
-            };
-    }
-
-    public async Task<IRabbitChannel> GetChannelAsync(object owner, string exchangeName, string? queue, string? routingKey)
-    {
-        ObjectDisposedException.ThrowIf(IsDisposed, this);
-
-        var pool = channelsPools.GetOrAdd(Tuple.Create(exchangeName, queue, routingKey), _ =>
-        {
-            logger.LogDebug("Creating a channel pool for exchange '{ExchangeName}' and queue '{Queue}'.", exchangeName, queue);
-            return new AsyncPool<RabbitChannel, IChannel>(
-                async () => await CreateAsync(exchangeName, queue, routingKey),
-                LoggerFactory,
-                PoolConfig,
-                shrinkStrategy: newShrinkStrategy?.Invoke()
-            );
+                return value = await open();
+            }
+            catch
+            {
+                isFailed = true;
+                throw;
+            }
         });
-
-        return await pool.BorrowAsync(owner);
-    }
-    
-    private async Task<RabbitChannel> CreateAsync(string exchangeName, string? queue, string? routingKey, bool confirms = true)
-    {
-        ObjectDisposedException.ThrowIf(IsDisposed, this);
-
-        var channel = await connection!.CreateChannelAsync(
-            new CreateChannelOptions(confirms, confirms)
-        );
-        if(channel == null)
-        {
-            throw new InvalidOperationException("FastCSharp could not create a new channel.");
-        }
-        return await RabbitChannel.CreateAsync(channel, exchangeName, queue, routingKey);
+        // There may be no one waiting for it.
+        _ = Opening.ContinueWith(task => task.Exception, TaskContinuationOptions.OnlyOnFaulted);
     }
 
-    /// <summary>
-    /// Closes the channels and then the connection, waiting for the broker to acknowledge it.
-    /// Otherwise the broker may see it as a connection loss.
-    /// </summary>
-    public async Task CloseAsync() 
-    {
-        await Task.WhenAll(channelsPools.Values.Select(async pool => await pool.DisposeAsync()));
-        channelsPools.Clear();
-        if(connection.IsOpen)
-        {
-            await connection.CloseAsync();
-        }
-    } 
-
-    protected override async ValueTask CloseValueAsync() 
-    {
-        try
-        {
-            // An unresponsive broker must not prevent the application from stopping.
-            await CloseAsync().WaitAsync(CloseTimeout);
-        }
-        catch (Exception e)
-        {
-            logger.LogWarning(e, "Could not close the connection gracefully.");
-        }
-        await connection.DisposeAsync();
-    }
+    public void SetClosed() => closed.TrySetResult();
 }

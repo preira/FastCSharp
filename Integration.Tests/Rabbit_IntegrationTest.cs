@@ -192,27 +192,62 @@ public class Rabbit_IntegrationTest
     }
 
     [IntegrationFact]
-    public async Task AConnectionThatIsNotReturnedIsClosed()
+    public async Task AChannelThatIsNotReturnedIsClosed()
     {
         await Broker.DeclareAsync("lost");
         await using var services = Services(Broker.Configuration("lost"));
         var pool = services.GetRequiredKeyedService<IRabbitConnectionPool>("SALES");
         await Task.Run(() => Lose(pool));
-        await Broker.Eventually(async () => (await Broker.ConnectionsAsync("lost-pub")).Length == 2, "both are listed");
+        await Broker.Eventually(async () => (await Broker.ConnectionsAsync("lost-pub")).Length == 1, "the connection is listed");
+        Assert.Equal(2, await Broker.ChannelsAsync("lost-pub"));
 
         await Broker.Eventually(async () =>
         {
             GC.Collect();
             GC.WaitForPendingFinalizers();
-            return (await Broker.ConnectionsAsync("lost-pub")).Length == 0;
-        }, "both are closed");
+            return await Broker.ChannelsAsync("lost-pub") == 0;
+        }, "both channels are closed");
         Assert.True(await Publish(services, "SALES", 1));
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         static async Task Lose(IRabbitConnectionPool pool)
         {
-            for (var i = 0; i < 2; i++) Assert.True((await pool.GetConnectionAsync(new object())).IsOpen);
+            for (var i = 0; i < 2; i++) Assert.NotNull(await pool.GetChannelAsync(new object(), "lost.ex"));
         }
+    }
+
+    [IntegrationFact]
+    public async Task NoMessageIsLostWhileTheConnectionsGrowAndShrink()
+    {
+        await Broker.DeclareAsync("ramp");
+        var configuration = Broker.Configuration("ramp");
+        var pool = "RabbitConfig:Publishers:0:Pool:";
+        configuration[pool + "MaxSize"] = "5";
+        configuration[pool + "MaxChannels"] = "2";
+        configuration[pool + "Shrink:Strategy"] = "Unused";
+        configuration[pool + "Shrink:Period"] = "00:00:00.2";
+        var logs = new LogCollector();
+        await using var services = Services(configuration, logs: logs);
+        var received = await Consume(services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q"));
+
+        var published = 0;
+        var names = new ConcurrentDictionary<string, bool>();
+        var end = DateTime.UtcNow.AddSeconds(15);
+        await Task.WhenAll(Enumerable.Range(0, 10).Select(async caller =>
+        {
+            while (DateTime.UtcNow < end)
+            {
+                // The load goes up to 10 at the same time and down to 1, every 2 seconds.
+                if (caller > 0 && DateTime.UtcNow.Second % 2 == 0) { await Task.Delay(20); continue; }
+                Assert.True(await Publish(services, "SALES", Interlocked.Increment(ref published)));
+                if (caller == 0) foreach (var name in await Broker.ConnectionsAsync("ramp-pub")) names[name] = true;
+            }
+        }));
+
+        // It was tested: there were more connections than the maximum, because some were closed and others opened.
+        Assert.True(names.Count > 5, $"{names.Count} connections");
+        await Broker.Eventually(() => Task.FromResult(received.Distinct().Count() == published), "every message is received", seconds: 60);
+        Assert.Empty(logs.Warnings);
     }
 
     [IntegrationFact]
@@ -221,6 +256,7 @@ public class Rabbit_IntegrationTest
         await Broker.DeclareAsync("shrink");
         var configuration = Broker.Configuration("shrink");
         configuration["RabbitConfig:Publishers:0:Pool:MaxSize"] = "5";
+        configuration["RabbitConfig:Publishers:0:Pool:MaxChannels"] = "1";
         configuration["RabbitConfig:Publishers:0:Pool:Shrink:Period"] = "00:00:08";
         await using var services = Services(configuration);
 

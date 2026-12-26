@@ -144,8 +144,7 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         
         try
         {
-            await using var connection = await exchange.Pool.GetConnectionAsync(this);
-            await using var channel = await connection.GetChannelAsync(this, exchange.Config.Name!, queue, routingKey);
+            await using var channel = await exchange.Pool.GetChannelAsync(this, exchange.Config.Name!, queue, routingKey);
             try
             {
                 using var timeout = new CancellationTokenSource(exchange.Timeout);
@@ -220,8 +219,7 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         HealthReport report;
         try
         {
-            await using var connection = await connectionPool.GetConnectionAsync(this);
-            report = connection.IsOpen 
+            report = await connectionPool.IsConnectedAsync()
                 ? new(name, HealthStatus.Healthy)
                 : new(name, HealthStatus.Unhealthy, $"{name} could not connect to the broker.");
         }

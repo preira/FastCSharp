@@ -106,6 +106,14 @@ public static class Broker
             .Select(c => c!["name"]!.GetValue<string>()).ToArray();
     }
 
+    public static async Task<int> ChannelsAsync(string clientName)
+    {
+        var connections = await http.GetFromJsonAsync<JsonArray>("connections");
+        return connections!
+            .Where(c => c?["client_properties"]?["connection_name"]?.GetValue<string>().StartsWith(clientName) == true)
+            .Sum(c => c!["channels"]?.GetValue<int>() ?? 0);
+    }
+
     public static async Task CloseConnectionsAsync(string clientName)
     {
         await Eventually(async () => (await ConnectionsAsync(clientName)).Length > 0, "the connection is listed");

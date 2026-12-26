@@ -23,6 +23,8 @@ public class PoolShrink_UnitTest
     private sealed class Resource(Value value) : Individual<Value>(value)
     {
         public Value Inner => value;
+        public long Rank;
+        protected internal override long Priority => Rank;
     }
 
     private AsyncPool<Resource, Value> NewPool(int min, int max, PoolShrinkConfig? shrink = null, Task? close = null, IPoolShrinkStrategy? strategy = null) => new(
@@ -201,6 +203,30 @@ public class PoolShrink_UnitTest
         Assert.Same(item, await pool.BorrowAsync(this));
         // It wasn't made available twice.
         Assert.NotSame(item, await pool.BorrowAsync(this));
+    }
+
+    [Fact]
+    public async Task TheAvailableOnesAreLentByPriorityAndThenByOrderOfReturn()
+    {
+        await using var pool = NewPool(0, 4);
+        var items = await Use(pool, 4);
+        (items[0].Rank, items[1].Rank, items[2].Rank, items[3].Rank) = (2, 1, 2, 1);
+        await Return([items[0], items[3], items[2], items[1]]);
+
+        Assert.Equal([items[3], items[1], items[0], items[2]], await Use(pool, 4));
+    }
+
+    [Fact]
+    public async Task TheOnesThatStallWhileAvailableAreClosedAtTheEndOfThePeriod()
+    {
+        await using var pool = NewPool(0, 3);
+        var items = await Use(pool, 3);
+        await Return(items);
+        items[1].IsStalled = true;
+        await PassPeriod();
+
+        Assert.Equal([0, 1, 0], items.Select(i => i.Inner.Closing));
+        Assert.Equal(2, pool.Count);
     }
 
     [Fact]

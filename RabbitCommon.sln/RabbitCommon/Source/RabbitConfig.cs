@@ -110,8 +110,20 @@ public class RabbitPublisherConfig : RabbitClientConfig
     /// How long to wait for the broker to confirm a message, or a batch of messages.
     /// </summary>
     public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(10);
-    public PoolConfig? Pool { get; set; }
+    public RabbitPoolConfig? Pool { get; set; }
     public Dictionary<string, ExchangeConfig> Exchanges { get; set; } = new();
+}
+
+/// <summary>
+/// MinSize and MaxSize are the number of connections, by default 1 and 5.
+/// </summary>
+public class RabbitPoolConfig : PoolConfig
+{
+    /// <summary>
+    /// How many channels each connection may have, 10 by default. Another connection is only opened when the others reach it.
+    /// Each channel publishes one message, or one batch, at a time.
+    /// </summary>
+    public int? MaxChannels { get; set; }
 }
 
 public class ExchangeConfig

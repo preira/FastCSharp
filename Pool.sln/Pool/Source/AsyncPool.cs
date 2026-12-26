@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
@@ -24,7 +25,9 @@ where K : class, IDisposable
     public int Count { get => Volatile.Read(ref count); }
 
     private CreateAsync<T> IndividualFactoryAsync { get; set; }
-    private readonly ConcurrentQueue<Individual<K>> available;
+    // Only accessed with the lock.
+    private readonly PriorityQueue<Individual<K>, (long Priority, long Order)> available;
+    private long lastReturn = 0;
     private readonly ConcurrentDictionary<int, WeakReference<Individual<K>>> inUse;
     private readonly ILogger logger;
 
@@ -152,7 +155,7 @@ where K : class, IDisposable
         var isAdded = !disposed && count < MinSize;
         if (isAdded)
         {
-            available.Enqueue(individual);
+            MakeAvailable(individual);
             Interlocked.Increment(ref count);
             stats?.UpdateSize(Count);
             Pulse();
@@ -177,14 +180,14 @@ where K : class, IDisposable
         await _lock.WaitAsync().ConfigureAwait(false);
         try
         {
-            stats?.AddRequest(isHit: !available.IsEmpty);
-            if (available.IsEmpty && count >= MaxSize) stats?.Add(PoolEvent.Wait);
+            stats?.AddRequest(isHit: available.Count > 0);
+            if (available.Count == 0 && count >= MaxSize) stats?.Add(PoolEvent.Wait);
 
             while (true)
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
 
-                if (available.TryDequeue(out var individual))
+                if (TryTake(out var individual))
                 {
                     if (individual.IsStalled || individual.IsDisposed)
                     {
@@ -206,7 +209,8 @@ where K : class, IDisposable
                     creation = null;
                 }
 
-                if (creation == null && count < MaxSize)
+                // Unless the ones being created, maybe by requests that were already served, are enough for all the requests.
+                if (creation == null && count < MaxSize && creating <= waiting)
                 {
                     Interlocked.Increment(ref count);
                     creating++;
@@ -265,7 +269,7 @@ where K : class, IDisposable
         var isAdded = individual != null && !disposed;
         if (isAdded)
         {
-            available.Enqueue(individual!);
+            MakeAvailable(individual!);
             stats?.UpdateSize(Count);
         }
         else
@@ -347,7 +351,7 @@ where K : class, IDisposable
         var isKept = isFromPool && !individual.IsStalled && !individual.IsDisposed && !individual.IsLost;
         if (isKept)
         {
-            available.Enqueue(individual);
+            MakeAvailable(individual);
             stats?.Add(PoolEvent.Return);
             Pulse();
         }
@@ -423,6 +427,7 @@ where K : class, IDisposable
         _lock.Release();
 
         var excess = 0;
+        List<Individual<K>> stalled;
         try
         {
             excess = shrinkStrategy.GetExcess(usage);
@@ -432,11 +437,18 @@ where K : class, IDisposable
             logger.LogError(ex, "The strategy to shrink the pool failed.");
         }
 
+        // The ones that stopped being useful while they were available, maybe because of this strategy.
+        await _lock.WaitAsync().ConfigureAwait(false);
+        stalled = TakeStalled();
+        closing += stalled.Count;
+        _lock.Release();
+        await Task.WhenAll(stalled.Select(individual => CloseAsync(individual, hasPlace: true))).ConfigureAwait(false);
+
         for (var isClosed = true; isClosed && excess > 0; excess--)
         {
             await _lock.WaitAsync().ConfigureAwait(false);
             Individual<K>? individual = null;
-            if (!disposed && count - closing > MinSize && available.TryDequeue(out individual)) closing++;
+            if (!disposed && count - closing > MinSize && TryTake(out individual)) closing++;
             _lock.Release();
 
             if (individual == null) break;
@@ -447,6 +459,30 @@ where K : class, IDisposable
         isObserving = false;
         ObserveUsage();
         _lock.Release();
+    }
+
+    /// <summary>
+    /// Calls to this method <b>MUST</b> come with a lock on the pool.
+    /// </summary>
+    private void MakeAvailable(Individual<K> individual) => available.Enqueue(individual, (individual.Priority, ++lastReturn));
+
+    /// <summary>
+    /// Calls to this method <b>MUST</b> come with a lock on the pool.
+    /// </summary>
+    private bool TryTake([NotNullWhen(true)] out Individual<K>? individual) => available.TryDequeue(out individual, out _);
+
+    /// <summary>
+    /// Calls to this method <b>MUST</b> come with a lock on the pool.
+    /// </summary>
+    private List<Individual<K>> TakeStalled()
+    {
+        var stalled = available.UnorderedItems.Where(item => item.Element.IsStalled).Select(item => item.Element).ToList();
+        if (stalled.Count == 0) return stalled;
+
+        var others = available.UnorderedItems.Where(item => !stalled.Contains(item.Element)).ToList();
+        available.Clear();
+        available.EnqueueRange(others);
+        return stalled;
     }
 
     /// <summary>
@@ -527,7 +563,7 @@ where K : class, IDisposable
         {
             if (disposed) return;
             disposed = true;
-            while (available.TryDequeue(out var individual)) individuals.Add(individual);
+            while (TryTake(out var individual)) individuals.Add(individual);
             inUse.Clear();
             PulseAll();
         }

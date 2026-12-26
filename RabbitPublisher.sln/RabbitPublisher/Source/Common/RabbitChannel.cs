@@ -1,4 +1,5 @@
 using FastCSharp.Pool;
+using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 
 
@@ -30,58 +31,81 @@ public interface IRabbitChannel : IAsyncDisposable
 }
 
 /// <inheritdoc/>
-internal class RabbitChannel : Individual<IChannel>, IRabbitChannel
+internal sealed class RabbitChannel : Individual<IChannel>, IRabbitChannel
 {
     // Quorum queues always store the messages on disk, but a queue is only a quorum queue if declared as such.
     private static readonly BasicProperties Persistent = new() { Persistent = true };
-    private readonly string exchangeName;
-    private readonly string? routingKey;
-    private readonly string? queue;
+    private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);
+    private readonly RabbitConnections connections;
+    private readonly RabbitConnection connection;
+    private readonly ILogger logger;
+    private string exchangeName = "";
+    private string routingKey = "";
 
-    private RabbitChannel(
-        IChannel channel, 
-        string exchangeName, 
-        string? queue, 
-        string? routingKey) 
-    : base(channel)
+    private RabbitChannel(IChannel channel, RabbitConnection connection, RabbitConnections connections, ILogger logger) : base(channel)
     {
-        this.exchangeName = exchangeName;
-        this.routingKey = routingKey;
-        this.queue = queue;
+        this.connection = connection;
+        this.connections = connections;
+        this.logger = logger;
     }
 
     /// <summary>
-    /// Checks that the exchange and the queue exist before using the channel, which is closed if they don't.
+    /// Creates a channel in the first connection that has room for it.
     /// </summary>
-    public static async Task<RabbitChannel> CreateAsync(IChannel channel, string exchangeName, string? queue = null, string? routingKey = null)
+    public static async Task<RabbitChannel> CreateAsync(RabbitConnections connections, ILogger logger)
     {
+        var connection = await connections.ReserveAsync();
         try
         {
-            await channel.ExchangeDeclarePassiveAsync(exchangeName);
-            if (!string.IsNullOrWhiteSpace(queue))
-            {
-                await channel.QueueDeclarePassiveAsync(queue);
-            }
+            var channel = await (await connection.Opening).CreateChannelAsync(
+                new CreateChannelOptions(publisherConfirmationsEnabled: true, publisherConfirmationTrackingEnabled: true));
+            return new RabbitChannel(channel, connection, connections, logger);
         }
         catch
         {
-            // Not awaited: with an unresponsive broker it would delay the error. DisposeAsync has its own limit.
-            _ = CloseQuietlyAsync(channel);
+            await connections.ReleaseAsync(connection);
             throw;
         }
-        return new RabbitChannel(channel, exchangeName, queue, routingKey);
     }
 
-    private static async Task CloseQuietlyAsync(IChannel channel)
+    public bool IsConnected => connection.IsOpen;
+
+    /// <summary>
+    /// A channel that is in use when its connection isn't needed anymore works until it is returned. Then it is closed.
+    /// </summary>
+    public override bool IsStalled
     {
+        get => base.IsStalled || connection.IsDraining || connection.IsLost;
+        set => base.IsStalled = value;
+    }
+
+    /// <summary>
+    /// The ones of the oldest connection are lent first, so that the newest connections may become unnecessary.
+    /// </summary>
+    protected override long Priority => connection.Number;
+
+    /// <summary>
+    /// Chooses where to publish to. Checks that it exists, once per connection.
+    /// </summary>
+    public async Task SetDestinationAsync(object owner, string exchange, string? queue, string? key, TimeSpan timeout)
+    {
+        var channel = GetValue(owner);
+        exchangeName = exchange;
+        routingKey = queue ?? key ?? "";
+        if (string.IsNullOrWhiteSpace(queue)) queue = null;
+        if (connection.Destinations.ContainsKey((exchange, queue))) return;
+
+        using var cancellation = new CancellationTokenSource(timeout);
         try
         {
-            await channel.DisposeAsync();
+            await channel.ExchangeDeclarePassiveAsync(exchange, cancellation.Token);
+            if (queue != null) await channel.QueueDeclarePassiveAsync(queue, cancellation.Token);
         }
-        catch (Exception)
+        catch (OperationCanceledException e) when (cancellation.IsCancellationRequested)
         {
-            // The error that matters is the one of the verification.
+            throw new TimeoutException($"The broker did not confirm that the exchange '{exchange}' exists within {timeout.TotalMilliseconds} ms.", e);
         }
+        connection.Destinations[(exchange, queue)] = true;
     }
 
     /// <inheritdoc/>
@@ -90,9 +114,29 @@ internal class RabbitChannel : Individual<IChannel>, IRabbitChannel
         byte[] body,
         CancellationToken cancellationToken = default) 
         // Not mandatory: whether there is a queue for the message is up to the topology. See the README.
-        => await GetValue(owner).BasicPublishAsync(exchangeName, queue ?? routingKey ?? "", mandatory: false, Persistent, body, cancellationToken);
+        => await GetValue(owner).BasicPublishAsync(exchangeName, routingKey, mandatory: false, Persistent, body, cancellationToken);
 
     /// <inheritdoc/>
     public async Task<ulong?> NextPublishSeqNoAsync(object owner) => await GetValue(owner)!.GetNextPublishSequenceNumberAsync();
 
+    /// <summary>
+    /// Closes the channel and, if it is the last one of a connection that isn't needed anymore, the connection.
+    /// </summary>
+    protected override async ValueTask CloseValueAsync()
+    {
+        // It may have failed because a destination was deleted.
+        if (base.IsStalled) connection.Destinations.Clear();
+        try
+        {
+            await value.DisposeAsync().AsTask().WaitAsync(CloseTimeout);
+        }
+        catch (Exception e)
+        {
+            logger.LogWarning(e, "Could not close a channel gracefully.");
+        }
+        finally
+        {
+            await connections.ReleaseAsync(connection);
+        }
+    }
 }

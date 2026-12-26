@@ -104,12 +104,7 @@ public class AsyncRabbitPublisherTests
         channelMock.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
-        var connMock = new Mock<IRabbitConnection>();
-        connMock.Setup(c => c.GetChannelAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
-            .ReturnsAsync(channelMock.Object);
-        connMock.Setup(c => c.DisposeAsync()).Returns(ValueTask.CompletedTask);
-
-        poolMock.Setup(p => p.GetConnectionAsync(It.IsAny<object>())).ReturnsAsync(connMock.Object);
+        SetChannel(channelMock);
 
         var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         publisher.ForExchange("ex").ForQueue("q").ForRouting("rk");
@@ -125,12 +120,7 @@ public class AsyncRabbitPublisherTests
         channelMock.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new AlreadyClosedException(shutdownEvent));
 
-        var connMock = new Mock<IRabbitConnection>();
-        connMock.Setup(c => c.GetChannelAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
-            .ReturnsAsync(channelMock.Object);
-        connMock.Setup(c => c.DisposeAsync()).Returns(ValueTask.CompletedTask);
-
-        poolMock.Setup(p => p.GetConnectionAsync(It.IsAny<object>())).ReturnsAsync(connMock.Object);
+        SetChannel(channelMock);
 
         var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         publisher.ForExchange("ex").ForQueue("q").ForRouting("rk");
@@ -144,7 +134,7 @@ public class AsyncRabbitPublisherTests
         var publisher = new AsyncRabbitPublisher<object>(exchanges, loggerFactory);
         publisher.ForExchange("ex");
         await Assert.ThrowsAsync<NotSupportedException>(() => publisher.PublishAsync([ "valid", new { Invalid = typeof(string) } ]));
-        poolMock.Verify(p => p.GetConnectionAsync(It.IsAny<object>()), Times.Never);
+        poolMock.Verify(p => p.GetChannelAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
     }
 
     [Fact]
@@ -155,12 +145,7 @@ public class AsyncRabbitPublisherTests
             .Returns(Task.CompletedTask);
         channelMock.Setup(c => c.NextPublishSeqNoAsync(It.IsAny<object>())).ReturnsAsync(1UL);
 
-        var connMock = new Mock<IRabbitConnection>();
-        connMock.Setup(c => c.GetChannelAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
-            .ReturnsAsync(channelMock.Object);
-        connMock.Setup(c => c.DisposeAsync()).Returns(ValueTask.CompletedTask);
-
-        poolMock.Setup(p => p.GetConnectionAsync(It.IsAny<object>())).ReturnsAsync(connMock.Object);
+        SetChannel(channelMock);
 
         var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         publisher.ForExchange("ex").ForQueue("q").ForRouting("rk");
@@ -180,11 +165,7 @@ public class AsyncRabbitPublisherTests
     [Fact]
     public async Task ReportHealthStatusAsync_HealthyConnection_ReturnsHealthy()
     {
-        var connMock = new Mock<IRabbitConnection>();
-        connMock.SetupGet(c => c.IsOpen).Returns(true);
-        connMock.Setup(c => c.DisposeAsync()).Returns(ValueTask.CompletedTask);
-
-        poolMock.Setup(p => p.GetConnectionAsync(It.IsAny<object>())).ReturnsAsync(connMock.Object);
+        poolMock.Setup(p => p.IsConnectedAsync()).ReturnsAsync(true);
         poolMock.Setup(p => p.ReportHealthStatusAsync()).ReturnsAsync(new HealthReport("pool", HealthStatus.Healthy));
 
         var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
@@ -192,11 +173,12 @@ public class AsyncRabbitPublisherTests
         Assert.Equal(HealthStatus.Healthy, report.Status);
     }
 
+    private void SetChannel(Mock<IRabbitChannel> channel) => poolMock
+        .Setup(p => p.GetChannelAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(channel.Object);
+
     private IAsyncPublisher<int> NewPublisher(Mock<IRabbitChannel> channel)
     {
-        var connection = new Mock<IRabbitConnection>();
-        connection.Setup(c => c.GetChannelAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(channel.Object);
-        poolMock.Setup(p => p.GetConnectionAsync(It.IsAny<object>())).ReturnsAsync(connection.Object);
+        SetChannel(channel);
         return new AsyncRabbitPublisher<int>(exchanges, loggerFactory).ForExchange("ex");
     }
 
@@ -237,39 +219,10 @@ public class AsyncRabbitPublisherTests
         Assert.False(await result.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
-    [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public void ALostConnectionIsOnlyKeptIfItRecovers(bool isRecoverable, bool isStalled)
-    {
-        var connection = new Mock<IConnection>();
-        connection.Setup(c => c.IsOpen).Returns(true);
-        var individual = new RabbitConnection(connection.Object, loggerFactory, isRecoverable: isRecoverable);
-        Assert.False(individual.IsStalled);
-        connection.Setup(c => c.IsOpen).Returns(false);
-        Assert.Equal(isStalled, individual.IsStalled);
-    }
-
     [Fact]
-    public async Task ConnectionPool_DisposeDoesNotWaitForeverForTheBroker()
+    public async Task ReportHealthStatusAsync_NotConnected_ReturnsUnhealthy()
     {
-        var connection = new Mock<IConnection>();
-        connection.Setup(c => c.IsOpen).Returns(true);
-        connection.Setup(c => c.CloseAsync(It.IsAny<ushort>(), It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
-            .Returns(new TaskCompletionSource().Task);
-        var pool = new AsyncPool<RabbitConnection, IConnection>(
-            () => Task.FromResult(new RabbitConnection(connection.Object, loggerFactory)), loggerFactory, new PoolConfig { MinSize = 1, MaxSize = 1 });
-        await (await pool.BorrowAsync(this)).DisposeAsync();
-
-        await pool.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
-        connection.Verify(c => c.DisposeAsync(), Times.Once);
-    }
-
-    [Fact]
-    public async Task ReportHealthStatusAsync_NullConnection_ReturnsUnhealthy()
-    {
-        var connectionMock = new Mock<IRabbitConnection>();
-        poolMock.Setup(p => p.GetConnectionAsync(It.IsAny<object>())).ReturnsAsync(connectionMock.Object);
+        poolMock.Setup(p => p.IsConnectedAsync()).ReturnsAsync(false);
         poolMock.Setup(p => p.ReportHealthStatusAsync()).ReturnsAsync(new HealthReport("pool", HealthStatus.Healthy));
 
         var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);

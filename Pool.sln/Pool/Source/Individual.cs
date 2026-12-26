@@ -35,6 +35,12 @@ where T : class, IDisposable
     public virtual bool IsStalled { get; set;}
 
     /// <summary>
+    /// The available individuals with the lowest value are lent first, and the oldest return first among equals. 
+    /// Must not change while the individual is available.
+    /// </summary>
+    protected internal virtual long Priority => 0;
+
+    /// <summary>
     /// It was garbage collected without being returned to the pool.
     /// </summary>
     internal bool IsLost { get; private set; }

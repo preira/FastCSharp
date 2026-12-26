@@ -1,0 +1,321 @@
+using FastCSharp.Pool;
+using FastCSharp.RabbitCommon;
+using FastCSharp.RabbitPublisher.Common;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
+using Moq;
+using RabbitMQ.Client;
+using Xunit;
+
+namespace FastCSharp.RabbitPublisher.Tests;
+
+public class RabbitConnectionPoolTests
+{
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
+    private readonly FakeTimeProvider time = new();
+    private readonly List<Mock<IConnection>> connections = new();
+    private readonly List<Mock<IChannel>> channels = new();
+    private Func<Task> connecting = () => Task.CompletedTask;
+    private Func<string, Task> checkExchange = _ => Task.CompletedTask;
+
+    private Task<IConnection> Connect()
+    {
+        var connection = new Mock<IConnection>();
+        var isOpen = true;
+        connection.Setup(c => c.IsOpen).Returns(() => isOpen);
+        connection.Setup(c => c.CloseAsync(It.IsAny<ushort>(), It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .Returns(() => { isOpen = false; return Task.CompletedTask; });
+        connection.Setup(c => c.CreateChannelAsync(It.IsAny<CreateChannelOptions>(), It.IsAny<CancellationToken>())).ReturnsAsync(() =>
+        {
+            var channel = new Mock<IChannel>();
+            channel.Setup(c => c.ExchangeDeclarePassiveAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).Returns((string name, CancellationToken _) => checkExchange(name));
+            lock (channels) channels.Add(channel);
+            return channel.Object;
+        });
+        lock (connections) connections.Add(connection);
+        return Wait();
+
+        async Task<IConnection> Wait() { await connecting(); return connection.Object; }
+    }
+
+    private RabbitConnectionPool NewPool(int max, int maxChannels, int min = 1, bool isRecoverable = true, PoolShrinkConfig? shrink = null, TimeSpan? closeTimeout = null) => new(
+        "test", new RabbitPoolConfig { MinSize = min, MaxSize = max, MaxChannels = maxChannels, Shrink = shrink ?? new() { Strategy = "Unused" }, CloseTimeout = closeTimeout }, 
+        Connect, isRecoverable, NullLoggerFactory.Instance, timeProvider: time);
+
+    private static async Task<List<IRabbitChannel>> Use(RabbitConnectionPool pool, int count)
+    {
+        List<IRabbitChannel> used = new();
+        for (var i = 0; i < count; i++) used.Add(await pool.GetChannelAsync(new object(), "ex"));
+        return used;
+    }
+
+    private static async Task Return(IEnumerable<IRabbitChannel> used)
+    {
+        foreach (var channel in used) await channel.DisposeAsync();
+    }
+
+    private async Task PassPeriod()
+    {
+        time.Advance(TimeSpan.FromSeconds(60));
+        // The pool is reduced in the background.
+        await Task.Delay(100);
+    }
+
+    private static void VerifyClosed(Mock<IConnection> connection, Times times) => connection.Verify(c => c.DisposeAsync(), times);
+
+    [Fact]
+    public async Task AConnectionIsOnlyOpenedWhenTheOthersAreFull()
+    {
+        await using var pool = NewPool(max: 3, maxChannels: 4);
+        var used = await Use(pool, 4);
+        Assert.Single(connections);
+
+        used.AddRange(await Use(pool, 1));
+        Assert.Equal(2, connections.Count);
+
+        await Return(used);
+        await Return(await Use(pool, 5));
+        Assert.Equal(2, connections.Count);
+        Assert.Equal(5, channels.Count);
+    }
+
+    [Fact]
+    public async Task RequestsAtTheSameTimeShareTheConnectionThatIsBeingOpened()
+    {
+        var opened = new TaskCompletionSource();
+        connecting = () => opened.Task;
+        await using var pool = NewPool(max: 5, maxChannels: 10);
+        var requests = Enumerable.Range(0, 15).Select(_ => pool.GetChannelAsync(new object(), "ex")).ToList();
+        await Task.Delay(100);
+        opened.SetResult();
+
+        await Return(await Task.WhenAll(requests).WaitAsync(Limit));
+        Assert.Equal(2, connections.Count);
+        Assert.InRange(channels.Count, 11, 15);
+    }
+
+    [Fact]
+    public async Task ThePoolIsLimitedByTheChannelsOfAllTheConnections()
+    {
+        await using var pool = NewPool(max: 2, maxChannels: 2);
+        var used = await Use(pool, 4);
+        var waiting = pool.GetChannelAsync(new object(), "ex");
+        await Task.Delay(50);
+        Assert.False(waiting.IsCompleted);
+
+        await used[2].DisposeAsync();
+        Assert.Same(used[2], await waiting.WaitAsync(Limit));
+        await Assert.ThrowsAsync<TimeoutException>(() => pool.GetChannelAsync(new object(), "ex"));
+        await Return(used);
+    }
+
+    [Fact]
+    public async Task AConnectionIsNotClosedWhileItHasAChannelInUse()
+    {
+        await using var pool = NewPool(max: 2, maxChannels: 2);
+        var used = await Use(pool, 4);
+        // Only one is needed from now on, but this one belongs to the newest connection.
+        var publishing = used[3];
+        await Return(used.Take(3));
+        await PassPeriod();
+        await PassPeriod();
+
+        // The idle channel of the same connection was closed, but neither the one in use nor the connection.
+        Assert.Equal(3, pool.Channels);
+        VerifyClosed(connections[1], Times.Never());
+        channels[3].Verify(c => c.DisposeAsync(), Times.Never);
+
+        await publishing.DisposeAsync();
+        channels[3].Verify(c => c.DisposeAsync(), Times.Once);
+        VerifyClosed(connections[1], Times.Once());
+        VerifyClosed(connections[0], Times.Never());
+        Assert.Equal((1, 2), (pool.Connections, pool.Channels));
+    }
+
+    [Fact]
+    public async Task AConnectionThatIsNeededAgainIsKept()
+    {
+        await using var pool = NewPool(max: 2, maxChannels: 2);
+        var used = await Use(pool, 4);
+        await Return(used.Take(3));
+        await PassPeriod();
+        await PassPeriod();
+
+        var others = await Use(pool, 3);
+        await used[3].DisposeAsync();
+
+        Assert.Equal(2, connections.Count);
+        VerifyClosed(connections[1], Times.Never());
+        Assert.Equal((2, 4), (pool.Connections, pool.Channels));
+        await Return(others);
+    }
+
+    [Fact]
+    public async Task ReturnsToTheMinimumAndKeepsTheOldest()
+    {
+        await using var pool = NewPool(max: 5, maxChannels: 2, min: 2, shrink: new());
+        await Return(await Use(pool, 10));
+        await PassPeriod();
+        Assert.Equal(5, pool.Connections);
+        // Low load: less than 80% of the minimum of connections.
+        await Return(await Use(pool, 1));
+        await PassPeriod();
+
+        Assert.Equal((2, 4), (pool.Connections, pool.Channels));
+        Assert.All(connections.Take(2), c => VerifyClosed(c, Times.Never()));
+        Assert.All(connections.Skip(2), c => VerifyClosed(c, Times.Once()));
+        await PassPeriod();
+        Assert.Equal(2, pool.Connections);
+    }
+
+    [Fact]
+    public async Task ALostConnectionIsReplacedIfItDoesNotRecover()
+    {
+        await using var pool = NewPool(max: 1, maxChannels: 2, isRecoverable: false);
+        var used = await Use(pool, 2);
+        await used[0].DisposeAsync();
+        connections[0].Setup(c => c.IsOpen).Returns(false);
+
+        var other = await pool.GetChannelAsync(new object(), "ex").WaitAsync(Limit);
+        Assert.Equal(2, connections.Count);
+        VerifyClosed(connections[0], Times.Never());
+
+        await used[1].DisposeAsync();
+        VerifyClosed(connections[0], Times.Once());
+        await other.DisposeAsync();
+        Assert.Equal(1, pool.Connections);
+    }
+
+    [Fact]
+    public async Task AFailureToConnectIsThrownAndTheNextRequestTriesAgain()
+    {
+        connecting = () => throw new IOException("broker down");
+        await using var pool = NewPool(max: 1, maxChannels: 1);
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.Equal("broker down", (await Assert.ThrowsAsync<IOException>(() => pool.GetChannelAsync(this, "ex"))).Message);
+            Assert.Equal((0, 0), (pool.Connections, pool.Channels));
+        }
+        connecting = () => Task.CompletedTask;
+        await (await pool.GetChannelAsync(this, "ex")).DisposeAsync();
+    }
+
+    [Fact]
+    public async Task ADestinationIsCheckedOncePerConnectionAndAgainAfterAFailure()
+    {
+        List<string> checks = new();
+        var isMissing = false;
+        checkExchange = name => { checks.Add(name); return isMissing ? Task.FromException(new IOException("no exchange")) : Task.CompletedTask; };
+        await using var pool = NewPool(max: 1, maxChannels: 3);
+        await Return(await Use(pool, 3));
+        await (await pool.GetChannelAsync(this, "other", "q")).DisposeAsync();
+        await (await pool.GetChannelAsync(this, "other", "q")).DisposeAsync();
+        Assert.Equal(["ex", "other"], checks);
+
+        // As when publishing to an exchange that was deleted.
+        var channel = await pool.GetChannelAsync(this, "ex");
+        channel.IsStalled = true;
+        await channel.DisposeAsync();
+        isMissing = true;
+        await Assert.ThrowsAsync<IOException>(() => pool.GetChannelAsync(this, "ex"));
+        Assert.Equal(["ex", "other", "ex"], checks);
+        // The channels that failed were closed, but the connection is good.
+        Assert.Equal((1, 1), (pool.Connections, pool.Channels));
+        VerifyClosed(connections[0], Times.Never());
+    }
+
+    [Fact]
+    public async Task TheCheckOfADestinationHasATimeout()
+    {
+        await using var pool = new RabbitConnectionPool("test", new() { DefaultWaitTimeout = TimeSpan.FromMilliseconds(100) }, async () =>
+        {
+            var connection = Mock.Get(await Connect());
+            var channel = new Mock<IChannel>();
+            channel.Setup(c => c.ExchangeDeclarePassiveAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).Returns((string _, CancellationToken token) => Task.Delay(-1, token));
+            connection.Setup(c => c.CreateChannelAsync(It.IsAny<CreateChannelOptions>(), It.IsAny<CancellationToken>())).ReturnsAsync(channel.Object);
+            return connection.Object;
+        }, true, NullLoggerFactory.Instance);
+        await Assert.ThrowsAsync<TimeoutException>(() => pool.GetChannelAsync(this, "ex")).WaitAsync(Limit);
+    }
+
+    [Fact]
+    public async Task DisposingWaitsForTheChannelsInUse()
+    {
+        var pool = NewPool(max: 2, maxChannels: 1);
+        var used = await Use(pool, 2);
+        await used[0].DisposeAsync();
+        var disposing = pool.DisposeAsync().AsTask();
+        await Task.Delay(100);
+        Assert.False(disposing.IsCompleted);
+        VerifyClosed(connections[0], Times.Once());
+        VerifyClosed(connections[1], Times.Never());
+
+        await used[1].DisposeAsync();
+        await disposing.WaitAsync(Limit);
+        VerifyClosed(connections[1], Times.Once());
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => pool.GetChannelAsync(this, "ex"));
+    }
+
+    [Fact]
+    public async Task DisposingDoesNotWaitForeverForAChannelInUse()
+    {
+        var pool = NewPool(max: 1, maxChannels: 1, closeTimeout: TimeSpan.FromMilliseconds(200));
+        await Use(pool, 1);
+        await pool.DisposeAsync().AsTask().WaitAsync(Limit);
+        VerifyClosed(connections[0], Times.Once());
+    }
+
+    [Fact]
+    public async Task DisposingDoesNotWaitForeverForTheBroker()
+    {
+        var pool = NewPool(max: 1, maxChannels: 1);
+        await Return(await Use(pool, 1));
+        connections[0].Setup(c => c.CloseAsync(It.IsAny<ushort>(), It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .Returns(new TaskCompletionSource().Task);
+        await pool.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        VerifyClosed(connections[0], Times.Once());
+    }
+
+    [Fact]
+    public async Task InitializeOpensTheMinimum()
+    {
+        await using var pool = new RabbitConnectionPool("test", new() { MinSize = 3, Initialize = true }, Connect, true, NullLoggerFactory.Instance);
+        for (var i = 0; i < 50 && connections.Count < 3; i++) await Task.Delay(20);
+        Assert.Equal(3, connections.Count);
+        await Return(await Use(pool, 1));
+        Assert.Equal(3, pool.Connections);
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1, 0)]
+    public void InvalidLimitsThrow(int max, int maxChannels) =>
+        Assert.Throws<ArgumentException>(() => new RabbitConnectionPool("test", new() { MinSize = 0, MaxSize = max, MaxChannels = maxChannels }, Connect, true, NullLoggerFactory.Instance));
+
+    [Fact]
+    public async Task NoChannelIsInterruptedWhileThePoolGrowsAndShrinks()
+    {
+        var interrupted = 0;
+        await using var pool = NewPool(max: 5, maxChannels: 2);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var shrinking = Task.Run(async () => { while (!stop.IsCancellationRequested) { time.Advance(TimeSpan.FromSeconds(60)); await Task.Delay(3); } });
+        await Task.WhenAll(Enumerable.Range(0, 10).Select(n => Task.Run(async () =>
+        {
+            var random = new Random(n);
+            while (!stop.IsCancellationRequested)
+            {
+                await using (var channel = await pool.GetChannelAsync(new object(), "ex"))
+                {
+                    await Task.Delay(random.Next(1, 10));
+                    if (!((RabbitChannel)channel).IsConnected) Interlocked.Increment(ref interrupted);
+                }
+                await Task.Delay(random.Next(0, 60));
+            }
+        })));
+        await shrinking;
+        Assert.Equal(0, interrupted);
+        // It was tested: connections were closed meanwhile.
+        Assert.True(connections.Count > 10, $"{connections.Count} connections");
+        Assert.InRange(pool.Connections, 1, 5);
+    }
+}

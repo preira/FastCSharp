@@ -660,6 +660,18 @@ public class Pool_UnitTest
     }
 
     [Fact]
+    public async Task NoMoreAreCreatedThanTheRequestsNeed()
+    {
+        for (var round = 0; round < 20; round++)
+        {
+            var created = 0;
+            await using var pool = NewPool(100, async () => { Interlocked.Increment(ref created); await Task.Delay(Random.Shared.Next(1, 20)); return new Item(new Int()); });
+            await Task.WhenAll(Enumerable.Range(0, 20).Select(_ => pool.BorrowAsync(new Owner(), 60000))).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(20, created);
+        }
+    }
+
+    [Fact]
     public async Task EveryRequestGetsTheErrorOfItsOwnCreation()
     {
         var number = 0;
