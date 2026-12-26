@@ -56,7 +56,7 @@ A request gets one that is available. If there is none, it sleeps, without using
 
 No more are created than the requests need at the same time.  
 
-The one returned longest ago is lent first. Override `Priority` in the individual to lend others first: the lowest value goes first.  
+The one returned longest ago is lent first. Override `Priority` in the individual to lend others first: the lowest value goes first, and it may change at any time. Override `OnAvailabilityChanged` to know when an individual becomes available, or no longer is.  
 
 The request ends in one of these ways:  
 

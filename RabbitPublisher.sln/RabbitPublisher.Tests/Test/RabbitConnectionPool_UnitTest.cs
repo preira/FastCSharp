@@ -38,8 +38,8 @@ public class RabbitConnectionPoolTests
         async Task<IConnection> Wait() { await connecting(); return connection.Object; }
     }
 
-    private RabbitConnectionPool NewPool(int max, int maxChannels, int min = 1, bool isRecoverable = true, PoolShrinkConfig? shrink = null, TimeSpan? closeTimeout = null) => new(
-        "test", new RabbitPoolConfig { MinSize = min, MaxSize = max, MaxChannels = maxChannels, Shrink = shrink ?? new() { Strategy = "Unused" }, CloseTimeout = closeTimeout }, 
+    private RabbitConnectionPool NewPool(int max, int maxChannels, int min = 1, bool isRecoverable = true, PoolShrinkConfig? shrink = null, TimeSpan? closeTimeout = null, bool isEager = false) => new(
+        "test", new RabbitPoolConfig { Initialize = isEager, MinSize = min, MaxSize = max, MaxChannels = maxChannels, Shrink = shrink ?? new() { Strategy = "Unused" }, CloseTimeout = closeTimeout }, 
         Connect, isRecoverable, NullLoggerFactory.Instance, timeProvider: time);
 
     private static async Task<List<IRabbitChannel>> Use(RabbitConnectionPool pool, int count)
@@ -284,6 +284,81 @@ public class RabbitConnectionPoolTests
         Assert.Equal(3, connections.Count);
         await Return(await Use(pool, 1));
         Assert.Equal(3, pool.Connections);
+    }
+
+    // How many of these channels belong to each connection, from the oldest to the newest.
+    private int[] PerConnection(IEnumerable<IRabbitChannel> used)
+    {
+        var numbers = used.GroupBy(c => ((RabbitChannel)c).ConnectionNumber).ToDictionary(g => g.Key, g => g.Count());
+        return Enumerable.Range(1, connections.Count).Select(n => numbers.GetValueOrDefault(n)).ToArray();
+    }
+
+    private async Task<RabbitConnectionPool> NewEagerPool(int size, int maxChannels)
+    {
+        var pool = NewPool(size, maxChannels, min: size, isEager: true);
+        for (var i = 0; i < 100 && connections.Count < size; i++) await Task.Delay(20);
+        return pool;
+    }
+
+    [Fact]
+    public async Task TheChannelsInUseAreSpreadOverTheOpenConnections()
+    {
+        await using var pool = await NewEagerPool(5, 10);
+        var used = await Use(pool, 5);
+        Assert.Equal([1, 1, 1, 1, 1], PerConnection(used));
+        used.AddRange(await Use(pool, 10));
+        Assert.Equal([3, 3, 3, 3, 3], PerConnection(used));
+
+        // The available ones too, whatever the order they were returned in.
+        await Return(used.OrderBy(c => ((RabbitChannel)c).ConnectionNumber));
+        used = await Use(pool, 5);
+        Assert.Equal([1, 1, 1, 1, 1], PerConnection(used));
+        Assert.Equal(15, pool.Channels);
+        await Return(used);
+    }
+
+    [Fact]
+    public async Task AChannelOfTheLeastBusyConnectionIsLent()
+    {
+        await using var pool = NewPool(max: 2, maxChannels: 3);
+        var used = await Use(pool, 6);
+        Assert.Equal([3, 3], PerConnection(used));
+        // Two are in use in the oldest connection, and none in the newest.
+        await Return([used[0], used[3], used[4], used[5]]);
+
+        var others = await Use(pool, 2);
+        Assert.Equal([0, 2], PerConnection(others));
+        others.AddRange(await Use(pool, 2));
+        Assert.Equal([1, 3], PerConnection(others));
+        await Return([used[1], used[2], .. others]);
+    }
+
+    [Fact]
+    public async Task OneAtATimeRotatesTheConnections()
+    {
+        await using var pool = await NewEagerPool(3, 2);
+        await Return(await Use(pool, 3));
+        List<IRabbitChannel> used = new();
+        for (var i = 0; i < 9; i++)
+        {
+            used.AddRange(await Use(pool, 1));
+            await used[^1].DisposeAsync();
+        }
+        Assert.Equal([3, 3, 3], PerConnection(used));
+    }
+
+    [Fact]
+    public async Task AConnectionThatIsDownIsTheLastOneToBeUsed()
+    {
+        await using var pool = await NewEagerPool(2, 4);
+        await Return(await Use(pool, 4));
+        // It is recovering.
+        connections[0].Setup(c => c.IsOpen).Returns(false);
+
+        var used = await Use(pool, 5);
+        // Its channels are only lent when there are no others available, and the new ones are created in the other.
+        Assert.Equal([true, true, false, false, true], used.Select(c => ((RabbitChannel)c).IsConnected));
+        await Return(used);
     }
 
     [Theory]

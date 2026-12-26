@@ -31,17 +31,18 @@ public sealed class IntegrationTheoryAttribute : TheoryAttribute
 }
 
 /// <summary>
-/// Keeps the warnings logged by the application.
+/// Keeps what is logged by the application.
 /// </summary>
 public sealed class LogCollector : ILoggerProvider, ILogger
 {
     public ConcurrentQueue<string> Warnings { get; } = new();
+    public ConcurrentQueue<string> Information { get; } = new();
     public ILogger CreateLogger(string categoryName) => this;
     public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-    public bool IsEnabled(LogLevel logLevel) => logLevel == LogLevel.Warning;
+    public bool IsEnabled(LogLevel logLevel) => logLevel is LogLevel.Warning or LogLevel.Information;
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
     {
-        if (IsEnabled(logLevel)) Warnings.Enqueue(formatter(state, exception));
+        if (IsEnabled(logLevel)) (logLevel == LogLevel.Warning ? Warnings : Information).Enqueue(formatter(state, exception));
     }
     public void Dispose() { /* nothing to dispose */ }
 }
@@ -106,12 +107,14 @@ public static class Broker
             .Select(c => c!["name"]!.GetValue<string>()).ToArray();
     }
 
-    public static async Task<int> ChannelsAsync(string clientName)
+    public static async Task<int> ChannelsAsync(string clientName) => (await ChannelsPerConnectionAsync(clientName)).Sum();
+
+    public static async Task<int[]> ChannelsPerConnectionAsync(string clientName)
     {
         var connections = await http.GetFromJsonAsync<JsonArray>("connections");
         return connections!
             .Where(c => c?["client_properties"]?["connection_name"]?.GetValue<string>().StartsWith(clientName) == true)
-            .Sum(c => c!["channels"]?.GetValue<int>() ?? 0);
+            .Select(c => c!["channels"]?.GetValue<int>() ?? 0).ToArray();
     }
 
     public static async Task CloseConnectionsAsync(string clientName)

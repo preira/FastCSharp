@@ -46,9 +46,8 @@ internal sealed class RabbitConnections(
                 foreach (var lost in connections.Where(c => c.IsLost && c.Channels == 0).ToList()) Close(lost);
 
                 var available = connections.Where(c => !c.IsClosing && !c.IsLost && c.Channels < maxChannels).ToList();
-                // The oldest first, so that the newest become unnecessary when the load is low. 
-                // One that is draining is needed after all, and it is better than opening another.
-                var connection = available.Find(c => !c.IsDraining) ?? available.FirstOrDefault();
+                // The least busy. One that is draining is needed after all, and it is better than opening another.
+                var connection = available.Where(c => !c.IsDraining).MinBy(c => c.Load) ?? available.FirstOrDefault();
 
                 if (connection == null)
                 {

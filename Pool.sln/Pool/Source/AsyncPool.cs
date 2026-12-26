@@ -25,9 +25,8 @@ where K : class, IDisposable
     public int Count { get => Volatile.Read(ref count); }
 
     private CreateAsync<T> IndividualFactoryAsync { get; set; }
-    // Only accessed with the lock.
-    private readonly PriorityQueue<Individual<K>, (long Priority, long Order)> available;
-    private long lastReturn = 0;
+    // By order of return. Only accessed with the lock.
+    private readonly List<Individual<K>> available;
     private readonly ConcurrentDictionary<int, WeakReference<Individual<K>>> inUse;
     private readonly ILogger logger;
 
@@ -464,24 +463,37 @@ where K : class, IDisposable
     /// <summary>
     /// Calls to this method <b>MUST</b> come with a lock on the pool.
     /// </summary>
-    private void MakeAvailable(Individual<K> individual) => available.Enqueue(individual, (individual.Priority, ++lastReturn));
+    private void MakeAvailable(Individual<K> individual)
+    {
+        available.Add(individual);
+        individual.OnAvailabilityChanged(true);
+    }
 
     /// <summary>
     /// Calls to this method <b>MUST</b> come with a lock on the pool.
     /// </summary>
-    private bool TryTake([NotNullWhen(true)] out Individual<K>? individual) => available.TryDequeue(out individual, out _);
+    private bool TryTake([NotNullWhen(true)] out Individual<K>? individual)
+    {
+        // The first one with the lowest value.
+        individual = available.MinBy(i => i.Priority);
+        if (individual == null) return false;
+
+        available.Remove(individual);
+        individual.OnAvailabilityChanged(false);
+        return true;
+    }
 
     /// <summary>
     /// Calls to this method <b>MUST</b> come with a lock on the pool.
     /// </summary>
     private List<Individual<K>> TakeStalled()
     {
-        var stalled = available.UnorderedItems.Where(item => item.Element.IsStalled).Select(item => item.Element).ToList();
-        if (stalled.Count == 0) return stalled;
-
-        var others = available.UnorderedItems.Where(item => !stalled.Contains(item.Element)).ToList();
-        available.Clear();
-        available.EnqueueRange(others);
+        var stalled = available.Where(individual => individual.IsStalled).ToList();
+        foreach (var individual in stalled)
+        {
+            available.Remove(individual);
+            individual.OnAvailabilityChanged(false);
+        }
         return stalled;
     }
 

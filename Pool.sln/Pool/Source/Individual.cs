@@ -36,9 +36,15 @@ where T : class, IDisposable
 
     /// <summary>
     /// The available individuals with the lowest value are lent first, and the oldest return first among equals. 
-    /// Must not change while the individual is available.
+    /// It is read each time an individual is lent, so it may change, but must be fast to calculate.
     /// </summary>
     protected internal virtual long Priority => 0;
+
+    /// <summary>
+    /// Called when it becomes available to be lent, and when it no longer is because it was lent or will be closed. 
+    /// Must be fast and not throw, since the pool is locked meanwhile.
+    /// </summary>
+    protected internal virtual void OnAvailabilityChanged(bool isAvailable) { }
 
     /// <summary>
     /// It was garbage collected without being returned to the pool.

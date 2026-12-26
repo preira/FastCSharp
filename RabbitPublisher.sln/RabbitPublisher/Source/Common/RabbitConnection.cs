@@ -12,6 +12,8 @@ internal sealed class RabbitConnection(long number, bool isRecoverable)
     private volatile IConnection? value;
     private volatile bool isDraining;
     private volatile bool isFailed;
+    private volatile int channels;
+    private int available;
 
     /// <summary>The oldest connection has the lowest number.</summary>
     public long Number => number;
@@ -19,7 +21,16 @@ internal sealed class RabbitConnection(long number, bool isRecoverable)
     /// <summary>
     /// How many channels it has, including the ones being created. It is only closed when there are none.
     /// </summary>
-    public int Channels { get; set; }
+    public int Channels { get => channels; set => channels = value; }
+
+    /// <summary>
+    /// The connection with the lowest value is used first: the one with fewer channels in use, including the ones being created. 
+    /// One that is down comes last. Otherwise, since it fails fast, it would seem free and get all the messages.
+    /// </summary>
+    public int Load => value is { IsOpen: false } ? int.MaxValue : channels - Volatile.Read(ref available);
+
+    /// <summary>One of its channels became available, or no longer is.</summary>
+    public void OnAvailabilityChanged(bool isAvailable) => Interlocked.Add(ref available, isAvailable ? 1 : -1);
 
     /// <summary>
     /// It isn't needed: its channels are closed when they are returned, and then the connection too.

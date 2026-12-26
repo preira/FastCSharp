@@ -24,7 +24,9 @@ public class PoolShrink_UnitTest
     {
         public Value Inner => value;
         public long Rank;
+        public int Available;
         protected internal override long Priority => Rank;
+        protected internal override void OnAvailabilityChanged(bool isAvailable) => Available += isAvailable ? 1 : -1;
     }
 
     private AsyncPool<Resource, Value> NewPool(int min, int max, PoolShrinkConfig? shrink = null, Task? close = null, IPoolShrinkStrategy? strategy = null) => new(
@@ -214,6 +216,29 @@ public class PoolShrink_UnitTest
         await Return([items[0], items[3], items[2], items[1]]);
 
         Assert.Equal([items[3], items[1], items[0], items[2]], await Use(pool, 4));
+
+        // It may change while they are available.
+        await Return(items);
+        items[2].Rank = 0;
+        Assert.Same(items[2], await pool.BorrowAsync(this));
+    }
+
+    [Fact]
+    public async Task AnIndividualKnowsWhetherItIsAvailable()
+    {
+        await using var pool = NewPool(0, 3);
+        var items = await Use(pool, 3);
+        Assert.All(items, i => Assert.Equal(0, i.Available));
+        await Return(items);
+        Assert.All(items, i => Assert.Equal(1, i.Available));
+        // Closed when it was available, when it is about to be lent and when it is returned.
+        items[2].IsStalled = true;
+        await PassPeriod();
+        items[0].IsStalled = true;
+        Assert.Same(items[1], await pool.BorrowAsync(this));
+        items[1].IsStalled = true;
+        await items[1].DisposeAsync();
+        Assert.All(items, i => Assert.Equal((0, 1), (i.Available, i.Inner.Closing)));
     }
 
     [Fact]

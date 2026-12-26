@@ -69,6 +69,7 @@ internal sealed class RabbitChannel : Individual<IChannel>, IRabbitChannel
     }
 
     public bool IsConnected => connection.IsOpen;
+    internal long ConnectionNumber => connection.Number;
 
     /// <summary>
     /// A channel that is in use when its connection isn't needed anymore works until it is returned. Then it is closed.
@@ -80,9 +81,11 @@ internal sealed class RabbitChannel : Individual<IChannel>, IRabbitChannel
     }
 
     /// <summary>
-    /// The ones of the oldest connection are lent first, so that the newest connections may become unnecessary.
+    /// The ones of the least busy connection are lent first. Among equals, the pool rotates them.
     /// </summary>
-    protected override long Priority => connection.Number;
+    protected override long Priority => connection.Load;
+
+    protected override void OnAvailabilityChanged(bool isAvailable) => connection.OnAvailabilityChanged(isAvailable);
 
     /// <summary>
     /// Chooses where to publish to. Checks that it exists, once per connection.

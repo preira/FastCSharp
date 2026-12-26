@@ -75,13 +75,18 @@ A connection is shared by several channels. Each channel publishes one message, 
 
 So by default up to 50 messages, or batches, are published at the same time.  
 
-**Growing.** A message uses an available channel, from the oldest connection first. If there is none, a channel is created in a connection that has room for it. Another connection is only opened when all of them are full.  
+**Growing.** A message uses an available channel. If there is none, a channel is created in a connection that has room for it. Another connection is only opened when all of them are full.  
+
+**Balancing.** Both are chosen from the open connection with fewer channels in use, rotating among equals. A connection that is down is the last choice. To balance from the first message, open the connections when the publisher is first used, with `"Initialize": true`. Otherwise they are only opened when the others are full.  
 
 **Shrinking.** The strategy in `Shrink` decides how many connections would have been enough for the channels that were in use. The newest ones in excess stop being used: their available channels are closed at once, the others when they finish publishing, and the connection after its last channel. **A connection is never closed while one of its channels is publishing.** If the load increases meanwhile, it is used again instead of opening another. Channels aren't closed on their own, since an idle one costs little.  
 
 **Stopping.** When the application stops, the channels in use have up to `CloseTimeout` (10 seconds by default) to finish. Then the connections are closed anyway, and a warning is logged.  
 
-**Large batches** can use the whole capacity of a connection. Since they share one until it is full, publish several at the same time faster by setting a lower `MaxChannels`, such as 1 or 2, and a higher `MaxSize`.  
+**Large batches** can use the whole capacity of a connection. To publish several at the same time, open several connections from the start:  
+```json
+"Pool": { "MinSize": 5, "MaxSize": 5, "Initialize": true }
+```
 
 ## What a successful publish means
 `PublishAsync` returns `true` when the broker accepts the message, which **doesn't mean that it reached a queue**. If no queue is bound to receive it, e.g. because of a missing binding, the broker discards it.  

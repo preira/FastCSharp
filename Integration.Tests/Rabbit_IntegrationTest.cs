@@ -231,7 +231,6 @@ public class Rabbit_IntegrationTest
         var received = await Consume(services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q"));
 
         var published = 0;
-        var names = new ConcurrentDictionary<string, bool>();
         var end = DateTime.UtcNow.AddSeconds(15);
         await Task.WhenAll(Enumerable.Range(0, 10).Select(async caller =>
         {
@@ -240,14 +239,31 @@ public class Rabbit_IntegrationTest
                 // The load goes up to 10 at the same time and down to 1, every 2 seconds.
                 if (caller > 0 && DateTime.UtcNow.Second % 2 == 0) { await Task.Delay(20); continue; }
                 Assert.True(await Publish(services, "SALES", Interlocked.Increment(ref published)));
-                if (caller == 0) foreach (var name in await Broker.ConnectionsAsync("ramp-pub")) names[name] = true;
             }
         }));
 
         // It was tested: there were more connections than the maximum, because some were closed and others opened.
-        Assert.True(names.Count > 5, $"{names.Count} connections");
+        var opened = logs.Information.Count(message => message.StartsWith("Created RabbitConnection"));
+        Assert.True(opened > 10, $"{opened} connections");
         await Broker.Eventually(() => Task.FromResult(received.Distinct().Count() == published), "every message is received", seconds: 60);
         Assert.Empty(logs.Warnings);
+    }
+
+    [IntegrationFact]
+    public async Task MessagesAreSpreadOverTheConnectionsThatAreOpen()
+    {
+        await Broker.DeclareAsync("spread");
+        var configuration = Broker.Configuration("spread");
+        var pool = "RabbitConfig:Publishers:0:Pool:";
+        configuration[pool + "MinSize"] = configuration[pool + "MaxSize"] = "5";
+        configuration[pool + "Initialize"] = "true";
+        await using var services = Services(configuration);
+
+        var channels = services.GetRequiredKeyedService<IRabbitConnectionPool>("SALES");
+        var used = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => channels.GetChannelAsync(new object(), "spread.ex")));
+        await Broker.Eventually(async () => (await Broker.ChannelsPerConnectionAsync("spread-pub")).SequenceEqual([2, 2, 2, 2, 2]), "each connection has 2 channels");
+        foreach (var channel in used) await channel.DisposeAsync();
+        Assert.All(await Task.WhenAll(Enumerable.Range(0, 10).Select(n => Publish(services, "SALES", n))), Assert.True);
     }
 
     [IntegrationFact]
