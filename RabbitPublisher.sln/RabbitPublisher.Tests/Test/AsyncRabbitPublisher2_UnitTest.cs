@@ -138,6 +138,15 @@ public class AsyncRabbitPublisherTests
     }
 
     [Fact]
+    public async Task PublishAsync_InvalidMessage_ThrowsBeforePublishing()
+    {
+        var publisher = new AsyncRabbitPublisher<object>(exchanges, loggerFactory);
+        publisher.ForExchange("ex");
+        await Assert.ThrowsAsync<NotSupportedException>(() => publisher.PublishAsync([ "valid", new { Invalid = typeof(string) } ]));
+        poolMock.Verify(p => p.GetConnectionAsync(It.IsAny<object>()), Times.Never);
+    }
+
+    [Fact]
     public async Task PublishAsync_Batch_Success()
     {
         var channelMock = new Mock<IRabbitChannel>();

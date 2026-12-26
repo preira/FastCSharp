@@ -31,18 +31,17 @@ public sealed class IntegrationTheoryAttribute : TheoryAttribute
 }
 
 /// <summary>
-/// Keeps the warnings and errors logged by the application.
+/// Keeps the warnings logged by the application.
 /// </summary>
 public sealed class LogCollector : ILoggerProvider, ILogger
 {
     public ConcurrentQueue<string> Warnings { get; } = new();
-    public ConcurrentQueue<string> Errors { get; } = new();
     public ILogger CreateLogger(string categoryName) => this;
     public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-    public bool IsEnabled(LogLevel logLevel) => logLevel is LogLevel.Warning or LogLevel.Error;
+    public bool IsEnabled(LogLevel logLevel) => logLevel == LogLevel.Warning;
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
     {
-        if (IsEnabled(logLevel)) (logLevel == LogLevel.Warning ? Warnings : Errors).Enqueue(formatter(state, exception));
+        if (IsEnabled(logLevel)) Warnings.Enqueue(formatter(state, exception));
     }
     public void Dispose() { /* nothing to dispose */ }
 }
@@ -77,6 +76,22 @@ public static class Broker
             await Send(HttpMethod.Post, $"bindings/{vhost}/e/{name}.ex/q/{name}.q", new { routing_key = "new" });
             await Send(HttpMethod.Post, $"bindings/{vhost}/e/{name}.ex/q/{name}.q", new { routing_key = $"{name}.q" });
         }
+    }
+
+    public static Task DeleteExchangeAsync(string name) => Send(HttpMethod.Delete, $"exchanges/{Sales}/{name}.ex");
+
+    public static Task DeleteQueueAsync(string name) => Send(HttpMethod.Delete, $"queues/{Sales}/{name}.q");
+
+    /// <summary>
+    /// Creates a virtual host that doesn't accept more connections.
+    /// </summary>
+    public static async Task<string> DeclareFullVirtualHostAsync()
+    {
+        const string vhost = "it-full";
+        await Send(HttpMethod.Put, $"vhosts/{vhost}");
+        await Send(HttpMethod.Put, $"permissions/{vhost}/guest", new { configure = ".*", write = ".*", read = ".*" });
+        await Send(HttpMethod.Put, $"vhost-limits/{vhost}/max-connections", new { value = 0 });
+        return vhost;
     }
 
     public static Task PublishRawAsync(string name, string payload) => Send(HttpMethod.Post, $"exchanges/{Sales}/{name}.ex/publish", 

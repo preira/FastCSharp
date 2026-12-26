@@ -37,3 +37,23 @@ public class ResourceUnavailableException : Exception
         // intentionally empty
     }
 }
+
+/// <summary>
+/// Trying again is useless: it will fail until the configuration, the infrastructure or the input is changed.
+/// </summary>
+[Serializable]
+public class PermanentFailureException : Exception
+{
+    public PermanentFailureException() : base()
+    {
+        // intentionally empty
+    }
+    public PermanentFailureException(string? message) : base(message)
+    {
+        // intentionally empty
+    }
+    public PermanentFailureException(string? message, System.Exception? inner) : base(message, inner)
+    {
+        // intentionally empty
+    }
+}

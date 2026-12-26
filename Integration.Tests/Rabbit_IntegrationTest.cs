@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using FastCSharp.Circuit.Breaker;
+using FastCSharp.Exceptions;
 using FastCSharp.Observability;
 using FastCSharp.Publisher;
 using FastCSharp.Subscriber;
@@ -76,14 +77,85 @@ public class Rabbit_IntegrationTest
     [IntegrationFact]
     public async Task AMissingExchangeIsReportedAtOnce()
     {
-        var logs = new LogCollector();
         await Broker.DeclareAsync("missing");
         var configuration = Broker.Configuration("missing");
         configuration["RabbitConfig:Publishers:0:Exchanges:SALES:Name"] = "no-such-exchange";
-        await using var services = Services(configuration, logs: logs);
+        await using var services = Services(configuration);
+        for (var i = 0; i < 2; i++)
+        {
+            var error = await Assert.ThrowsAsync<PermanentFailureException>(() => Publish(services, "SALES", 1));
+            Assert.Contains("no exchange 'no-such-exchange'", error.Message);
+        }
+        // The other exchanges aren't affected.
+        Assert.True(await Publish(services, "BILLING", 1));
+    }
+
+    [IntegrationFact]
+    public async Task AnExchangeDeletedMeanwhileIsReportedAndRecovers()
+    {
+        await Broker.DeclareAsync("deleted");
+        await using var services = Services(Broker.Configuration("deleted"));
+        Assert.True(await Publish(services, "SALES", 1));
+
+        await Broker.DeleteExchangeAsync("deleted");
+        await Assert.ThrowsAsync<PermanentFailureException>(() => Publish(services, "SALES", 2));
+
+        await Broker.DeclareAsync("deleted");
+        Assert.True(await Publish(services, "SALES", 3));
+    }
+
+    [IntegrationTheory]
+    [InlineData("Connections:MAIN:Password", "wrong", "Login was refused")]
+    [InlineData("Publishers:0:VHost", "no-such-vhost", "vhost no-such-vhost not found")]
+    public async Task AWrongConfigurationIsReported(string key, string value, string message)
+    {
+        var configuration = Broker.Configuration("wrong");
+        configuration[$"RabbitConfig:{key}"] = value;
+        configuration["RabbitConfig:Subscribers:0:VHost"] = configuration["RabbitConfig:Publishers:0:VHost"];
+        await using var services = Services(configuration);
+        Assert.Contains(message, (await Assert.ThrowsAsync<PermanentFailureException>(() => Publish(services, "SALES", 1))).Message);
+        var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
+        Assert.Contains(message, (await Assert.ThrowsAsync<PermanentFailureException>(() => Consume(subscriber))).Message);
+    }
+
+    [IntegrationFact]
+    public async Task ATemporaryFailureIsNotPermanent()
+    {
+        await Broker.DeclareAsync("temporary");
+        var configuration = Broker.Configuration("temporary");
+        configuration["RabbitConfig:Publishers:0:VHost"] = await Broker.DeclareFullVirtualHostAsync();
+        // Nothing is listening there.
+        configuration["RabbitConfig:Connections:DOWN:HostName"] = "127.0.0.1";
+        configuration["RabbitConfig:Connections:DOWN:Port"] = "1";
+        configuration["RabbitConfig:Publishers:1:Connection"] = "DOWN";
+        await using var services = Services(configuration);
         Assert.False(await Publish(services, "SALES", 1));
-        Assert.Contains(logs.Errors, error => error.Contains("no-such-exchange"));
-        Assert.DoesNotContain(logs.Errors, error => error.Contains(nameof(TimeoutException)));
+        Assert.False(await Publish(services, "BILLING", 1));
+    }
+
+    [IntegrationFact]
+    public async Task ASubscriberStartsAfterItsQueueIsDeclared()
+    {
+        await Broker.DeclareAsync("late");
+        await Broker.DeleteQueueAsync("late");
+        await using var services = Services(Broker.Configuration("late"));
+        var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
+        Assert.Contains("no queue 'late.q'", (await Assert.ThrowsAsync<PermanentFailureException>(() => Consume(subscriber))).Message);
+
+        await Broker.DeclareAsync("late");
+        var received = await Consume(subscriber);
+        Assert.True(await Publish(services, "SALES", 1));
+        await Received(received, 1);
+
+        // Once it is working, it waits for the queue to be back.
+        await Broker.DeleteQueueAsync("late");
+        var reset = subscriber.ResetAsync();
+        await Task.Delay(1000);
+        Assert.False(reset.IsCompleted);
+        await Broker.DeclareAsync("late");
+        await reset.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.True(await Publish(services, "SALES", 2));
+        await Received(received, 2);
     }
 
     [IntegrationFact]

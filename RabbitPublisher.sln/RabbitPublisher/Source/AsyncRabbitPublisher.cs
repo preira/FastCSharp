@@ -65,36 +65,35 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         throw new ArgumentException($"Could not find the routing key for '{key}' in the RoutingKeys of section {nameof(RabbitConfig)}. Please check your configuration.");
     }
 
-    /// <summary>
+    /// <inheritdoc/>
+    /// <remarks>
     /// Will publish the object passed as argument in JSon format, according to
     /// the underlaying implementation.
-    /// </summary>
-    /// <param name="message">The object to publish.</param>
-    /// <returns>A Boolean future.</returns>
+    /// </remarks>
     public async Task<bool> PublishAsync(T? message)
     {
+        byte[] body = [];
         return await PublishAsync(
             async () => {
                 if(handlers != null)
                     foreach (var handler in handlers) message = await handler(message);
+                body = JsonSerializer.SerializeToUtf8Bytes(message);
             },
             async (IRabbitChannel channel, CancellationToken cancellationToken) => {
-                byte[] jsonUtf8Bytes = JsonSerializer.SerializeToUtf8Bytes(message);
-                await channel.BasicPublishAsync(this, jsonUtf8Bytes, cancellationToken);
+                await channel.BasicPublishAsync(this, body, cancellationToken);
             }
         );
     }
 
-    /// <summary>
+    /// <inheritdoc/>
+    /// <remarks>
     /// Will publish the whole list of messages passed as argument and await for confirmation at the
     /// end of the batch.
-    /// </summary>
-    /// <param name="messages">The list of messages to publish.</param>
-    /// <returns>A Boolean future that indicates if the whole batch has been published
-    /// or if a problem occured.</returns>
+    /// </remarks>
     public async Task<bool> PublishAsync(IEnumerable<T> messages)
     {
-        var msgList = new List<T?>();
+        // All are serialized before publishing the first one, so that an invalid message does not leave the batch half way.
+        var bodies = new List<byte[]>();
         return await PublishAsync(
             async () => {
                 foreach (var message in messages)
@@ -103,17 +102,15 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
                     if (handlers != null)
                         foreach (var handler in handlers) msg = await handler(msg);
                     
-                    msgList.Add(msg);
+                    bodies.Add(JsonSerializer.SerializeToUtf8Bytes(msg));
                 }
                 
             },
             async (IRabbitChannel channel, CancellationToken cancellationToken) => {
-                foreach (var message in msgList)
+                foreach (var body in bodies)
                 {
-                    byte[] jsonUtf8Bytes = JsonSerializer.SerializeToUtf8Bytes(message);
-
                     ulong? sequenceNumber = await channel.NextPublishSeqNoAsync(this);
-                    await channel.BasicPublishAsync(this, jsonUtf8Bytes, cancellationToken);
+                    await channel.BasicPublishAsync(this, body, cancellationToken);
 
                     if (logger.IsEnabled(LogLevel.Trace))
                     {
@@ -144,18 +141,18 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
 
                 return true;
             }
-            catch (AlreadyClosedException ace)
+            catch (OperationInterruptedException)
             {
-                if (logger.IsEnabled(LogLevel.Error))
-                {
-                    // Log the error with the exception type and message
-                    logger.LogError(ace, "[ERROR PUBLISHING: CHANNEL IS CLOSED] {Exception}: {Message}", ace.GetType().FullName, ace.Message);
-                }
+                // The channel was closed.
                 channel.IsStalled = true;
+                throw;
             }
         }
         catch (Exception ex)
         {
+            var failure = RabbitErrors.AsPermanent(ex, $"Could not publish to exchange '{exchange.Config.Name}'{(queue == null ? "" : $", queue '{queue}'")}");
+            if (failure != null) throw failure;
+
             if (logger.IsEnabled(LogLevel.Error))
             {
                 logger.LogError(ex, "[ERROR PUBLISHING] {Exception}: {Message}", ex.GetType().FullName, ex.Message);

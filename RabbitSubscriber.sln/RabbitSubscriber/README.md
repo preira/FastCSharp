@@ -50,7 +50,7 @@ public class Worker(ISubscriber<string> subscriber, ILogger<Worker> logger) : Ba
     }
 }
 ```
-`RegisterAsync` keeps trying until the broker is available, and `WaitAsync` lets the application stop meanwhile.  
+`RegisterAsync` keeps trying until the broker is available, and `WaitAsync` lets the application stop meanwhile. If trying is useless, because the queue doesn't exist, there is no permission, or the credentials or the virtual host are wrong, it throws a `PermanentFailureException`. In a `BackgroundService` that stops the application, so declare the queue first.  
 
 All set. Run the project with `dotnet run`.  
 
@@ -73,6 +73,7 @@ See [FastCSharp.RabbitCommon](https://github.com/preira/FastCSharp/blob/main/Rab
 | The callback throws a `ResourceUnavailableException`, including `CircuitException` and `OpenCircuitException` | The message returns to the queue **without** counting towards its delivery limit |
 | The message can't be read, or the callback throws `UnauthorizedAccessException` | The message is rejected for good |
 | The connection is lost | It is recovered automatically and the subscriber keeps consuming, unless it was unsubscribed |
+| `ResetAsync()` is called and fails, whatever the error | It tries again every 5 seconds: the queue existed before, and may be put back |
 | Only the channel is closed, or the queue is deleted | Nothing: check `IsHealthy` and call `ResetAsync()` |
 
 The subscriber doesn't limit the attempts nor waits between them: that is up to the queue. **Set a delivery limit and a dead letter exchange**, as described in [Topology](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#topology).  
@@ -159,6 +160,7 @@ This is a useful callback when a circuit breaker is triggered and the ```OnReset
 Check the FastCSharp.CircuitBreaker package for more information on circuit breakers.  
 
 ## Migrating to 4.0
+* `RegisterAsync` throws a `PermanentFailureException` when the queue doesn't exist or the access is denied, instead of trying forever.
 * Subscribers are only available through dependency injection and there is no factory: replace `new RabbitSubscriberFactory(...)` and `NewSubscriber<T>("QUEUE")` with `services.AddRabbitSubscriber<T>(configuration, "QUEUE")`, and inject `ISubscriber<T>`. The container disposes it.
 * The section `RabbitSubscriberConfig` was replaced with `RabbitConfig`. Move the hosts and credentials to `Connections`, `VirtualHost` to `VHost` in `Subscribers`, and the queues to `Subscribers`.
 * `ChannelMax` was being ignored when set in the configuration and is now applied.
