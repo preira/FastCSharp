@@ -25,8 +25,11 @@ public class PoolShrink_UnitTest
         public Value Inner => value;
         public long Rank;
         public int Available;
-        protected internal override long Priority => Rank;
-        protected internal override void OnAvailabilityChanged(bool isAvailable) => Available += isAvailable ? 1 : -1;
+        public bool IsFaulty;
+        private T Check<T>(T result) => IsFaulty ? throw new InvalidOperationException("faulty") : result;
+        public override bool IsStalled { get => Check(base.IsStalled); set => base.IsStalled = value; }
+        protected internal override long Priority => Check(Rank);
+        protected internal override void OnAvailabilityChanged(bool isAvailable) => Available += Check(isAvailable ? 1 : -1);
     }
 
     private AsyncPool<Resource, Value> NewPool(int min, int max, PoolShrinkConfig? shrink = null, Task? close = null, IPoolShrinkStrategy? strategy = null) => new(
@@ -221,6 +224,26 @@ public class PoolShrink_UnitTest
         await Return(items);
         items[2].Rank = 0;
         Assert.Same(items[2], await pool.BorrowAsync(this));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnIndividualThatThrowsDoesNotBlockThePool(bool isAvailable)
+    {
+        await using var pool = NewPool(0, 2);
+        var items = await Use(pool, 2);
+        items[0].IsFaulty = !isAvailable;
+        await items[0].DisposeAsync();
+        items[0].IsFaulty = true;
+
+        // It was closed, and its place given to another one.
+        var other = await pool.BorrowAsync(this).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.NotSame(items[0], other);
+        Assert.Equal(1, items[0].Inner.Closing);
+        await Return([items[1], other]);
+        await PassPeriod();
+        Assert.InRange(pool.Count, 0, 2);
     }
 
     [Fact]

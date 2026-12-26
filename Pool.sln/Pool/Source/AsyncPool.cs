@@ -34,7 +34,6 @@ where K : class, IDisposable
     private readonly PoolStats? stats;
     private readonly PoolStatsLog? statsLog;
     private readonly SemaphoreSlim _lock = new (1, 1);
-    private readonly TimeSpan lockDefaultTimeout = TimeSpan.FromMilliseconds(60000);
 
     /// <summary>
     /// Wakes up the requests that are waiting for an individual, as Monitor.Pulse does, which can't be used with await.
@@ -150,16 +149,23 @@ where K : class, IDisposable
     {
         var individual = await CreateIndividualAsync().ConfigureAwait(false);
 
+        bool isAdded;
         await _lock.WaitAsync().ConfigureAwait(false);
-        var isAdded = !disposed && count < MinSize;
-        if (isAdded)
+        try
         {
-            MakeAvailable(individual);
-            Interlocked.Increment(ref count);
-            stats?.UpdateSize(Count);
-            Pulse();
+            isAdded = !disposed && count < MinSize;
+            if (isAdded)
+            {
+                MakeAvailable(individual);
+                Interlocked.Increment(ref count);
+                stats?.UpdateSize(Count);
+                Pulse();
+            }
         }
-        _lock.Release();
+        finally
+        {
+            _lock.Release();
+        }
 
         if (!isAdded) await CloseAsync(individual, hasPlace: false).ConfigureAwait(false);
     }
@@ -188,7 +194,7 @@ where K : class, IDisposable
 
                 if (TryTake(out var individual))
                 {
-                    if (individual.IsStalled || individual.IsDisposed)
+                    if (!IsWorking(individual))
                     {
                         // It stopped working while it was available. It gives its place to another one after closing.
                         closing++;
@@ -263,23 +269,30 @@ where K : class, IDisposable
             error = ex;
         }
 
+        bool isAdded;
         await _lock.WaitAsync().ConfigureAwait(false);
-        creating--;
-        var isAdded = individual != null && !disposed;
-        if (isAdded)
+        try
         {
-            MakeAvailable(individual!);
-            stats?.UpdateSize(Count);
+            creating--;
+            isAdded = individual != null && !disposed;
+            if (isAdded)
+            {
+                MakeAvailable(individual!);
+                stats?.UpdateSize(Count);
+            }
+            else
+            {
+                Interlocked.Decrement(ref count);
+            }
+            creation.Error = error;
+            creation.IsDone = true;
+            // The request that started it must know, even if another one gets the individual.
+            PulseAll();
         }
-        else
+        finally
         {
-            Interlocked.Decrement(ref count);
+            _lock.Release();
         }
-        creation.Error = error;
-        creation.IsDone = true;
-        // The request that started it must know, even if another one gets the individual.
-        PulseAll();
-        _lock.Release();
 
         if (!isAdded && individual != null) await CloseAsync(individual, hasPlace: false).ConfigureAwait(false);
     }
@@ -337,29 +350,33 @@ where K : class, IDisposable
 
     public async Task<bool> ReturnAsync(Individual<K> individual)
     {
+        bool isFromPool, isKept;
         await _lock.WaitAsync().ConfigureAwait(false);
-        // Otherwise it isn't from this pool anymore, and is closed without updating the counters.
-        var isFromPool = !disposed && inUse.Remove(individual.Id, out _);
-        if (!isFromPool && !disposed && !individual.IsLost)
+        try
         {
+            // Otherwise it isn't from this pool anymore, and is closed without updating the counters.
+            isFromPool = !disposed && inUse.Remove(individual.Id, out _);
             // It was already returned: it may be available, or closing.
+            if (!isFromPool && !disposed && !individual.IsLost) return true;
+
+            // To reduce the pool is up to the strategy: closing here would mean to create it again in the next request.
+            isKept = isFromPool && !individual.IsLost && IsWorking(individual);
+            if (isKept)
+            {
+                MakeAvailable(individual);
+                stats?.Add(PoolEvent.Return);
+                Pulse();
+            }
+            else if (isFromPool)
+            {
+                closing++;
+                if (individual.IsLost) ReportLost(1);
+            }
+        }
+        finally
+        {
             _lock.Release();
-            return true;
         }
-        // To reduce the pool is up to the strategy: closing here would mean to create it again in the next request.
-        var isKept = isFromPool && !individual.IsStalled && !individual.IsDisposed && !individual.IsLost;
-        if (isKept)
-        {
-            MakeAvailable(individual);
-            stats?.Add(PoolEvent.Return);
-            Pulse();
-        }
-        else if (isFromPool)
-        {
-            closing++;
-            if (individual.IsLost) ReportLost(1);
-        }
-        _lock.Release();
 
         if (!isKept) await CloseAsync(individual, isFromPool).ConfigureAwait(false);
         return isKept;
@@ -466,7 +483,50 @@ where K : class, IDisposable
     private void MakeAvailable(Individual<K> individual)
     {
         available.Add(individual);
-        individual.OnAvailabilityChanged(true);
+        TellAvailability(individual, true);
+    }
+
+    // What the individuals override must not break the pool, which calls it with the lock. 
+
+    /// <summary>
+    /// When it can't tell, it isn't: it will be closed instead of lent.
+    /// </summary>
+    private bool IsWorking(Individual<K> individual)
+    {
+        try
+        {
+            return !individual.IsDisposed && !individual.IsStalled;
+        }
+        catch (Exception e)
+        {
+            logger.LogError(e, "Could not tell whether a {Type} is stalled. It will be closed.", typeof(T).Name);
+            return false;
+        }
+    }
+
+    private long PriorityOf(Individual<K> individual)
+    {
+        try
+        {
+            return individual.Priority;
+        }
+        catch (Exception e)
+        {
+            logger.LogError(e, "Could not get the priority of a {Type}. It will be the last one to be lent.", typeof(T).Name);
+            return long.MaxValue;
+        }
+    }
+
+    private void TellAvailability(Individual<K> individual, bool isAvailable)
+    {
+        try
+        {
+            individual.OnAvailabilityChanged(isAvailable);
+        }
+        catch (Exception e)
+        {
+            logger.LogError(e, "A {Type} failed to handle the change of its availability.", typeof(T).Name);
+        }
     }
 
     /// <summary>
@@ -475,11 +535,11 @@ where K : class, IDisposable
     private bool TryTake([NotNullWhen(true)] out Individual<K>? individual)
     {
         // The first one with the lowest value.
-        individual = available.MinBy(i => i.Priority);
+        individual = available.MinBy(PriorityOf);
         if (individual == null) return false;
 
         available.Remove(individual);
-        individual.OnAvailabilityChanged(false);
+        TellAvailability(individual, false);
         return true;
     }
 
@@ -488,11 +548,11 @@ where K : class, IDisposable
     /// </summary>
     private List<Individual<K>> TakeStalled()
     {
-        var stalled = available.Where(individual => individual.IsStalled).ToList();
+        var stalled = available.Where(individual => !IsWorking(individual)).ToList();
         foreach (var individual in stalled)
         {
             available.Remove(individual);
-            individual.OnAvailabilityChanged(false);
+            TellAvailability(individual, false);
         }
         return stalled;
     }
@@ -504,18 +564,14 @@ where K : class, IDisposable
     public async Task PurgeInUse()
     {
         if (disposed) return;
-        var isLockAcquired = false;
+        await _lock.WaitAsync().ConfigureAwait(false);
         try
         {
-            isLockAcquired = await _lock.WaitAsync(lockDefaultTimeout);
             _PurgeInUse();
         }
         finally
         {
-            if (isLockAcquired)
-            {
-                _lock.Release();
-            }
+            _lock.Release();
         }
     }
 
@@ -570,7 +626,8 @@ where K : class, IDisposable
     public async ValueTask DisposeAsync()
     {
         List<Individual<K>> individuals = new();
-        var isLockAcquired = await _lock.WaitAsync(lockDefaultTimeout);
+        // Without a time limit: the lock is only held to update the state, and never while creating or closing.
+        await _lock.WaitAsync().ConfigureAwait(false);
         try
         {
             if (disposed) return;
@@ -581,10 +638,7 @@ where K : class, IDisposable
         }
         finally
         {
-            if (isLockAcquired)
-            {
-                _lock.Release();
-            }
+            _lock.Release();
         }
 
         shrinkTimer?.Dispose();

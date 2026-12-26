@@ -42,7 +42,7 @@ where T : class, IDisposable
 
     /// <summary>
     /// Called when it becomes available to be lent, and when it no longer is because it was lent or will be closed. 
-    /// Must be fast and not throw, since the pool is locked meanwhile.
+    /// Must be fast, since the pool is locked meanwhile.
     /// </summary>
     protected internal virtual void OnAvailabilityChanged(bool isAvailable) { }
 

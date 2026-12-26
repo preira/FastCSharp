@@ -116,7 +116,7 @@ Always dispose an individual, preferably with `await using`. If one is garbage c
 Returning an individual that is already available does nothing. **Don't return it again later**: the pool lends the same object to others, so it would be taken from its new owner.  
 
 ## Broken individuals
-Set `IsStalled`, or override it to calculate it, when an individual stops working. The pool closes it, instead of lending it again, both when it is returned and when it was already available. The available ones are checked when they are about to be lent and at the end of each `Period` of `Shrink`.  
+Set `IsStalled`, or override it to calculate it, when an individual stops working. The pool closes it, instead of lending it again, both when it is returned and when it was already available. The available ones are checked when they are about to be lent and at the end of each `Period` of `Shrink`. If your `IsStalled` throws, the error is logged and the individual is closed.  
 
 ## Migrating to 3.0
 * `PoolConfig.MinSize` and `MaxSize` are now `int?`. What is missing in the configuration has the default value, instead of 0.
