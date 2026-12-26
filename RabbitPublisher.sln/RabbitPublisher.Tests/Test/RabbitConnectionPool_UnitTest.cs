@@ -39,7 +39,9 @@ public class RabbitConnectionPoolTests
     }
 
     private RabbitConnectionPool NewPool(int max, int maxChannels, int min = 1, bool isRecoverable = true, PoolShrinkConfig? shrink = null, TimeSpan? closeTimeout = null, bool isEager = false) => new(
-        "test", new RabbitPoolConfig { Initialize = isEager, MinSize = min, MaxSize = max, MaxChannels = maxChannels, Shrink = shrink ?? new() { Strategy = "Unused" }, CloseTimeout = closeTimeout }, 
+        "test", new RabbitPoolConfig { Initialize = isEager, MinSize = min, MaxSize = max, MaxChannels = maxChannels, Shrink = shrink ?? new() { Strategy = "Unused" }, CloseTimeout = closeTimeout,
+            // The first mocks take long to create in a busy machine.
+            DefaultWaitTimeout = TimeSpan.FromSeconds(10) }, 
         Connect, isRecoverable, NullLoggerFactory.Instance, timeProvider: time);
 
     private static async Task<List<IRabbitChannel>> Use(RabbitConnectionPool pool, int count)

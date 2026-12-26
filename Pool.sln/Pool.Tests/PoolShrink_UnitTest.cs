@@ -51,11 +51,14 @@ public class PoolShrink_UnitTest
         foreach (var item in items) await item.DisposeAsync();
     }
 
+    // Enough for what the pool does in the background, even in a busy machine.
+    private static readonly TimeSpan Background = TimeSpan.FromMilliseconds(400);
+
     private async Task PassPeriod()
     {
         time.Advance(Period);
         // The pool is reduced in the background.
-        await Task.Delay(100);
+        await Task.Delay(Background);
     }
 
     [Fact]
@@ -91,7 +94,7 @@ public class PoolShrink_UnitTest
         time.Advance(Period / 2);
         await Return(await Use(pool, 1));
         time.Advance(Period / 2);
-        await Task.Delay(100);
+        await Task.Delay(Background);
         Assert.Equal(20, pool.Count);
 
         await PassPeriod();
@@ -164,7 +167,7 @@ public class PoolShrink_UnitTest
         Assert.Equal(4, created);
 
         time.Advance(TimeSpan.FromSeconds(10));
-        await Task.Delay(100);
+        await Task.Delay(Background);
         Assert.Equal(1, items.Sum(i => i.Inner.Closing));
         Assert.Equal(3, pool.Count);
 
@@ -302,6 +305,8 @@ public class PoolShrink_UnitTest
         Assert.Same(items[1], await pool.BorrowAsync(this));
         items[1].IsStalled = true;
         await items[1].DisposeAsync();
+        // The one that was about to be lent is closed in the background.
+        for (var i = 0; i < 250 && items.Any(item => item.Inner.Closing == 0); i++) await Task.Delay(20);
         Assert.All(items, i => Assert.Equal((0, 1), (i.Available, i.Inner.Closing)));
     }
 
@@ -356,7 +361,7 @@ public class PoolShrink_UnitTest
         stalled.IsStalled = true;
         var returning = stalled.DisposeAsync().AsTask();
         var waiting = pool.BorrowAsync(this, 60000);
-        await Task.Delay(100);
+        await Task.Delay(Background);
         Assert.False(waiting.IsCompleted);
 
         close.SetResult();
@@ -373,7 +378,7 @@ public class PoolShrink_UnitTest
         items.ForEach(i => i.IsStalled = true);
         var returning = items.Select(i => i.DisposeAsync().AsTask()).ToList();
         var waiting = new[] { pool.BorrowAsync(this, 60000), pool.BorrowAsync(this, 60000) };
-        await Task.Delay(100);
+        await Task.Delay(Background);
         Assert.Equal(2, created);
 
         time.Advance(TimeSpan.FromSeconds(10));

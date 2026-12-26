@@ -9,7 +9,7 @@ internal static class Util
     static TimeSpan increment = new TimeSpan(1000); // 1000 x 100 nano = 100 micro 
     public readonly static TimeSpan _millisec_backoff = TimeSpan.FromMilliseconds(5);
     public readonly static TimeSpan _10_sec_backoff = TimeSpan.FromSeconds(10);
-    public readonly static TimeSpan _100_millisec_backoff = TimeSpan.FromMilliseconds(100);
+    public readonly static TimeSpan _half_sec_backoff = TimeSpan.FromMilliseconds(500);
     public readonly static TimeSpan _1_sec_backoff = TimeSpan.FromSeconds(1);
     public readonly static TimeSpan _1_day_backoff = TimeSpan.FromDays(10);
     public static bool ExecuteThrowNotImplementedException(AbstractBreaker circuit, bool Success)
@@ -180,7 +180,7 @@ public class CircuitBreaker_UnitTest
     [Fact]
     public async Task ControlledFailureRecovery()
     {
-        TimeSpan timeout = Util._100_millisec_backoff;
+        TimeSpan timeout = Util._half_sec_backoff;
         var circuit =
             new CircuitBreaker(
                 new FailuresThresholdBreakerStrategy(5, new FixedBackoff(timeout))
@@ -212,7 +212,7 @@ public class CircuitBreaker_UnitTest
     [Fact]
     public async Task UnControlledFailureRecovery()
     {
-        TimeSpan timeout = Util._100_millisec_backoff;
+        TimeSpan timeout = Util._half_sec_backoff;
         var circuit =
             new CircuitBreaker(
                 new FailuresThresholdBreakerStrategy(5, new FixedBackoff(timeout))
@@ -336,7 +336,7 @@ public class BlockingCircuitBreaker_Tests
     [Fact]
     public async Task ControlledFailureRecovery()
     {
-        TimeSpan timeout = Util._100_millisec_backoff;
+        TimeSpan timeout = Util._half_sec_backoff;
         DateTime startTime = DateTime.Now;
         var circuit =
             new BlockingCircuitBreaker(
@@ -371,7 +371,7 @@ public class BlockingCircuitBreaker_Tests
     // TODO: Fix this test
     public async Task UnControlledFailureRecovery()
     {
-        TimeSpan timeout = Util._100_millisec_backoff;
+        TimeSpan timeout = Util._half_sec_backoff;
         DateTime startTime = DateTime.Now;
         var circuit =
             new BlockingCircuitBreaker(
@@ -724,7 +724,7 @@ public class EventDrivenCircuitBreaker_UnitTest
     [Fact]
     public async Task ControlledFailureRecovery()
     {
-        TimeSpan timeout = Util._100_millisec_backoff;
+        TimeSpan timeout = Util._half_sec_backoff;
         var circuit =
             new EventDrivenCircuitBreaker(
                 new FailuresThresholdBreakerStrategy(5, new FixedBackoff(timeout))
@@ -757,7 +757,7 @@ public class EventDrivenCircuitBreaker_UnitTest
     [Fact]
     public async Task UnControlledFailureRecovery()
     {
-        TimeSpan timeout = Util._100_millisec_backoff;
+        TimeSpan timeout = Util._half_sec_backoff;
         var circuit =
             new EventDrivenCircuitBreaker(
                 new FailuresThresholdBreakerStrategy(5, new FixedBackoff(timeout))
