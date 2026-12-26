@@ -8,7 +8,7 @@ namespace FastCSharp.Circuit.Breaker;
 /// The backoff duration is given by the backoff strategy.
 /// If an uncontrolled failure happens it may immediately open the circuit.
 /// </summary>
-internal class FailuresThresholdBreakerStrategy : BreakerStrategy
+public class FailuresThresholdBreakerStrategy : BreakerStrategy
 {
     private const string ExceptionMessage = "This Strategy has no associated Circuit.";
     readonly long threshold;

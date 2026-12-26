@@ -5,7 +5,7 @@ namespace FastCSharp.Circuit.Breaker;
 /// <summary>
 /// Implements a backoff strategy that continuously adds increments randomly generated between 0 and increments. 
 /// </summary>
-internal class RandomIncrementalBackoff : IBackoffStrategy
+public class RandomIncrementalBackoff : IBackoffStrategy
 {
     TimeSpan backoff;
     readonly TimeSpan initialBackoff;

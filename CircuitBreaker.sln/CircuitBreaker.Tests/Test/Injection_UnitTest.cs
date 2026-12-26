@@ -125,6 +125,55 @@ public class Injection_UnitTest
         Assert.InRange(backoff.Duration, second, 2 * second);
     }
 
+    [Fact]
+    public void CustomTypesAreChosenInTheConfiguration()
+    {
+        var json = """
+        {
+          "A": { "Type": "Counting", "Strategy": { "Type": "Any", "Options": { "Max": 2 } }, "Backoff": { "Type": "Minutes", "Options": { "Value": 3 } } },
+          "B": { "Strategy": { "Type": "Any", "Options": { "Max": 1 } }, "Backoff": { "Type": "Minutes", "Options": { "Value": 3 } } }
+        }
+        """;
+        var configuration = new ConfigurationBuilder().AddJsonStream(new MemoryStream(Encoding.UTF8.GetBytes(json))).Build();
+        var services = new ServiceCollection();
+        services.AddCircuitBreakerType("Counting", (_, strategy) => new CountingBreaker(strategy));
+        services.AddBreakerStrategy("Any", (_, config, backoff) => new AnyFailureStrategy(int.Parse(config.Options!["Max"]!), backoff));
+        services.AddBackoffStrategy("Minutes", (_, config) => new FixedBackoff(TimeSpan.FromMinutes(int.Parse(config.Options!["Value"]!))));
+        services.AddCircuitBreaker(configuration, "A");
+        services.AddCircuitBreaker(configuration, "B");
+        using var provider = services.BuildServiceProvider();
+        var breaker = Assert.IsType<CountingBreaker>(provider.GetRequiredKeyedService<ICircuitBreaker>("A"));
+        var other = provider.GetRequiredKeyedService<ICircuitBreaker>("B");
+
+        Fail(breaker);
+        Assert.False(breaker.IsOpen);
+        Fail(breaker);
+        Assert.True(breaker.IsOpen);
+        Fail(breaker);
+
+        Assert.Equal(1, breaker.Rejected);
+        Assert.InRange(breaker.Remaining, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(3));
+        // Each circuit breaker has its own strategy.
+        Assert.False(other.IsOpen);
+        Fail(other);
+        Assert.True(other.IsOpen);
+    }
+
+    private sealed class CountingBreaker(BreakerStrategy strategy) : CircuitBreaker(strategy)
+    {
+        public int Rejected;
+        public TimeSpan Remaining => RemainingBackoff;
+        protected override void OnRejected() => Rejected++;
+    }
+
+    private sealed class AnyFailureStrategy(int max, IBackoffStrategy backoff) : BreakerStrategy
+    {
+        private int failures;
+        public override void RegisterFailure() { if (++failures >= max) Breaker!.Open(backoff.Duration); }
+        public override void RegisterUncontrolledFailure() => RegisterFailure();
+        public override void RegisterSucess() => Breaker!.Close();
+    }
+
     [Theory]
     [InlineData("null", "CB")]
     [InlineData("""{ "Type": "Nope", "Strategy": { "Threshold": 1 }, "Backoff": { "Type": "FixedBackoff", "Duration": "00:00:01" } }""", "Nope")]

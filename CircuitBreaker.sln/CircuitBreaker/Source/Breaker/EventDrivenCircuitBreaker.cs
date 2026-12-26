@@ -2,7 +2,7 @@ namespace FastCSharp.Circuit.Breaker;
 
 // create a circuit breaker that is Event driven, based on the AbstractBreaker class. 
 // It should be able to be used as a decorator for any method that returns a value or void.
-internal class EventDrivenCircuitBreaker : AbstractBreaker, IEventDrivenCircuitBreaker
+public class EventDrivenCircuitBreaker : AbstractBreaker, IEventDrivenCircuitBreaker
 {
     public const string TypeName = "EventDrivenCircuitBreaker";
     private volatile CancellationTokenSource? currentBackoff;
@@ -21,7 +21,7 @@ internal class EventDrivenCircuitBreaker : AbstractBreaker, IEventDrivenCircuitB
         remove { OnOpenListenners -= value; }
     }
 
-    public EventDrivenCircuitBreaker(BreakerStrategy strategy) : base(strategy)
+    protected internal EventDrivenCircuitBreaker(BreakerStrategy strategy) : base(strategy)
     {
     }
 
@@ -72,7 +72,7 @@ internal class EventDrivenCircuitBreaker : AbstractBreaker, IEventDrivenCircuitB
     /// While a half closed circuit is being tested, the other calls wait for the result instead of failing. 
     /// When resuming a subscriber, failing would keep returning its messages to the queue.
     /// </summary>
-    protected override async ValueTask<Call?> EnterAsync()
+    private protected override async ValueTask<Call?> EnterAsync()
     {
         Call? call;
         while ((call = Enter()) == null && await WaitForProbeAsync()) { /* try again */ }

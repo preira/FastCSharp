@@ -24,7 +24,7 @@ public static class CircuitBreakerServiceExtension
         var registered = services.Where(s => s.ServiceType == typeof(ICircuitBreaker)).ToList();
         if (registered.Any(s => s.IsKeyedService && sectionName.Equals(s.ServiceKey))) return;
 
-        services.AddKeyedSingleton(sectionName, (_, _) => NewCircuitBreaker(configuration, sectionName));
+        services.AddKeyedSingleton(sectionName, (sp, _) => NewCircuitBreaker(sp, configuration, sectionName));
         services.AddKeyedSingleton(sectionName, (sp, _) => 
             sp.GetRequiredKeyedService<ICircuitBreaker>(sectionName) as IEventDrivenCircuitBreaker 
             ?? throw new IncorrectInitializationException(
@@ -45,11 +45,38 @@ public static class CircuitBreakerServiceExtension
         }
     }
 
-    private static ICircuitBreaker NewCircuitBreaker(IConfiguration configuration, string sectionName)
+    /// <summary>
+    /// Adds a backoff strategy, to be chosen with the setting Backoff:Type.
+    /// </summary>
+    /// <param name="type">The name to use in the configuration.</param>
+    /// <param name="create">Called once per circuit breaker. Must return a new instance each time.</param>
+    public static void AddBackoffStrategy(
+        this IServiceCollection services, string type, Func<IServiceProvider, BackoffStrategyConfig, IBackoffStrategy> create) =>
+        services.AddKeyedSingleton(type, create);
+
+    /// <summary>
+    /// Adds a breaker strategy, to be chosen with the setting Strategy:Type.
+    /// </summary>
+    /// <param name="type">The name to use in the configuration.</param>
+    /// <param name="create">Called once per circuit breaker, with its backoff. Must return a new instance each time.</param>
+    public static void AddBreakerStrategy(
+        this IServiceCollection services, string type, Func<IServiceProvider, BreakerStrategyConfig, IBackoffStrategy, BreakerStrategy> create) =>
+        services.AddKeyedSingleton(type, create);
+
+    /// <summary>
+    /// Adds a type of circuit breaker, to be chosen with the setting Type. It must use the given strategy.
+    /// </summary>
+    /// <param name="type">The name to use in the configuration.</param>
+    /// <param name="create">Called once per circuit breaker. Must return a new instance each time.</param>
+    public static void AddCircuitBreakerType(
+        this IServiceCollection services, string type, Func<IServiceProvider, BreakerStrategy, ICircuitBreaker> create) =>
+        services.AddKeyedSingleton(type, create);
+
+    private static ICircuitBreaker NewCircuitBreaker(IServiceProvider services, IConfiguration configuration, string sectionName)
     {
         var config = configuration.GetSection(sectionName).Get<CircuitBreakerConfig>() 
             ?? throw new IncorrectInitializationException($"Could not find the circuit breaker section '{sectionName}'. Please check your configuration.");
-        return config.NewCircuitBreaker();
+        return config.NewCircuitBreaker(services);
     }
 
     private static InvalidOperationException Ambiguous() => 

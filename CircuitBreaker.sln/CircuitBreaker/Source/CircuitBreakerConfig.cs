@@ -1,4 +1,6 @@
 using FastCSharp.Exceptions;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace FastCSharp.Circuit.Breaker;
 
@@ -10,7 +12,7 @@ public class CircuitBreakerConfig
     public const string SectionName = "CircuitBreaker";
 
     /// <summary>
-    /// CircuitBreaker (default), BlockingCircuitBreaker or EventDrivenCircuitBreaker. 
+    /// CircuitBreaker (default), BlockingCircuitBreaker, EventDrivenCircuitBreaker, or the name given to AddCircuitBreakerType.
     /// </summary>
     public string Type { get; set; } = CircuitBreaker.TypeName;
 
@@ -21,19 +23,26 @@ public class CircuitBreakerConfig
     public BreakerStrategyConfig? Strategy { get; set; }
     public BackoffStrategyConfig? Backoff { get; set; }
 
-    internal ICircuitBreaker NewCircuitBreaker()
+    internal ICircuitBreaker NewCircuitBreaker(IServiceProvider? services = null)
     {
         BreakerStrategy strategy = !Enabled 
             ? new NeverOpenBreakerStrategy() 
-            : Required(Strategy, nameof(Strategy)).NewStrategy(Required(Backoff, nameof(Backoff)).NewBackoff());
+            : Required(Strategy, nameof(Strategy)).NewStrategy(Required(Backoff, nameof(Backoff)).NewBackoff(services), services);
         return Type switch
         {
             CircuitBreaker.TypeName => new CircuitBreaker(strategy),
             BlockingCircuitBreaker.TypeName => new BlockingCircuitBreaker(strategy),
             EventDrivenCircuitBreaker.TypeName => new EventDrivenCircuitBreaker(strategy),
-            _ => throw new IncorrectInitializationException($"Circuit breaker type '{Type}' not found.")
+            _ => Custom<Func<IServiceProvider, BreakerStrategy, ICircuitBreaker>>(services, Type, "type")(services!, strategy)
         };
     }
+
+    /// <summary>
+    /// The function that creates a type added by the application.
+    /// </summary>
+    internal static T Custom<T>(IServiceProvider? services, string? type, string kind) where T : class =>
+        (type == null ? null : services?.GetKeyedService<T>(type)) 
+        ?? throw new IncorrectInitializationException($"Circuit breaker {kind} '{type}' not found. If it is yours, add it to the services.");
 
     internal static T Required<T>(T? value, string name) => 
         value ?? throw new IncorrectInitializationException($"Circuit breaker configuration is missing the setting '{name}'.");
@@ -47,7 +56,7 @@ public class BreakerStrategyConfig
     public const string FailureThreshold = "FailureThresholdStrategy";
 
     /// <summary>
-    /// FailureThresholdStrategy (default).
+    /// FailureThresholdStrategy (default), or the name given to AddBreakerStrategy.
     /// </summary>
     public string Type { get; set; } = FailureThreshold;
 
@@ -61,11 +70,16 @@ public class BreakerStrategyConfig
     /// </summary>
     public bool OpenImmediately { get; set; }
 
-    internal BreakerStrategy NewStrategy(IBackoffStrategy backoff) => Type switch
+    /// <summary>
+    /// The settings of a custom strategy.
+    /// </summary>
+    public IConfigurationSection? Options { get; set; }
+
+    internal BreakerStrategy NewStrategy(IBackoffStrategy backoff, IServiceProvider? services = null) => Type switch
     {
         FailureThreshold => new FailuresThresholdBreakerStrategy(
             (int)CircuitBreakerConfig.Required(Threshold, "Strategy:Threshold")!, backoff, OpenImmediately),
-        _ => throw new IncorrectInitializationException($"Circuit breaker strategy type '{Type}' not found.")
+        _ => CircuitBreakerConfig.Custom<Func<IServiceProvider, BreakerStrategyConfig, IBackoffStrategy, BreakerStrategy>>(services, Type, "strategy type")(services!, this, backoff)
     };
 }
 
@@ -75,7 +89,7 @@ public class BreakerStrategyConfig
 public class BackoffStrategyConfig
 {
     /// <summary>
-    /// FixedBackoff, IncrementalBackoff, RandomBackoff or RandomIncrementalBackoff.
+    /// FixedBackoff, IncrementalBackoff, RandomBackoff, RandomIncrementalBackoff, or the name given to AddBackoffStrategy.
     /// </summary>
     public string? Type { get; set; }
 
@@ -99,13 +113,18 @@ public class BackoffStrategyConfig
     /// </summary>
     public long MaxIncrements { get; set; } = 100;
 
-    internal IBackoffStrategy NewBackoff() => Type switch
+    /// <summary>
+    /// The settings of a custom backoff.
+    /// </summary>
+    public IConfigurationSection? Options { get; set; }
+
+    internal IBackoffStrategy NewBackoff(IServiceProvider? services = null) => Type switch
     {
         nameof(FixedBackoff) => new FixedBackoff(Required(Duration, nameof(Duration))),
         nameof(IncrementalBackoff) => new IncrementalBackoff(Min, Step, MaxIncrements),
         nameof(RandomBackoff) => new RandomBackoff(Min, Step),
         nameof(RandomIncrementalBackoff) => new RandomIncrementalBackoff(Min, Step, MaxIncrements),
-        _ => throw new IncorrectInitializationException($"Circuit breaker backoff type '{Type}' not found.")
+        _ => CircuitBreakerConfig.Custom<Func<IServiceProvider, BackoffStrategyConfig, IBackoffStrategy>>(services, Type, "backoff type")(services!, this)
     };
 
     private TimeSpan Min => Required(MinBackoff, nameof(MinBackoff));

@@ -1,9 +1,9 @@
 namespace FastCSharp.Circuit.Breaker;
 
 /// <summary>
-/// Interface for different Backoff Strategies.
+/// Interface for different Backoff Strategies. Each circuit breaker has its own instance.
 /// </summary>
-internal interface IBackoffStrategy
+public interface IBackoffStrategy
 {
     /// <summary>
     /// Get the backoff duration according to the backoff strategy.

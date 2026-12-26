@@ -4,10 +4,10 @@ namespace FastCSharp.Circuit.Breaker;
 /// The BlockingCircuitBreaker blocks the execution for the duration of the backoff,
 /// before throwing a OpenCircuitException.
 /// </summary>
-internal class BlockingCircuitBreaker : AbstractBreaker
+public class BlockingCircuitBreaker : AbstractBreaker
 {
     public const string TypeName = "BlockingCircuitBreaker";
-    public BlockingCircuitBreaker(BreakerStrategy strategy) : base(strategy)
+    protected internal BlockingCircuitBreaker(BreakerStrategy strategy) : base(strategy)
     {
     }
 

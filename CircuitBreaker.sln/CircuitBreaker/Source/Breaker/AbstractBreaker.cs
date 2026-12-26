@@ -2,7 +2,10 @@ using FastCSharp.Observability;
 
 namespace FastCSharp.Circuit.Breaker;
 
-internal abstract class AbstractBreaker : Breaker, ICircuitBreaker
+/// <summary>
+/// The behaviour shared by all the circuit breakers. Extend it to do something when the circuit changes or a call is rejected.
+/// </summary>
+public abstract class AbstractBreaker : Breaker, ICircuitBreaker
 {
     // Protects the fields below. Never held while calling callbacks or event listeners.
     private readonly object stateLock = new();
@@ -53,6 +56,9 @@ internal abstract class AbstractBreaker : Breaker, ICircuitBreaker
         OnHalfClosed();
     }
 
+    /// <summary>
+    /// The backoff is over. Called once each time, by the timer or by the call that noticed it.
+    /// </summary>
     protected virtual void OnHalfClosed() { /* no one to notify */ }
 
     private bool ChangeStatus(CircuitStatus newStatus)
@@ -156,16 +162,16 @@ internal abstract class AbstractBreaker : Breaker, ICircuitBreaker
     /// <summary>
     /// Returns null if the call isn't allowed.
     /// </summary>
-    protected virtual ValueTask<Call?> EnterAsync() => ValueTask.FromResult(Enter());
+    private protected virtual ValueTask<Call?> EnterAsync() => ValueTask.FromResult(Enter());
 
-    protected sealed class Call(long openings, TaskCompletionSource? probe)
+    private protected sealed class Call(long openings, TaskCompletionSource? probe)
     {
         public long Openings => openings;
         public TaskCompletionSource? Probe => probe;
         public bool IsRegistered { get; set; }
     }
 
-    protected Call? Enter()
+    private protected Call? Enter()
     {
         if (IsOpen) return null;
         lock (stateLock)
@@ -187,7 +193,7 @@ internal abstract class AbstractBreaker : Breaker, ICircuitBreaker
     /// Waits for the current attempt to close a half closed circuit.
     /// </summary>
     /// <returns>False if there is none.</returns>
-    protected async Task<bool> WaitForProbeAsync()
+    private protected async Task<bool> WaitForProbeAsync()
     {
         Task current;
         TimeSpan limit;
@@ -202,7 +208,7 @@ internal abstract class AbstractBreaker : Breaker, ICircuitBreaker
     }
 
     // Rounded up, since a delay is truncated at milliseconds and would end too soon.
-    protected static Task Delay(TimeSpan interval, CancellationToken cancellationToken = default) => 
+    private protected static Task Delay(TimeSpan interval, CancellationToken cancellationToken = default) => 
         Task.Delay((int)Math.Clamp(Math.Ceiling(interval.TotalMilliseconds), 0, int.MaxValue), cancellationToken);
 
     private OpenCircuitException Rejected()

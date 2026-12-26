@@ -70,6 +70,49 @@ The incremental types keep growing while the resource fails, and return to `MinB
 
 An incomplete configuration throws an `IncorrectInitializationException` when the circuit breaker is injected.  
 
+## Your own strategies
+Extend `BreakerStrategy` to decide when to open the circuit, or implement `IBackoffStrategy` to decide for how long. Give them a name and choose it in the configuration, with your settings in `Options`:  
+```csharp
+// Opens when too many of the last calls failed.
+public class FailureRateStrategy(int calls, double maxRate, IBackoffStrategy backoff) : BreakerStrategy
+{
+    private readonly Queue<bool> results = new();
+
+    public override void RegisterSucess()
+    {
+        Register(isFailure: false);
+        backoff.Reset();
+        Breaker?.Close();
+    }
+    public override void RegisterFailure()
+    {
+        if (Register(isFailure: true)) Breaker?.Open(backoff.Duration);
+    }
+    public override void RegisterUncontrolledFailure() => RegisterFailure();
+
+    private bool Register(bool isFailure)
+    {
+        lock (results)
+        {
+            results.Enqueue(isFailure);
+            if (results.Count > calls) results.Dequeue();
+            return results.Count == calls && results.Count(failed => failed) > calls * maxRate;
+        }
+    }
+}
+
+builder.Services.AddBreakerStrategy("FailureRate", (services, config, backoff) => 
+    new FailureRateStrategy(config.Options!.GetValue<int>("Calls"), config.Options!.GetValue<double>("MaxRate"), backoff));
+builder.Services.AddCircuitBreaker(builder.Configuration);
+```
+```json
+"Strategy": { "Type": "FailureRate", "Options": { "Calls": 20, "MaxRate": 0.5 } }
+```
+* `AddBackoffStrategy` does the same for a backoff, and `AddCircuitBreakerType` for a circuit breaker, which may extend `CircuitBreaker`, `BlockingCircuitBreaker`, `EventDrivenCircuitBreaker` or `AbstractBreaker`.
+* Return a new instance each time: they have state, and each circuit breaker needs its own.
+* Several threads may call a strategy at the same time.
+* `RegisterSucess` must close the circuit. Otherwise, after a backoff it would never go back to normal.
+
 ## After the backoff
 * A single call is allowed, to test the resource: the circuit closes if it succeeds. If the test takes longer than the backoff, another call is allowed.
 * Meanwhile, the other calls throw an `OpenCircuitException`. The exception is `WrapAsync` with an `EventDrivenCircuitBreaker`, whose calls wait for the result of the test. This way a subscriber doesn't keep returning messages to the queue.
@@ -210,7 +253,7 @@ sequenceDiagram
 ```
 
 ## Migrating to 4.0
-* Circuit breakers are only available through dependency injection. `CircuitBreakerFactory` and `CircuitBreakerBuilder` were removed, and the circuit breaker, strategy and backoff classes are now internal. Use `services.AddCircuitBreaker(configuration)` and inject `ICircuitBreaker` or `IEventDrivenCircuitBreaker`.
-* Custom strategies and backoffs are no longer supported.
+* Circuit breakers are only available through dependency injection. `CircuitBreakerFactory` and `CircuitBreakerBuilder` were removed, and the circuit breakers can't be created with `new`. Use `services.AddCircuitBreaker(configuration)` and inject `ICircuitBreaker` or `IEventDrivenCircuitBreaker`.
+* Custom strategies, backoffs and circuit breakers are added to the services. See [Your own strategies](#your-own-strategies). A `BreakerStrategy` now has access to its `Breaker`, without which it could not open the circuit.
 * A missing configuration section used to disable the circuit breaker with a warning. It now throws an exception: use `"Enabled": false` instead.
 * .NET 10 is required.

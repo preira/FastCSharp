@@ -6,7 +6,7 @@ namespace FastCSharp.Circuit.Breaker;
 /// Random backoff strategy provides a random duration value between the initial duration and 
 /// the initial duration + maxIncrement.
 /// </summary>
-internal class RandomBackoff : IBackoffStrategy
+public class RandomBackoff : IBackoffStrategy
 {
     TimeSpan backoff;
     readonly TimeSpan increment;
