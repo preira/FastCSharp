@@ -1,33 +1,42 @@
+
 name: SonarCloud
+
 on:
   push:
     branches:
       - main
   pull_request:
     types: [opened, synchronize, reopened]
+
 jobs:
   build:
     name: Build and analyze
     runs-on: windows-latest
+
     steps:
       - name: Set up JDK 21 - zulu
         uses: actions/setup-java@v5.1.0
         with:
           java-version: 21
-          distribution: 'zulu' # Alternative distribution options are available.
-      - uses: actions/checkout@v3
+          distribution: 'zulu'
+
+      - name: Checkout
+        uses: actions/checkout@v3
         with:
-          fetch-depth: 0  # Shallow clones should be disabled for a better relevancy of analysis
+          fetch-depth: 0
+
       - name: Setup .NET 10.0 SDK
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+
       - name: Cache SonarCloud packages
         uses: actions/cache@v3
         with:
           path: ~\sonar\cache
           key: ${{ runner.os }}-sonar
           restore-keys: ${{ runner.os }}-sonar
+
       - name: Cache SonarCloud scanner
         id: cache-sonar-scanner
         uses: actions/cache@v3
@@ -35,25 +44,77 @@ jobs:
           path: .\.sonar\scanner
           key: ${{ runner.os }}-sonar-scanner
           restore-keys: ${{ runner.os }}-sonar-scanner
-      - name: required test tools
+
+      - name: Install coverage tool
         run: dotnet tool install --global dotnet-coverage
+
       - name: Install SonarCloud scanner
         if: steps.cache-sonar-scanner.outputs.cache-hit != 'true'
-        shell: powershell
+        shell: pwsh
         run: |
-          New-Item -Path .\.sonar\scanner -ItemType Directory
+          New-Item -Path .\.sonar\scanner -ItemType Directory -Force
           dotnet tool update dotnet-sonarscanner --tool-path .\.sonar\scanner
-      - name: Build and analyze
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "SonarScanner installation failed"
+          }
+
+      - name: SonarCloud - Begin analysis
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # Needed to get PR information, if any
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        shell: powershell
+        shell: pwsh
         run: |
-          .\.sonar\scanner\dotnet-sonarscanner begin /k:"preira_FastCSharp" /o:"preira" /d:sonar.login="${{ secrets.SONAR_TOKEN }}" /d:sonar.host.url="https://sonarcloud.io" /d:sonar.cs.vscoveragexml.reportsPaths="coverage.xml"
-          dotnet restore ./BuildAll/BuildAll.sln
-          dotnet build ./BuildAll/BuildAll.sln --no-restore
+          if ([string]::IsNullOrWhiteSpace($env:SONAR_TOKEN)) {
+            throw "SONAR_TOKEN is missing"
+          }
+
+          & .\.sonar\scanner\dotnet-sonarscanner begin `
+            /k:"preira_FastCSharp" `
+            /o:"preira" `
+            /d:sonar.token="$env:SONAR_TOKEN" `
+            /d:sonar.host.url="https://sonarcloud.io" `
+            /d:sonar.cs.vscoveragexml.reportsPaths="coverage.xml"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "SonarScanner initialization failed"
+          }
+
+          if (-not (Test-Path ".sonarqube/conf/SonarQubeAnalysisConfig.xml")) {
+            throw "SonarScanner analysis configuration is missing"
+          }
+
+      - name: Restore dependencies
+        run: dotnet restore ./BuildAll/BuildAll.sln
+
+      - name: Build
+        run: dotnet build ./BuildAll/BuildAll.sln --no-restore
+
+      - name: Run tests and collect coverage
+        shell: pwsh
+        run: |
           dotnet-coverage collect "dotnet test ./BuildAll/BuildAll.sln --no-build --verbosity normal" -f xml -o "coverage.xml"
-          .\.sonar\scanner\dotnet-sonarscanner end /d:sonar.login="${{ secrets.SONAR_TOKEN }}"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Tests or coverage collection failed"
+          }
+
+          if (-not (Test-Path "coverage.xml")) {
+            throw "Coverage report is missing"
+          }
+
+      - name: SonarCloud - End analysis
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        shell: pwsh
+        run: |
+          & .\.sonar\scanner\dotnet-sonarscanner end `
+            /d:sonar.token="$env:SONAR_TOKEN"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "SonarScanner analysis failed"
+          }
 
   integration:
     name: Integration tests
