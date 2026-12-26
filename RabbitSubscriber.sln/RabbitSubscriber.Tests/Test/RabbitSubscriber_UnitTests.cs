@@ -524,6 +524,77 @@ public class RabbitSubscriber_UnitTest
         await subscriber.UnSubscribeAsync();
     }
 
+    private static (Mock<IConnection>, Mock<IChannel>) NewConnection()
+    {
+        var channel = new Mock<IChannel>();
+        channel.Setup(c => c.IsOpen).Returns(true);
+        channel.Setup(c => c.QueueDeclarePassiveAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(new QueueDeclareOk("queue.name", 0, 0));
+        var connection = new Mock<IConnection>();
+        connection.Setup(c => c.IsOpen).Returns(true);
+        connection.Setup(c => c.CreateChannelAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(channel.Object);
+        return (connection, channel);
+    }
+
+    [Fact]
+    public async Task Test_PausingEndsARegistrationThatIsStillTrying()
+    {
+        var (connection, channel) = NewConnection();
+        channel.Setup(c => c.QueueDeclarePassiveAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ThrowsAsync(new IOException("no queue"));
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        var registration = subscriber.RegisterAsync(_ => Task.FromResult(true));
+        await Task.Delay(100);
+        Assert.False(registration.IsCompleted);
+
+        await subscriber.UnSubscribeAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        await registration.WaitAsync(TimeSpan.FromSeconds(2));
+
+        // It only consumes when it is resumed.
+        channel.Setup(c => c.QueueDeclarePassiveAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(new QueueDeclareOk("queue.name", 0, 0));
+        Assert.DoesNotContain(channel.Invocations, i => i.Method.Name == nameof(IChannel.BasicConsumeAsync));
+        await subscriber.ResetAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Single(channel.Invocations, i => i.Method.Name == nameof(IChannel.BasicConsumeAsync));
+    }
+
+    [Fact]
+    public async Task Test_PausingClosesTheConnectionIfTheConsumerCanNotBeCancelled()
+    {
+        var (connection, channel) = NewConnection();
+        channel.Setup(c => c.BasicCancelAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>())).ThrowsAsync(new IOException("lost"));
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        await subscriber.RegisterAsync(_ => Task.FromResult(true));
+
+        await subscriber.UnSubscribeAsync();
+        connection.Verify(c => c.Dispose(), Times.Once);
+    }
+
+    [Fact]
+    public async Task Test_IsOnlyHealthyWhileConsumingOrPaused()
+    {
+        var (connection, channel) = NewConnection();
+        AsyncEventingBasicConsumer? consumer = null;
+        channel.Setup(c => c.BasicConsumeAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<IDictionary<string, object?>>(), It.IsAny<IAsyncBasicConsumer>(), It.IsAny<CancellationToken>()))
+            .Callback(new InvocationAction(i => consumer = (AsyncEventingBasicConsumer?)i.Arguments[6])).ReturnsAsync("tag");
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        await subscriber.RegisterAsync(_ => Task.FromResult(true));
+        Assert.True(subscriber.IsHealthy);
+
+        // As when the queue is deleted.
+        await consumer!.HandleBasicCancelAsync("tag");
+        Assert.False(subscriber.IsHealthy);
+        Assert.Equal(HealthStatus.Unhealthy, (await subscriber.ReportHealthStatusAsync()).Status);
+
+        var lost = consumer;
+        await subscriber.ResetAsync();
+        Assert.True(subscriber.IsHealthy);
+        await lost.HandleBasicCancelOkAsync("tag");
+        Assert.True(subscriber.IsHealthy);
+
+        await subscriber.UnSubscribeAsync();
+        await consumer.HandleBasicCancelOkAsync("tag");
+        Assert.True(subscriber.IsHealthy);
+        Assert.Contains("paused", (await subscriber.ReportHealthStatusAsync()).Description);
+    }
+
     [Fact]
     public async Task Test_UnSubscribe()
     {

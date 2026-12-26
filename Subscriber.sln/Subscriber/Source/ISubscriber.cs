@@ -33,6 +33,7 @@ public interface ISubscriber<T> : IDisposable, IHealthReporter
     /// <summary>
     /// Registers the callback function as a message listenner.
     /// Returns self to chain the addition of message handlers
+    /// It ends when the subscriber starts receiving messages, or when it is paused with UnSubscribeAsync before that.
     /// </summary>
     /// <param name="callback">the function to register as message listenner.</param>
     /// <returns></returns>
@@ -66,11 +67,15 @@ public interface ISubscriber<T> : IDisposable, IHealthReporter
     /// You may use this method to stop the subscriber for a while and then start it again using 
     /// the Reset method. This is useful to implement a pause/resume functionality such as a
     /// backoff mechanism.
+    /// 
+    /// It stays stopped until ResetAsync is called, even if it was still trying to register the consumer 
+    /// or recovering the connection.
     /// </summary>
     public Task UnSubscribeAsync();
 
     /// <summary>
-    /// Returns true if the subscriber is healthy and able to receive messages.
+    /// Returns true if the subscriber is healthy and receiving messages, or paused with UnSubscribeAsync and able to.
+    /// It asks the broker, blocking the thread meanwhile. Prefer ReportHealthStatusAsync, which doesn't.
     /// </summary>
     public bool IsHealthy { get; }
 

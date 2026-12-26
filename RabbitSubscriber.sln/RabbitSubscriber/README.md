@@ -50,7 +50,7 @@ public class Worker(ISubscriber<string> subscriber, ILogger<Worker> logger) : Ba
     }
 }
 ```
-`RegisterAsync` keeps trying until the broker is available, and `WaitAsync` lets the application stop meanwhile.  
+`RegisterAsync` keeps trying until the broker and the queue are available, whatever the error, including wrong credentials. Each attempt that fails is logged as an error. `WaitAsync` lets the application stop meanwhile.  
 
 All set. Run the project with `dotnet run`.  
 
@@ -73,7 +73,7 @@ See [FastCSharp.RabbitCommon](https://github.com/preira/FastCSharp/blob/main/Rab
 | The callback throws a `ResourceUnavailableException`, including `CircuitException` and `OpenCircuitException` | The message returns to the queue **without** counting towards its delivery limit |
 | The message can't be read, or the callback throws `UnauthorizedAccessException` | The message is rejected for good |
 | The connection is lost | It is recovered automatically and the subscriber keeps consuming, unless it was unsubscribed |
-| Only the channel is closed, or the queue is deleted | Nothing: check `IsHealthy` and call `ResetAsync()` |
+| Only the channel is closed, or the queue is deleted | Nothing: check the health, which is unhealthy even if the queue is created again, and call `ResetAsync()` |
 
 The subscriber doesn't limit the attempts nor waits between them: that is up to the queue. **Set a delivery limit and a dead letter exchange**, as described in [Topology](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#topology).  
 
@@ -147,7 +147,9 @@ The subscriber can be stopped by calling:
 ```csharp 
 await subscriber.UnSubscribeAsync();
 ```
-This is a useful callback when a circuit breaker is triggered and the ```OnOpen``` or ```OnBreak``` events are fired.  
+This is a useful callback when a circuit breaker is triggered and the ```OnOpen``` event is fired.  
+
+The subscriber stays stopped until `ResetAsync` is called, even if it was still waiting for the queue or recovering the connection. In that case, the pending `RegisterAsync` ends.  
 
 The subscriber can be reset by calling:
 ```csharp 
@@ -158,7 +160,13 @@ This is a useful callback when a circuit breaker is triggered and the ```OnReset
 
 Check the FastCSharp.CircuitBreaker package for more information on circuit breakers.  
 
+## Health
+`ReportHealthStatusAsync` is healthy while the subscriber is consuming, or paused with `UnSubscribeAsync`, which is told in the description. It is unhealthy without a connection, without the queue, or if the broker cancelled the consumer. It waits 5 seconds at most for the broker.  
+
+`IsHealthy` does the same but blocks the thread meanwhile.  
+
 ## Migrating to 4.0
+* `IsHealthy` is `false` when the subscriber isn't paused and isn't consuming, such as after the queue was deleted and created again.
 * Subscribers are only available through dependency injection and there is no factory: replace `new RabbitSubscriberFactory(...)` and `NewSubscriber<T>("QUEUE")` with `services.AddRabbitSubscriber<T>(configuration, "QUEUE")`, and inject `ISubscriber<T>`. The container disposes it.
 * The section `RabbitSubscriberConfig` was replaced with `RabbitConfig`. Move the hosts and credentials to `Connections`, `VirtualHost` to `VHost` in `Subscribers`, and the queues to `Subscribers`.
 * `ChannelMax` was being ignored when set in the configuration and is now applied.

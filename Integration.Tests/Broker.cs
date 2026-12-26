@@ -117,6 +117,22 @@ public static class Broker
             .Select(c => c!["channels"]?.GetValue<int>() ?? 0).ToArray();
     }
 
+    /// <summary>
+    /// Takes all the messages from the queue. Returns their Id and the trace in their headers.
+    /// </summary>
+    public static async Task<List<(int Id, string Parent)>> TracesAsync(string name)
+    {
+        await using var connection = await new ConnectionFactory { HostName = "127.0.0.1", Port = 45672, VirtualHost = Sales }.CreateConnectionAsync();
+        await using var channel = await connection.CreateChannelAsync();
+        List<(int, string)> traces = new();
+        while (await channel.BasicGetAsync($"{name}.q", autoAck: true) is { } message)
+        {
+            var parent = message.BasicProperties.Headers?["traceparent"];
+            traces.Add((JsonDocument.Parse(message.Body).RootElement.GetProperty("Id").GetInt32(), parent is byte[] bytes ? Encoding.UTF8.GetString(bytes) : $"{parent}"));
+        }
+        return traces;
+    }
+
     public static async Task CloseConnectionsAsync(string clientName)
     {
         await Eventually(async () => (await ConnectionsAsync(clientName)).Length > 0, "the connection is listed");

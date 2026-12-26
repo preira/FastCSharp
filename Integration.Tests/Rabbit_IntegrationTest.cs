@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using FastCSharp.Circuit.Breaker;
 using FastCSharp.Exceptions;
@@ -455,6 +456,88 @@ public class Rabbit_IntegrationTest
 
         await subscriber.ResetAsync().WaitAsync(TimeSpan.FromSeconds(30));
         await Received(received, 1);
+    }
+
+    [IntegrationFact]
+    public async Task SubscriberPausedBeforeTheQueueExistsStaysPaused()
+    {
+        await Broker.DeclareAsync("pausedearly");
+        await Broker.DeleteQueueAsync("pausedearly");
+        await using var services = Services(Broker.Configuration("pausedearly"));
+        var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
+        ConcurrentQueue<int> received = new();
+        var registration = subscriber.RegisterAsync(order => { received.Enqueue(order!.Id); return Task.FromResult(true); });
+        await Task.Delay(1000);
+        Assert.False(registration.IsCompleted);
+
+        await subscriber.UnSubscribeAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        await registration.WaitAsync(TimeSpan.FromSeconds(10));
+        await Broker.DeclareAsync("pausedearly");
+        Assert.True(await Publish(services, "SALES", 1));
+        // It would try again after 5 seconds.
+        await Task.Delay(7000);
+        Assert.Empty(received);
+
+        await subscriber.ResetAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        await Received(received, 1);
+    }
+
+    [IntegrationFact]
+    public async Task ADeletedQueueIsNoticedByThePublisherAndTheSubscriber()
+    {
+        await Broker.DeclareAsync("deleted");
+        await using var services = Services(Broker.Configuration("deleted"));
+        var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
+        var received = await Consume(subscriber);
+        using var scope = services.CreateScope();
+        var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>().ForExchange("SALES");
+        Assert.True(await publisher.ForQueue("Q").PublishAsync(new Order(1)));
+        await Received(received, 1);
+        Assert.True(subscriber.IsHealthy);
+
+        await Broker.DeleteQueueAsync("deleted");
+        // The connection is the same, and knew the queue.
+        for (var i = 0; i < 2; i++) await Assert.ThrowsAsync<PermanentFailureException>(() => publisher.ForQueue("Q").PublishAsync(new Order(2)));
+        await Assert.ThrowsAsync<PermanentFailureException>(() => publisher.ForQueue("Q").PublishAsync([new Order(2), new Order(3)]));
+        // It doesn't matter for the others.
+        Assert.True(await publisher.ForRouting("nobody").PublishAsync(new Order(2)));
+
+        await Broker.DeclareAsync("deleted");
+        Assert.True(await publisher.ForQueue("Q").PublishAsync(new Order(4)));
+        // The queue is there, but the consumer isn't.
+        Assert.False(subscriber.IsHealthy);
+        await subscriber.ResetAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        await Received(received, 4);
+        Assert.True(subscriber.IsHealthy);
+    }
+
+    [IntegrationFact]
+    public async Task EachMessageKeepsItsOwnTrace()
+    {
+        await Broker.DeclareAsync("trace");
+        var configuration = Broker.Configuration("trace");
+        configuration["RabbitConfig:Publishers:0:Pool:MaxSize"] = "5";
+        await using var services = Services(configuration);
+        using var source = new ActivitySource("test");
+        using var listener = new ActivityListener { ShouldListenTo = _ => true, Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded };
+        ActivitySource.AddActivityListener(listener);
+
+        ConcurrentDictionary<int, string> sent = new();
+        var id = 0;
+        await Task.WhenAll(Enumerable.Range(0, 50).Select(_ => Task.Run(async () =>
+        {
+            for (var i = 0; i < 40; i++)
+            {
+                using var activity = source.StartActivity("publish", ActivityKind.Internal, default(ActivityContext));
+                var order = Interlocked.Increment(ref id);
+                sent[order] = activity!.TraceId.ToString();
+                Assert.True(await Publish(services, "SALES", order));
+            }
+        })));
+
+        var traces = await Broker.TracesAsync("trace");
+        Assert.Equal(2000, traces.Count);
+        Assert.All(traces, trace => Assert.Contains(sent[trace.Id], trace.Parent));
     }
 
     [IntegrationFact]
