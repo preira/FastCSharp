@@ -9,6 +9,8 @@ Object Pool composed by individuals that can be used and reused. When disposed, 
 | `Name` | Identifies the pool in the log |
 | `MinSize`, `MaxSize` | How many individuals to keep, and how many there may be at most |
 | `DefaultWaitTimeout` | How long to wait for an individual when all are in use, before throwing a `TimeoutException`, 1 second by default |
+| `Shrink` | When to reduce the pool, after growing beyond `MinSize`. See [Reducing the pool](#reducing-the-pool) |
+| `CloseTimeout` | How long an individual may take to close, 10 seconds by default |
 | `Initialize` | Whether to create `MinSize` individuals at once, instead of when needed |
 | `GatherStats` | Whether to gather statistics, `true` by default |
 | `StatsLog` | When to write the statistics to the log |
@@ -54,10 +56,50 @@ A request gets one that is available. If there is none, what happens depends on 
 
 The timeout is only for waiting for the others. It doesn't limit the creation, which must have its own timeout.  
 
+## Reducing the pool
+A returned individual is always kept, since closing it could mean creating another one in the next request. When the pool is larger than `MinSize`, a strategy is asked at the end of each `Period` how many individuals are in excess. The pool is never reduced below `MinSize`.  
+
+| `Strategy` | Reduces the pool when | To |
+|---|---|---|
+| `LowLoad` (default) | During the whole period, the individuals in use were less than `LoadThreshold` × `MinSize`, or none | `MinSize` |
+| `Unused` | There are individuals that weren't needed at any moment of the period | The highest number that was in use at the same time |
+
+```json
+"Pool": {
+  "MinSize": 5, "MaxSize": 20,
+  "Shrink": { "Strategy": "LowLoad", "Period": "00:01:00", "LoadThreshold": 0.8 }
+}
+```
+These are the default values: this pool returns to 5 after a whole minute with less than 4 in use.  
+
+* **`LowLoad` keeps what a peak created while the load is above the threshold.** In the example, after a peak of 20, a constant use of 5 keeps the 20. Choose `Unused` if that isn't acceptable, or raise `MinSize` to the usual load.
+* With a `MinSize` of 1 or 0, `LowLoad` only reduces the pool after a period without any use.
+* It may take up to two periods, since the current one may include the end of the peak.
+
+### Your own strategy
+Implement `IPoolShrinkStrategy`, give it a name and choose it in the configuration, with your settings in `Options`:  
+```csharp
+// Closes a few at a time.
+public class GradualStrategy(int step) : IPoolShrinkStrategy
+{
+    public int GetExcess(PoolUsage usage) => Math.Min(step, usage.Size - usage.PeakInUse);
+}
+
+builder.Services.AddPoolShrinkStrategy("Gradual", (services, config) => new GradualStrategy(config.Options!.GetValue<int>("Step")));
+```
+```json
+"Shrink": { "Strategy": "Gradual", "Options": { "Step": 2 } }
+```
+Without dependency injection, pass it to the constructor of `AsyncPool`.  
+
+### When closing hangs
+An individual keeps its place in the pool until it is closed, so there are never more than `MaxSize`. If it takes longer than `CloseTimeout`, a warning is logged and the place is given to another one. The strategy closes one individual at a time and stops if it hangs, so the others stay available.  
+
 ## Lost individuals
 Always dispose an individual, preferably with `await using`. When a request times out, the pool replaces the individuals that were garbage collected without being returned, and logs a warning.  
 
 ## Migrating to 3.0
+* A returned individual is no longer closed when more than 80% of `MinSize` are available. See [Reducing the pool](#reducing-the-pool).
 * `FullStatsReport` has a new format, with the history of each window.
 * The classes `PoolStats`, `PoolStatsPeriod` and `CurrentTimeFrames` are no longer public. Use `IPoolStats` and `FullStatsReport`.
 * Requests waiting for an individual when the pool is disposed throw an `ObjectDisposedException` at once, instead of a `TimeoutException` later.

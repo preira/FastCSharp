@@ -58,6 +58,8 @@ await publisher.ForExchange("INVOICES").ForQueue("INVOICES_QUEUE").PublishAsync(
 ```
 Each entry in `Publishers` has its own connection pool, and may also set `Timeout` (10 seconds by default), `ClientName` and `Pool`.  
 
+The pool grows up to `MaxSize` (5 by default) and returns to `MinSize` (1 by default) when the connections are no longer needed. Set `Shrink` to choose when. The channels of each connection follow the same strategy. See [FastCSharp.Pool](https://github.com/preira/FastCSharp/blob/main/Pool.sln/Pool/README.md#reducing-the-pool).  
+
 Set `"GatherStats": true` in the `Pool` to gather statistics and write them to the log every day. Read them at any time by injecting the pool with the key of an exchange: `[FromKeyedServices("ORDERS")] IRabbitConnectionPool pool`. See [FastCSharp.Pool](https://github.com/preira/FastCSharp/blob/main/Pool.sln/Pool/README.md#statistics).  
 
 See [FastCSharp.RabbitCommon](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md) for the whole configuration: several clusters, several virtual hosts and other kinds of credentials, such as OAuth 2 tokens.  

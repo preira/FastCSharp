@@ -14,8 +14,8 @@ internal sealed class RabbitExchanges : IDisposable, IAsyncDisposable
     private readonly Dictionary<string, RabbitExchange> exchanges = new();
     public IEnumerable<RabbitExchange> All => exchanges.Values;
 
-    public RabbitExchanges(IOptions<RabbitConfig> options, RabbitConnector connector, ILoggerFactory loggerFactory)
-        : this(options.Value, publisher => new RabbitConnectionPool(PoolName(publisher), publisher, connector, loggerFactory))
+    public RabbitExchanges(IOptions<RabbitConfig> options, RabbitConnector connector, ILoggerFactory loggerFactory, IServiceProvider services)
+        : this(options.Value, publisher => new RabbitConnectionPool(PoolName(publisher), publisher, connector, loggerFactory, services))
     {
     }
 

@@ -15,6 +15,15 @@ public class PoolConfig
     /// </summary>
     public PoolStatsLogConfig? StatsLog { get; set; }
     public TimeSpan? DefaultWaitTimeout { get; set; }
+    /// <summary>
+    /// When to reduce the pool, after growing beyond MinSize.
+    /// </summary>
+    public PoolShrinkConfig? Shrink { get; set; }
+    /// <summary>
+    /// How long an individual may take to close, 10 seconds by default. Meanwhile it still takes its place in the pool. 
+    /// After that, the place is given to another one.
+    /// </summary>
+    public TimeSpan? CloseTimeout { get; set; }
 }
 
 public class PoolStatsLogConfig

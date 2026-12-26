@@ -15,8 +15,11 @@ internal sealed class RabbitConnectionPool : IRabbitConnectionPool
     public IPoolStats? Stats => pool.Stats;
     public JsonDocument? FullStatsReport => pool.FullStatsReport;
 
-    public RabbitConnectionPool(string name, RabbitPublisherConfig config, RabbitConnector connector, ILoggerFactory loggerFactory)
+    public RabbitConnectionPool(string name, RabbitPublisherConfig config, RabbitConnector connector, ILoggerFactory loggerFactory, IServiceProvider services)
     {
+        // The channels follow the same strategy as the connections.
+        var shrink = config.Pool?.Shrink ?? new();
+        IPoolShrinkStrategy newStrategy() => shrink.NewStrategy(services);
         var logger = loggerFactory.CreateLogger<RabbitConnectionPool>();
         pool = new AsyncPool<RabbitConnection, IConnection>(
             async () =>
@@ -26,7 +29,7 @@ internal sealed class RabbitConnectionPool : IRabbitConnectionPool
                 {
                     var connection = await connector.ConnectAsync(config, clientName);
                     logger.LogInformation("Created RabbitConnection with name '{ClientProvidedName}'", clientName);
-                    return new RabbitConnection(connection, loggerFactory);
+                    return new RabbitConnection(connection, loggerFactory, shrink, newStrategy);
                 }
                 catch (Exception ex)
                 {
@@ -44,8 +47,11 @@ internal sealed class RabbitConnectionPool : IRabbitConnectionPool
                 MaxSize = config.Pool?.MaxSize ?? 5,
                 Initialize = config.Pool?.Initialize ?? false,
                 GatherStats = config.Pool?.GatherStats ?? false,
-                DefaultWaitTimeout = config.Pool?.DefaultWaitTimeout ?? TimeSpan.FromMilliseconds(100)
-            }
+                DefaultWaitTimeout = config.Pool?.DefaultWaitTimeout ?? TimeSpan.FromMilliseconds(100),
+                Shrink = shrink,
+                CloseTimeout = config.Pool?.CloseTimeout
+            },
+            shrinkStrategy: newStrategy()
         );
     }
 

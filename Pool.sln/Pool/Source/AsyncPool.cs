@@ -41,6 +41,17 @@ where K : class, IDisposable
     private int waiting = 0;
     /// <summary>How many individuals, already included in Count, are still being created. Only accessed with the lock.</summary>
     private int creating = 0;
+    /// <summary>How many individuals, still included in Count, are being closed. Only accessed with the lock.</summary>
+    private int closing = 0;
+
+    private readonly TimeProvider timeProvider;
+    private readonly TimeSpan closeTimeout;
+    private readonly IPoolShrinkStrategy shrinkStrategy;
+    private readonly TimeSpan shrinkPeriod;
+    private ITimer? shrinkTimer;
+    private bool isObserving = false;
+    private int peakInUse = 0;
+    private Task shrinking = Task.CompletedTask;
 
     private readonly object _idxLock = new();
     private int idx = 0;
@@ -62,7 +73,8 @@ where K : class, IDisposable
         CreateAsync<T> createIndividualAsync,
         ILoggerFactory loggerFactory,
         PoolConfig? poolConfig = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        IPoolShrinkStrategy? shrinkStrategy = null)
     {
         logger = loggerFactory.CreateLogger<AsyncPool<T, K>>();
 
@@ -84,9 +96,15 @@ where K : class, IDisposable
         available = new();
         inUse = new();
 
+        this.timeProvider = timeProvider ??= TimeProvider.System;
+        closeTimeout = poolConfig?.CloseTimeout ?? TimeSpan.FromSeconds(10);
+        if (closeTimeout <= TimeSpan.Zero) throw new ArgumentException("CloseTimeout must be positive.");
+        var shrink = poolConfig?.Shrink ?? new();
+        this.shrinkStrategy = shrinkStrategy ?? shrink.NewStrategy();
+        shrinkPeriod = shrink.Period;
+
         if (registerStats)
         {
-            timeProvider ??= TimeProvider.System;
             stats = new PoolStats(timeProvider);
             var log = poolConfig?.StatsLog ?? new();
             if (log.Enabled) statsLog = new PoolStatsLog(stats, poolConfig?.Name ?? typeof(T).Name, log.Schedule, loggerFactory, timeProvider);
@@ -140,7 +158,7 @@ where K : class, IDisposable
         }
         _lock.Release();
 
-        if (!isAdded) await individual.DisposeValueAsync().ConfigureAwait(false);
+        if (!isAdded) await CloseAsync(individual, hasPlace: false).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -185,6 +203,7 @@ where K : class, IDisposable
                 {
                     Interlocked.Increment(ref count);
                     creating++;
+                    ObserveUsage();
                     Pulse();
                     return null;
                 }
@@ -237,7 +256,7 @@ where K : class, IDisposable
         }
         if (isInUse) return individual;
 
-        await individual.DisposeValueAsync().ConfigureAwait(false);
+        await CloseAsync(individual, hasPlace: false).ConfigureAwait(false);
         throw new ObjectDisposedException(GetType().FullName);
     }
 
@@ -293,44 +312,111 @@ where K : class, IDisposable
 
     public async Task<bool> ReturnAsync(Individual<K> individual)
     {
-        if (disposed) return false;
-        var isLockAcquired = false;
-        try
+        await _lock.WaitAsync().ConfigureAwait(false);
+        // Otherwise it isn't from this pool anymore, and is closed without updating the counters.
+        var isFromPool = !disposed && inUse.Remove(individual.Id, out _);
+        // To reduce the pool is up to the strategy: closing here would mean to create it again in the next request.
+        var isKept = isFromPool && !individual.IsStalled && !individual.IsDisposed;
+        if (isKept)
         {
-            isLockAcquired = await _lock.WaitAsync(lockDefaultTimeout);
-
-            var removed = inUse.Remove(individual.Id, out _);
-            // If the available count is greater than 80% of the minimum size, we can dispose this individual.
-            if (!removed || individual.IsStalled || available.Count > (MinSize * 0.8) && Count > MinSize || Count > MaxSize)
-            {
-                if (removed)
-                {
-                    Interlocked.Decrement(ref count);
-                }
-                // Else it is not in the inUse list, it is not a valid connection and should be terminated without updating counters.
-                // In both cases it isn't returned, and disposes its value outside of this lock.
-
-                stats?.UpdateSize(Count);
-                stats?.Add(PoolEvent.Disposed);
-
-                // There is room for a new one.
-                Pulse();
-                return false;
-            }
-
             available.Enqueue(individual);
             stats?.Add(PoolEvent.Return);
             Pulse();
-
-            return true;
         }
-        finally
+        else if (isFromPool)
         {
-            if (isLockAcquired)
-            {
-                _lock.Release();
-            }
+            closing++;
         }
+        _lock.Release();
+
+        if (!isKept) await CloseAsync(individual, isFromPool).ConfigureAwait(false);
+        return isKept;
+    }
+
+    /// <summary>
+    /// Closes an individual, which was already removed from the pool. If it has a place, it is only given to another one after closing. 
+    /// But there is a limit: if closing hangs, the pool must not run out of places.
+    /// </summary>
+    /// <returns>False if it didn't close within the limit.</returns>
+    private async Task<bool> CloseAsync(Individual<K> individual, bool hasPlace)
+    {
+        // In another task, since disposing may block.
+        var close = Task.Run(async () => await individual.DisposeValueAsync().ConfigureAwait(false));
+        await close.WaitAsync(closeTimeout, timeProvider).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        var isClosed = close.IsCompleted;
+        if (!isClosed)
+        {
+            logger.LogWarning("A {Type} did not close in {Timeout}. It may still be using resources.", typeof(T).Name, closeTimeout);
+            // If it fails later, no one else will observe the error.
+            _ = close.ContinueWith(task => task.Exception, TaskContinuationOptions.OnlyOnFaulted);
+        }
+        else if (close.IsFaulted)
+        {
+            logger.LogWarning(close.Exception, "Error closing a {Type}.", typeof(T).Name);
+        }
+        if (!hasPlace) return isClosed;
+
+        await _lock.WaitAsync().ConfigureAwait(false);
+        closing--;
+        Interlocked.Decrement(ref count);
+        stats?.UpdateSize(Count);
+        stats?.Add(PoolEvent.Disposed);
+        Pulse();
+        _lock.Release();
+        return isClosed;
+    }
+
+    /// <summary>
+    /// Records the use of the pool, and starts observing it once it grows beyond the minimum size.
+    /// Calls to this method <b>MUST</b> come with a lock on the pool.
+    /// </summary>
+    private void ObserveUsage()
+    {
+        peakInUse = Math.Max(peakInUse, inUse.Count + creating);
+        if (isObserving || count <= MinSize || disposed) return;
+
+        isObserving = true;
+        peakInUse = inUse.Count + creating;
+        shrinkTimer ??= timeProvider.CreateTimer(_ => shrinking = ShrinkAsync(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        shrinkTimer.Change(shrinkPeriod, Timeout.InfiniteTimeSpan);
+    }
+
+    /// <summary>
+    /// Closes the individuals that the strategy finds unnecessary, one at a time: 
+    /// if closing hangs, it only affects one and the others stay available.
+    /// </summary>
+    private async Task ShrinkAsync()
+    {
+        await _lock.WaitAsync().ConfigureAwait(false);
+        var usage = new PoolUsage(MinSize, MaxSize, count - closing, peakInUse);
+        peakInUse = inUse.Count + creating;
+        _lock.Release();
+
+        var excess = 0;
+        try
+        {
+            excess = shrinkStrategy.GetExcess(usage);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "The strategy to shrink the pool failed.");
+        }
+
+        for (var isClosed = true; isClosed && excess > 0; excess--)
+        {
+            await _lock.WaitAsync().ConfigureAwait(false);
+            Individual<K>? individual = null;
+            if (!disposed && count - closing > MinSize && available.TryDequeue(out individual)) closing++;
+            _lock.Release();
+
+            if (individual == null) break;
+            isClosed = await CloseAsync(individual, hasPlace: true).ConfigureAwait(false);
+        }
+
+        await _lock.WaitAsync().ConfigureAwait(false);
+        isObserving = false;
+        ObserveUsage();
+        _lock.Release();
     }
 
     /// <summary>
@@ -359,7 +445,7 @@ where K : class, IDisposable
     {
         var lost = inUse.Where(e => !e.Value.TryGetTarget(out var individual) || individual.IsDisposed).ToList();
         lost.ForEach(e => inUse.TryRemove(e.Key, out _));
-        Interlocked.Exchange(ref count, inUse.Count + available.Count + creating);
+        Interlocked.Exchange(ref count, inUse.Count + available.Count + creating + closing);
         stats?.UpdateSize(Count);
         if (lost.Count > 0)
         {
@@ -374,6 +460,7 @@ where K : class, IDisposable
         individual.Owner = caller;
         // Allow the individual to be disposed and not returned to the pool.
         inUse[individual.Id] = new WeakReference<Individual<K>>(individual);
+        ObserveUsage();
     }
 
     private async Task<T> CreateIndividualAsync()
@@ -394,7 +481,7 @@ where K : class, IDisposable
     }
 
     /// <summary>
-    /// Disposes the available individuals and waits for them to close. 
+    /// Disposes the available individuals and waits for them to close, up to the CloseTimeout. 
     /// The ones in use are disposed when their owners return them.
     /// </summary>
     public async ValueTask DisposeAsync()
@@ -417,17 +504,9 @@ where K : class, IDisposable
             }
         }
 
-        await Task.WhenAll(individuals.Select(async individual =>
-        {
-            try
-            {
-                await individual.DisposeValueAsync();
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "Error disposing an individual.");
-            }
-        }));
+        shrinkTimer?.Dispose();
+        await shrinking.ConfigureAwait(false);
+        await Task.WhenAll(individuals.Select(individual => CloseAsync(individual, hasPlace: false))).ConfigureAwait(false);
         statsLog?.Dispose();
         GC.SuppressFinalize(this);
     }

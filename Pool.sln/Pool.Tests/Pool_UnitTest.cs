@@ -489,20 +489,21 @@ public class Pool_UnitTest
         }
         Assert.Equal(10, pool.Count);
 
-        // Count = Count - 3(7) [available = 6 (80%); inUse = 1]
+        // Count = Count(10) [available = 9; inUse = 1]
+        // Returning doesn't reduce the pool. See PoolShrink_UnitTest.
         for (int i = 0; i < 4; i++)
         {
             await items.Dequeue().DisposeAsync();
         }
-        Assert.Equal(7, pool.Count);
+        Assert.Equal(10, pool.Count);
 
-        // Count = Count + 1(8) [available = 0; inUse = 8]
+        // Count = Count(10) [available = 2; inUse = 8]
         for (int i = 0; i < 7; i++)
         {
             var item = await pool.BorrowAsync(this, largeTimeout);
             items.Enqueue(item);
         }
-        Assert.Equal(8, pool.Count);
+        Assert.Equal(10, pool.Count);
 
         // Count = Count + 2(10) [available = 0; inUse = 10]
         for (int i = 0; i < 2; i++)
@@ -517,12 +518,13 @@ public class Pool_UnitTest
         // Try to borrow more than available items
         await Assert.ThrowsAsync<TimeoutException>(async () => await pool.BorrowAsync(this, 1));
 
-        // Count = 7 [available = 7; inUse = 0]
+        // Count = 10 [available = 10; inUse = 0]
         foreach (var item in items)
         {
             await item.DisposeAsync();
         }
-        Assert.Equal(7, pool.Count);
+        Assert.Equal(10, pool.Count);
+        Assert.Equal(10, count);
     }
     
     [Fact]

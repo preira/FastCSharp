@@ -11,11 +11,12 @@ internal class RabbitConnection : Individual<IConnection>, IRabbitConnection
     private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);
     private readonly IConnection connection;
     private PoolConfig PoolConfig { get; }
+    private readonly Func<IPoolShrinkStrategy>? newShrinkStrategy;
     private readonly ConcurrentDictionary<Tuple<string, string?, string?>, AsyncPool<RabbitChannel, IChannel>> channelsPools;
     readonly private ILogger logger;
     private ILoggerFactory LoggerFactory { get; set; }
 
-    public RabbitConnection(IConnection connection, ILoggerFactory loggerFactory, PoolConfig? poolConfig = null)
+    public RabbitConnection(IConnection connection, ILoggerFactory loggerFactory, PoolShrinkConfig? shrink = null, Func<IPoolShrinkStrategy>? newShrinkStrategy = null)
     : base(connection)
     {
         this.connection = connection;
@@ -23,14 +24,15 @@ internal class RabbitConnection : Individual<IConnection>, IRabbitConnection
         logger = loggerFactory.CreateLogger<RabbitConnection>();
         channelsPools = new();
 
-        PoolConfig = poolConfig ??
-            new PoolConfig
+        this.newShrinkStrategy = newShrinkStrategy;
+        PoolConfig = new PoolConfig
             {
                 MinSize = 1,
                 MaxSize = 10,
                 DefaultWaitTimeout = TimeSpan.FromMilliseconds(1000),
                 GatherStats = false,
-                Initialize = false
+                Initialize = false,
+                Shrink = shrink
             };
     }
 
@@ -44,7 +46,8 @@ internal class RabbitConnection : Individual<IConnection>, IRabbitConnection
             return new AsyncPool<RabbitChannel, IChannel>(
                 async () => await CreateAsync(exchangeName, queue, routingKey),
                 LoggerFactory,
-                PoolConfig
+                PoolConfig,
+                shrinkStrategy: newShrinkStrategy?.Invoke()
             );
         });
 

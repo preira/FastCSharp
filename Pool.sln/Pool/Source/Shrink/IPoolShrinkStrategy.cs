@@ -1,0 +1,45 @@
+namespace FastCSharp.Pool;
+
+/// <summary>
+/// How a pool was used during the last period.
+/// </summary>
+/// <param name="MinSize">The minimum size of the pool. It is never reduced below it.</param>
+/// <param name="MaxSize">The maximum size of the pool.</param>
+/// <param name="Size">How many individuals there are now.</param>
+/// <param name="PeakInUse">The highest number of individuals in use at the same time, at any moment of the period.</param>
+public readonly record struct PoolUsage(int MinSize, int MaxSize, int Size, int PeakInUse);
+
+/// <summary>
+/// Decides when to reduce a pool that grew beyond its minimum size, to release resources.
+/// </summary>
+public interface IPoolShrinkStrategy
+{
+    /// <summary>
+    /// Called at the end of each period, while the pool is larger than its minimum size.
+    /// </summary>
+    /// <returns>
+    /// How many individuals to close, 0 to keep them all. Only the available ones are closed, and never below the minimum size.
+    /// </returns>
+    int GetExcess(PoolUsage usage);
+}
+
+/// <summary>
+/// Returns to the minimum size once the need for individuals settles below it: 
+/// during the whole period, the individuals in use were less than a fraction of the minimum size, or none.
+/// </summary>
+public class LowLoadShrinkStrategy(double loadThreshold) : IPoolShrinkStrategy
+{
+    public int GetExcess(PoolUsage usage)
+    {
+        var isLow = usage.PeakInUse == 0 || usage.PeakInUse < usage.MinSize * loadThreshold;
+        return isLow ? usage.Size - usage.MinSize : 0;
+    }
+}
+
+/// <summary>
+/// Closes the individuals that weren't needed at any moment of the period, whatever the load is.
+/// </summary>
+public class UnusedShrinkStrategy : IPoolShrinkStrategy
+{
+    public int GetExcess(PoolUsage usage) => usage.Size - usage.PeakInUse;
+}
