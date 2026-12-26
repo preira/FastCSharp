@@ -10,17 +10,18 @@ namespace FastCSharp.RabbitPublisher.Impl;
 
 /// <summary>
 /// RabbitPublisher represents a publisher that can publish messages to a RabbitMQ broker.
-/// The RabbitPublisher is not thread safe, so it is recommended to create a new instance
-/// for each thread.
+/// The destination never changes: choosing another one returns another publisher. So it may be shared by several threads.
 /// </summary>
 /// <typeparam name="T">The Type of the message object to send.</typeparam>
 internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
 {
     /// <summary>How many messages of a batch may be waiting for the broker to confirm them.</summary>
     private const int MaxUnconfirmed = 1000;
-    private string? routingKey;
-    private string? queue;
-    private RabbitExchange? exchange;
+    private readonly string? routingKey;
+    private readonly string? queue;
+    private readonly RabbitExchange? exchange;
+    // The one that was injected, which the container disposes.
+    private readonly AsyncRabbitPublisher<T>? injected;
     private readonly RabbitExchanges exchanges;
     private readonly IList<Handler<T>>? handlers;
     private readonly ILogger logger;
@@ -36,34 +37,34 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         this.handlers = handlers;
     }
 
-    public IAsyncPublisher<T> ForExchange(string exchange)
+    private AsyncRabbitPublisher(AsyncRabbitPublisher<T> source, RabbitExchange exchange, string? queue = null, string? routingKey = null)
     {
-        this.exchange = exchanges.Get(exchange);
-
-        // reset previous configuration
-        queue = null;
-        routingKey = null;        
-
-        return this;
+        injected = source.injected ?? source;
+        exchanges = source.exchanges;
+        logger = source.logger;
+        handlers = source.handlers;
+        this.exchange = exchange;
+        this.queue = queue;
+        this.routingKey = routingKey;
     }
 
+    /// <inheritdoc/>
+    public IAsyncPublisher<T> ForExchange(string exchange) => new AsyncRabbitPublisher<T>(this, exchanges.Get(exchange));
+
+    /// <inheritdoc/>
     public IAsyncPublisher<T> ForQueue(string queue)
     {
-        this.queue = exchange?.Config.Queues?[queue];
-        if (this.queue == null)
-        {
-            throw new ArgumentException($"Could not find the queue for '{queue}' in the Queues of section {nameof(RabbitConfig)}. Please check your configuration.");
-        }
-        return this;
+        var name = Exchange.Config.Queues?[queue] 
+            ?? throw new ArgumentException($"Could not find the queue for '{queue}' in the Queues of section {nameof(RabbitConfig)}. Please check your configuration.");
+        return new AsyncRabbitPublisher<T>(this, Exchange, queue: name);
     }
+
+    /// <inheritdoc/>
 
     public IAsyncPublisher<T> ForRouting(string key)
     {
-        if(exchange?.Config.RoutingKeys?.Contains(key) ?? false)
-        {
-            routingKey = key;
-            return this;
-        }
+        if (Exchange.Config.RoutingKeys?.Contains(key) ?? false) return new AsyncRabbitPublisher<T>(this, Exchange, routingKey: key);
+
         throw new ArgumentException($"Could not find the routing key for '{key}' in the RoutingKeys of section {nameof(RabbitConfig)}. Please check your configuration.");
     }
 
@@ -123,7 +124,7 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
             {
                 if (unconfirmed.Count == MaxUnconfirmed) await unconfirmed.Dequeue();
                 // The timeout is for the broker to confirm, however long the batch is.
-                timeout.CancelAfter(exchange!.Timeout);
+                timeout.CancelAfter(Exchange.Timeout);
                 unconfirmed.Enqueue(channel.BasicPublishAsync(this, body, timeout.Token));
             }
         }
@@ -132,13 +133,13 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
             // Even if one failed, none may still be using the channel when it is returned.
             await Task.WhenAll(unconfirmed);
         }
-        logger.LogTrace("Exchange='{Exchange}', {Count} messages confirmed.", exchange!.Config.Name, bodies.Count);
+        logger.LogTrace("Exchange='{Exchange}', {Count} messages confirmed.", Exchange.Config.Name, bodies.Count);
     }
 
     private async Task<bool> PublishAsync(Func<Task> PreProcess, Func<IRabbitChannel, CancellationTokenSource, Task> Send)
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        if (exchange == null) throw new InvalidOperationException($"Choose an exchange with {nameof(ForExchange)} before publishing.");
+        ObjectDisposedException.ThrowIf(disposed || injected?.disposed == true, this);
+        var exchange = Exchange;
 
         await PreProcess();
         
@@ -171,6 +172,9 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         }
         return false;
     }
+
+    private RabbitExchange Exchange => exchange 
+        ?? throw new InvalidOperationException($"Choose an exchange with {nameof(ForExchange)}, and use the publisher that it returns.");
 
     protected virtual void Dispose(bool disposing)
     {

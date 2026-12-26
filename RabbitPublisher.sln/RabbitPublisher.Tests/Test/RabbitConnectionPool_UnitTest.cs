@@ -225,6 +225,28 @@ public class RabbitConnectionPoolTests
     }
 
     [Fact]
+    public async Task EachMessageHasItsOwnPropertiesAndIsOnlyMandatoryForAQueue()
+    {
+        await using var pool = NewPool(max: 1, maxChannels: 1);
+        await Return(await Use(pool, 1));
+        List<(string Key, bool Mandatory, BasicProperties Properties)> published = new();
+        channels[0].Setup(c => c.BasicPublishAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<BasicProperties>(), It.IsAny<ReadOnlyMemory<byte>>(), It.IsAny<CancellationToken>()))
+            .Callback((string _, string key, bool mandatory, BasicProperties properties, ReadOnlyMemory<byte> _, CancellationToken _) => published.Add((key, mandatory, properties)))
+            .Returns(ValueTask.CompletedTask);
+
+        foreach (var (queue, key) in new (string?, string?)[] { ("q", null), (null, "k"), (null, null) })
+        {
+            await using var channel = await pool.GetChannelAsync(this, "ex", queue, key);
+            await channel.BasicPublishAsync(this, [1]);
+        }
+
+        Assert.Equal([("q", true), ("k", false), ("", false)], published.Select(p => (p.Key, p.Mandatory)));
+        Assert.All(published, p => Assert.True(p.Properties.Persistent));
+        // The client writes in them.
+        Assert.Equal(3, published.Select(p => p.Properties).Distinct(ReferenceEqualityComparer.Instance).Count());
+    }
+
+    [Fact]
     public async Task TheCheckOfADestinationHasATimeout()
     {
         await using var pool = new RabbitConnectionPool("test", new() { DefaultWaitTimeout = TimeSpan.FromMilliseconds(100) }, async () =>

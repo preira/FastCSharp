@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using FastCSharp.Exceptions;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
@@ -30,6 +31,8 @@ public static class RabbitErrors
     private static string? PermanentReason(Exception error) => error switch
     {
         AuthenticationFailureException => error.Message,
+        // No queue received the message, and it was published as mandatory.
+        PublishException { IsReturn: true } => error.Message,
         OperationInterruptedException { ShutdownReason: { } reason } when IsPermanent(reason.ReplyCode, reason.ReplyText) => reason.ReplyText,
         _ => null
     };
@@ -40,8 +43,11 @@ public static class RabbitErrors
     {
         Constants.NotFound => text.Contains("no exchange '") || text.Contains("no queue '"),
         Constants.AccessRefused => text.Contains("refused for user") || text.Contains("internal exchange"),
-        Constants.NotAllowed => (text.Contains("refused for user") || text.EndsWith("not found")) && !text.Contains("limit"),
+        Constants.NotAllowed => text.EndsWith("not found") || (text.Contains("refused for user") && !WithoutNames(text).Contains("limit")),
         Constants.PreconditionFailed => text.Contains("larger than"),
         _ => false
     };
+
+    // The names of users and virtual hosts may have any word.
+    private static string WithoutNames(string text) => Regex.Replace(text, "'[^']*'", "''");
 }

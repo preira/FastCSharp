@@ -33,10 +33,26 @@ public interface IAsyncPublisher<T>: IDisposable, IHealthReporter
     /// <exception cref="FastCSharp.Exceptions.PermanentFailureException">Publishing again is useless, e.g. because the destination does not exist.</exception>
     Task<bool> PublishAsync(IEnumerable<T> messages);
 
+    /// <summary>
+    /// Chooses the exchange. This publisher doesn't change: publish with the one that is returned, which may be kept and shared.
+    /// </summary>
+    /// <param name="exchange">The key of the exchange in the configuration.</param>
+    /// <returns>A publisher for that exchange.</returns>
     public IAsyncPublisher<T> ForExchange(string exchange);
 
+    /// <summary>
+    /// Chooses a queue, instead of a routing key. This publisher doesn't change: publish with the one that is returned. 
+    /// Publishing fails if the message doesn't reach any queue.
+    /// </summary>
+    /// <param name="queue">The key of the queue in the configuration of the exchange.</param>
+    /// <returns>A publisher for that queue.</returns>
     public IAsyncPublisher<T> ForQueue(string queue);
 
+    /// <summary>
+    /// Chooses a routing key, instead of a queue. This publisher doesn't change: publish with the one that is returned.
+    /// </summary>
+    /// <param name="key">One of the routing keys in the configuration of the exchange.</param>
+    /// <returns>A publisher for that routing key.</returns>
     public IAsyncPublisher<T> ForRouting(string key);
 
 }

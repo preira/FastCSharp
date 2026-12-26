@@ -17,6 +17,9 @@ public class RabbitErrors_UnitTest
     [InlineData(403, "ACCESS_REFUSED - cannot publish to internal exchange 'x' in vhost '/'", true)]
     [InlineData(530, "NOT_ALLOWED - vhost x not found", true)]
     [InlineData(530, "NOT_ALLOWED - access to vhost '/' refused for user 'u'", true)]
+    [InlineData(530, "NOT_ALLOWED - vhost limited-sales not found", true)]
+    [InlineData(530, "NOT_ALLOWED - access to vhost 'limited' refused for user 'no-limits'", true)]
+    [InlineData(530, "NOT_ALLOWED - access to vhost 'limited' refused for user 'u': connection limit (10) is reached", false)]
     [InlineData(406, "PRECONDITION_FAILED - message size 20000000 is larger than configured max size 16777216", true)]
     [InlineData(530, "NOT_ALLOWED - access to vhost '/' refused for user 'u': connection limit (10) is reached", false)]
     [InlineData(403, "ACCESS_REFUSED - queue 'x' in vhost '/' in exclusive use", false)]
@@ -40,10 +43,11 @@ public class RabbitErrors_UnitTest
     }
 
     [Fact]
-    public void OnlyWrongCredentialsArePermanentAmongTheOthers()
+    public void OnlyWrongCredentialsAndNoDestinationArePermanentAmongTheOthers()
     {
         Assert.IsType<PermanentFailureException>(RabbitErrors.AsPermanent(new BrokerUnreachableException(new AuthenticationFailureException("ACCESS_REFUSED")), ""));
-        foreach (var e in new Exception[] { new TimeoutException(), new OperationCanceledException(), new BrokerUnreachableException(new SocketException()), new IOException(), new Exception() })
+        Assert.IsType<PermanentFailureException>(RabbitErrors.AsPermanent(new PublishReturnException(1, "312 NO_ROUTE"), ""));
+        foreach (var e in new Exception[] { new PublishException(1, isReturn: false), new TimeoutException(), new OperationCanceledException(), new BrokerUnreachableException(new SocketException()), new IOException(), new Exception() })
         {
             Assert.Null(RabbitErrors.AsPermanent(e, ""));
         }

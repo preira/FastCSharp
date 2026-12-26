@@ -46,7 +46,7 @@ public class AsyncRabbitPublisherTests
     {
         var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         var result = publisher.ForExchange("ex");
-        Assert.Same(publisher, result);
+        Assert.NotSame(publisher, result);
     }
 
     [Fact]
@@ -59,34 +59,30 @@ public class AsyncRabbitPublisherTests
     [Fact]
     public void ForQueue_ValidQueue_Succeeds()
     {
-        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
-        publisher.ForExchange("ex");
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory).ForExchange("ex");
         var result = publisher.ForQueue("q");
-        Assert.Same(publisher, result);
+        Assert.NotSame(publisher, result);
     }
 
     [Fact]
     public void ForQueue_InvalidQueue_Throws()
     {
-        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
-        publisher.ForExchange("ex");
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory).ForExchange("ex");
         Assert.Throws<KeyNotFoundException>(() => publisher.ForQueue("invalid"));
     }
 
     [Fact]
     public void ForRouting_ValidKey_Succeeds()
     {
-        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
-        publisher.ForExchange("ex");
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory).ForExchange("ex");
         var result = publisher.ForRouting("rk");
-        Assert.Same(publisher, result);
+        Assert.NotSame(publisher, result);
     }
 
     [Fact]
     public void ForRouting_InvalidKey_Throws()
     {
-        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
-        publisher.ForExchange("ex");
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory).ForExchange("ex");
         Assert.Throws<ArgumentException>(() => publisher.ForRouting("invalid"));
     }
 
@@ -106,8 +102,7 @@ public class AsyncRabbitPublisherTests
 
         SetChannel(channelMock);
 
-        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
-        publisher.ForExchange("ex").ForQueue("q").ForRouting("rk");
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory).ForExchange("ex").ForQueue("q").ForRouting("rk");
         var result = await publisher.PublishAsync("msg");
         Assert.True(result);
     }
@@ -122,8 +117,7 @@ public class AsyncRabbitPublisherTests
 
         SetChannel(channelMock);
 
-        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
-        publisher.ForExchange("ex").ForQueue("q").ForRouting("rk");
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory).ForExchange("ex").ForQueue("q").ForRouting("rk");
         var result = await publisher.PublishAsync("msg");
         Assert.False(result);
     }
@@ -131,8 +125,7 @@ public class AsyncRabbitPublisherTests
     [Fact]
     public async Task PublishAsync_InvalidMessage_ThrowsBeforePublishing()
     {
-        var publisher = new AsyncRabbitPublisher<object>(exchanges, loggerFactory);
-        publisher.ForExchange("ex");
+        var publisher = new AsyncRabbitPublisher<object>(exchanges, loggerFactory).ForExchange("ex");
         await Assert.ThrowsAsync<NotSupportedException>(() => publisher.PublishAsync([ "valid", new { Invalid = typeof(string) } ]));
         poolMock.Verify(p => p.GetChannelAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
     }
@@ -147,10 +140,31 @@ public class AsyncRabbitPublisherTests
 
         SetChannel(channelMock);
 
-        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
-        publisher.ForExchange("ex").ForQueue("q").ForRouting("rk");
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory).ForExchange("ex").ForQueue("q").ForRouting("rk");
         var result = await publisher.PublishAsync(new[] { "a", "b" });
         Assert.True(result);
+    }
+
+    [Fact]
+    public async Task TheDestinationOfAPublisherNeverChanges()
+    {
+        var channel = new Mock<IRabbitChannel>();
+        SetChannel(channel);
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
+        var exchange = publisher.ForExchange("ex");
+        var toQueue = exchange.ForQueue("q");
+        var toRoute = toQueue.ForRouting("rk");
+        List<(string? Queue, string? Key)> used = new();
+        poolMock.Setup(p => p.GetChannelAsync(It.IsAny<object>(), "ex", It.IsAny<string>(), It.IsAny<string>()))
+            .Callback((object _, string _, string? queue, string? key) => used.Add((queue, key))).ReturnsAsync(channel.Object);
+
+        foreach (var chosen in new[] { toRoute, toQueue, exchange, toRoute.ForQueue("q") }) Assert.True(await chosen.PublishAsync("msg"));
+
+        Assert.Equal([(null, "rk"), ("q", null), (null, null), ("q", null)], used);
+        // Neither the one that was injected.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => publisher.PublishAsync("msg"));
+        publisher.Dispose();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => toRoute.PublishAsync("msg"));
     }
 
     [Fact]

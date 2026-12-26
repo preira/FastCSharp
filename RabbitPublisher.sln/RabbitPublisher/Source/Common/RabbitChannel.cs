@@ -33,14 +33,13 @@ public interface IRabbitChannel : IAsyncDisposable
 /// <inheritdoc/>
 internal sealed class RabbitChannel : Individual<IChannel>, IRabbitChannel
 {
-    // Quorum queues always store the messages on disk, but a queue is only a quorum queue if declared as such.
-    private static readonly BasicProperties Persistent = new() { Persistent = true };
     private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);
     private readonly RabbitConnections connections;
     private readonly RabbitConnection connection;
     private readonly ILogger logger;
     private string exchangeName = "";
     private string routingKey = "";
+    private bool isQueueExpected;
 
     private RabbitChannel(IChannel channel, RabbitConnection connection, RabbitConnections connections, ILogger logger) : base(channel)
     {
@@ -96,6 +95,7 @@ internal sealed class RabbitChannel : Individual<IChannel>, IRabbitChannel
         exchangeName = exchange;
         routingKey = queue ?? key ?? "";
         if (string.IsNullOrWhiteSpace(queue)) queue = null;
+        isQueueExpected = queue != null;
         if (connection.Destinations.ContainsKey((exchange, queue))) return;
 
         using var cancellation = new CancellationTokenSource(timeout);
@@ -116,8 +116,16 @@ internal sealed class RabbitChannel : Individual<IChannel>, IRabbitChannel
         object owner,
         byte[] body,
         CancellationToken cancellationToken = default) 
-        // Not mandatory: whether there is a queue for the message is up to the topology. See the README.
-        => await GetValue(owner).BasicPublishAsync(exchangeName, routingKey, mandatory: false, Persistent, body, cancellationToken);
+        => await GetValue(owner).BasicPublishAsync(
+            exchangeName, 
+            routingKey, 
+            // Whether there is a queue for the message is up to the topology, unless the publisher chose one. See the README.
+            mandatory: isQueueExpected, 
+            // Quorum queues always store the messages on disk, but a queue is only a quorum queue if declared as such.
+            // One for each message: the client writes the headers of the message in it, such as the ones used for tracing.
+            new BasicProperties { Persistent = true }, 
+            body, 
+            cancellationToken);
 
     /// <inheritdoc/>
     public async Task<ulong?> NextPublishSeqNoAsync(object owner) => await GetValue(owner)!.GetNextPublishSequenceNumberAsync();

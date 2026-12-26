@@ -38,7 +38,7 @@ public class AsyncRabbitPublisherTest
     {
         var pub = NewPublisher();
         var result = pub.ForExchange("ex");
-        Assert.Same(pub, result);
+        Assert.NotSame(pub, result);
     }
 
     [Fact]
@@ -51,34 +51,30 @@ public class AsyncRabbitPublisherTest
     [Fact]
     public void ForQueue_Valid_SetsQueue()
     {
-        var pub = NewPublisher();
-        pub.ForExchange("ex");
+        var pub = NewPublisher().ForExchange("ex");
         var result = pub.ForQueue("q");
-        Assert.Same(pub, result);
+        Assert.NotSame(pub, result);
     }
 
     [Fact]
     public void ForQueue_Invalid_Throws()
     {
-        var pub = NewPublisher();
-        pub.ForExchange("ex");
+        var pub = NewPublisher().ForExchange("ex");
         Assert.Throws<KeyNotFoundException>(() => pub.ForQueue("invalid"));
     }
 
     [Fact]
     public void ForRouting_Valid_SetsRoutingKey()
     {
-        var pub = NewPublisher();
-        pub.ForExchange("ex");
+        var pub = NewPublisher().ForExchange("ex");
         var result = pub.ForRouting("rk");
-        Assert.Same(pub, result);
+        Assert.NotSame(pub, result);
     }
 
     [Fact]
     public void ForRouting_Invalid_Throws()
     {
-        var pub = NewPublisher();
-        pub.ForExchange("ex");
+        var pub = NewPublisher().ForExchange("ex");
         Assert.Throws<ArgumentException>(() => pub.ForRouting("invalid"));
     }
 

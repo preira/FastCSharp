@@ -56,6 +56,8 @@ await publisher.ForExchange("ORDERS").PublishAsync(order);
 await publisher.ForExchange("ORDERS").ForRouting("order.new").PublishAsync(order);
 await publisher.ForExchange("INVOICES").ForQueue("INVOICES_QUEUE").PublishAsync(invoice);
 ```
+`ForExchange`, `ForRouting` and `ForQueue` don't change the publisher: they return another one, always for the same destination. Use the one that is returned. You may keep it and share it, even among threads.  
+
 Each entry in `Publishers` has its own connections, and may also set `Timeout` (10 seconds by default), `ClientName` and `Pool`. See [Connections and channels](#connections-and-channels).  
 
 Set `"GatherStats": true` in the `Pool` to gather statistics of the channels and write them to the log every day. Read them at any time by injecting the pool with the key of an exchange: `[FromKeyedServices("ORDERS")] IRabbitConnectionPool pool`. See [FastCSharp.Pool](https://github.com/preira/FastCSharp/blob/main/Pool.sln/Pool/README.md#statistics).  
@@ -81,7 +83,7 @@ So by default up to 50 messages, or batches, are published at the same time.
 
 **Shrinking.** The strategy in `Shrink` decides how many connections would have been enough for the channels that were in use. The newest ones in excess stop being used: their available channels are closed at once, the others when they finish publishing, and the connection after its last channel. **A connection is never closed while one of its channels is publishing.** If the load increases meanwhile, it is used again instead of opening another. Channels aren't closed on their own, since an idle one costs little.  
 
-**Stopping.** When the application stops, the channels in use have up to `CloseTimeout` (10 seconds by default) to finish. Then the connections are closed anyway, and a warning is logged.  
+**Stopping.** When the application stops, the channels in use have up to `CloseTimeout` (10 seconds by default) to finish. Then the connections are closed anyway, and a warning is logged. `CloseTimeout` limits that wait, and not the whole stop: if the broker doesn't answer, closing the available channels before and the connections after also takes time, up to about 35 seconds in total. Take it into account in the time that your host gives the application to stop, such as `terminationGracePeriodSeconds` in Kubernetes.  
 
 **Large batches** can use the whole capacity of a connection. To publish several at the same time, open several connections from the start:  
 ```json
@@ -93,9 +95,11 @@ So by default up to 50 messages, or batches, are published at the same time.
 
 This is a decision: having no one interested in an event may be normal, and the publisher doesn't have to know the topology. To keep those messages set an alternate exchange in the broker, and watch its metric of unroutable dropped messages. See [Topology](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#topology).  
 
+**`ForQueue` is different**, since the publisher chose who receives the message: if it doesn't reach any queue, `PublishAsync` throws a `PermanentFailureException`. The exchange must have a binding whose routing key is the name of the queue.  
+
 Messages are published as persistent.  
 
-*Future feature:* choosing, for each exchange, to be told when a message has no destination (the `mandatory` flag of RabbitMQ).  
+*Future feature:* choosing, for each exchange, to be told when a message published with a routing key has no destination (the `mandatory` flag of RabbitMQ).  
 
 ## When publishing fails
 | What happens | `PublishAsync` | What to do |
@@ -104,7 +108,7 @@ Messages are published as persistent.
 | No channel was available within the `DefaultWaitTimeout` of the pool, 1 second by default. A slow connection is still opened, for the next messages | Returns `false` | Try again later |
 | The broker refused the message, e.g. because a queue with `reject-publish` is full | Returns `false` | Try again later |
 | The broker didn't confirm within `Timeout` | Returns `false` | Try again later. The message may have been published, so it may be duplicated |
-| The exchange or the queue doesn't exist | Throws `PermanentFailureException` | Fix the topology or the configuration |
+| The exchange or the queue doesn't exist, or a message published with `ForQueue` doesn't reach any queue | Throws `PermanentFailureException` | Fix the topology or the configuration |
 | Wrong credentials, unknown virtual host or no permission | Throws `PermanentFailureException` | Fix the configuration or the broker |
 | The message is larger than the broker accepts | Throws `PermanentFailureException` | Fix the message |
 | The message can't be serialized, or a handler throws | Throws that exception | Fix the code |
@@ -125,6 +129,9 @@ Send an IEnumerable of messages and they will be published in a single batch, in
 * `PublishAsync` throws when trying again is useless, instead of returning `false`. See [When publishing fails](#when-publishing-fails).
 * Publishers are only available through dependency injection: replace `new AsyncRabbitPublisher<T>(...)` with `services.AddRabbitPublisher<T>(configuration)` and inject `IAsyncPublisher<T>`.
 * A `Pool` section that sets only some of the settings uses the default value for the others, instead of 0.
+* `ForExchange`, `ForRouting` and `ForQueue` return another publisher, instead of changing the one that is called. If you ignore what they return, use it: `var orders = publisher.ForExchange("ORDERS");`.
+* Choosing a routing key after a queue publishes with that routing key, instead of ignoring it.
+* Publishing with `ForQueue` throws a `PermanentFailureException` when the message doesn't reach any queue, instead of returning `true`.
 * Connections are shared: `MaxSize` is still the number of connections, but each one now publishes up to `MaxChannels` messages at the same time. See [Connections and channels](#connections-and-channels).
 * `IRabbitConnectionPool` lends channels, with `GetChannelAsync`, instead of connections. `IRabbitConnection` was removed. The statistics are of the channels.
 * The default `DefaultWaitTimeout` of the connection pool is now 1 second, instead of 100 ms.
