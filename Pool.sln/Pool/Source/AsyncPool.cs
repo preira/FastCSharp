@@ -186,6 +186,13 @@ where K : class, IDisposable
 
                 if (available.TryDequeue(out var individual))
                 {
+                    if (individual.IsStalled || individual.IsDisposed)
+                    {
+                        // It stopped working while it was available. It gives its place to another one after closing.
+                        closing++;
+                        _ = CloseAsync(individual, hasPlace: true);
+                        continue;
+                    }
                     PutInUse(caller, individual);
                     // The next request may also have an individual available.
                     Pulse();
@@ -330,8 +337,14 @@ where K : class, IDisposable
         await _lock.WaitAsync().ConfigureAwait(false);
         // Otherwise it isn't from this pool anymore, and is closed without updating the counters.
         var isFromPool = !disposed && inUse.Remove(individual.Id, out _);
+        if (!isFromPool && !disposed && !individual.IsLost)
+        {
+            // It was already returned: it may be available, or closing.
+            _lock.Release();
+            return true;
+        }
         // To reduce the pool is up to the strategy: closing here would mean to create it again in the next request.
-        var isKept = isFromPool && !individual.IsStalled && !individual.IsDisposed;
+        var isKept = isFromPool && !individual.IsStalled && !individual.IsDisposed && !individual.IsLost;
         if (isKept)
         {
             available.Enqueue(individual);
@@ -341,6 +354,7 @@ where K : class, IDisposable
         else if (isFromPool)
         {
             closing++;
+            if (individual.IsLost) ReportLost(1);
         }
         _lock.Release();
 
@@ -465,10 +479,15 @@ where K : class, IDisposable
         stats?.UpdateSize(Count);
         if (lost.Count > 0)
         {
-            stats?.Add(PoolEvent.Purge);
+            ReportLost(lost.Count);
             PulseAll();
-            logger.LogWarning("{Count} {Type} were not returned to the pool and will be replaced. Make sure that they are always disposed.", lost.Count, typeof(T).Name);
         }
+    }
+
+    private void ReportLost(int count)
+    {
+        stats?.Add(PoolEvent.Purge);
+        logger.LogWarning("{Count} {Type} were not returned to the pool and will be replaced. Make sure that they are always disposed.", count, typeof(T).Name);
     }
 
     private void PutInUse(object caller, Individual<K> individual)

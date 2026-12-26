@@ -6,8 +6,14 @@ public class PoolConfig
     /// Identifies the pool in the log.
     /// </summary>
     public string? Name { get; set; }
-    public int MinSize { get; set; }
-    public int MaxSize { get; set; }
+    /// <summary>
+    /// How many individuals to keep. By default 0, or 1 for the connections of a publisher.
+    /// </summary>
+    public int? MinSize { get; set; }
+    /// <summary>
+    /// How many individuals there may be at most. By default 5, or MinSize if it is higher.
+    /// </summary>
+    public int? MaxSize { get; set; }
     public bool? Initialize { get; set; }
     public bool? GatherStats { get; set; }
     /// <summary>

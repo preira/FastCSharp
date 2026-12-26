@@ -38,6 +38,11 @@ public sealed class RabbitConnector
         return connection;
     }
 
+    /// <summary>
+    /// Whether the connections of this client recover by themselves when they are lost.
+    /// </summary>
+    public bool IsRecoverable(RabbitClientConfig client) => config.Connections[client.Connection!].AutomaticRecoveryEnabled;
+
     internal ConnectionFactory NewConnectionFactory(RabbitClientConfig client, string clientName)
     {
         var connection = config.Connections[client.Connection!];

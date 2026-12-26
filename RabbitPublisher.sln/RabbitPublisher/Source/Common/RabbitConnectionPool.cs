@@ -29,7 +29,7 @@ internal sealed class RabbitConnectionPool : IRabbitConnectionPool
                 {
                     var connection = await connector.ConnectAsync(config, clientName);
                     logger.LogInformation("Created RabbitConnection with name '{ClientProvidedName}'", clientName);
-                    return new RabbitConnection(connection, loggerFactory, shrink, newStrategy);
+                    return new RabbitConnection(connection, loggerFactory, shrink, newStrategy, connector.IsRecoverable(config));
                 }
                 catch (Exception ex)
                 {

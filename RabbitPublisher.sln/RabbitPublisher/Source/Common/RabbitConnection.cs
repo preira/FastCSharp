@@ -16,10 +16,27 @@ internal class RabbitConnection : Individual<IConnection>, IRabbitConnection
     readonly private ILogger logger;
     private ILoggerFactory LoggerFactory { get; set; }
 
-    public RabbitConnection(IConnection connection, ILoggerFactory loggerFactory, PoolShrinkConfig? shrink = null, Func<IPoolShrinkStrategy>? newShrinkStrategy = null)
+    private readonly bool isRecoverable;
+
+    /// <summary>
+    /// A lost connection is only useful if it can be recovered.
+    /// </summary>
+    public override bool IsStalled
+    {
+        get => base.IsStalled || (!isRecoverable && !connection.IsOpen);
+        set => base.IsStalled = value;
+    }
+
+    public RabbitConnection(
+        IConnection connection, 
+        ILoggerFactory loggerFactory, 
+        PoolShrinkConfig? shrink = null, 
+        Func<IPoolShrinkStrategy>? newShrinkStrategy = null, 
+        bool isRecoverable = true)
     : base(connection)
     {
         this.connection = connection;
+        this.isRecoverable = isRecoverable;
         LoggerFactory = loggerFactory;
         logger = loggerFactory.CreateLogger<RabbitConnection>();
         channelsPools = new();

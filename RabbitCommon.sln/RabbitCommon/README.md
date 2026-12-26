@@ -57,7 +57,7 @@ builder.Services.AddKeyedSingleton<ICredentialsProvider>("cloud-token", new OAut
 Credentials with an expiration are renewed while the connection is open.  
 
 ## Connection loss
-Publishers and subscribers recover by themselves when the connection is lost. Set `"AutomaticRecoveryEnabled": false` in the connection to disable it, and `NetworkRecoveryInterval` to change the time between attempts (5 seconds by default).  
+Publishers and subscribers recover by themselves when the connection is lost. Set `"AutomaticRecoveryEnabled": false` in the connection to disable it (then publishers replace a lost connection with a new one, and subscribers need a call to `ResetAsync()`), and `NetworkRecoveryInterval` to change the time between attempts (5 seconds by default).  
 
 ## Topology
 These packages publish to and consume from a topology that already exists: they check that exchanges and queues exist, but don't declare nor change them. Keeping the topology healthy is up to whoever manages the broker.  

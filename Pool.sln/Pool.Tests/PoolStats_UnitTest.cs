@@ -173,9 +173,9 @@ public class PoolStats_UnitTest
         GC.Collect();
         GC.WaitForPendingFinalizers();
 
-        await Assert.ThrowsAsync<TimeoutException>(() => pool.BorrowAsync(this, 50));
         await using var item = await pool.BorrowAsync(this, 5000);
         Assert.NotNull(item);
+        Assert.Equal(1, pool.Count);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         static async Task Lose(AsyncPool<Item, Int> pool) => _ = await pool.BorrowAsync(new object());

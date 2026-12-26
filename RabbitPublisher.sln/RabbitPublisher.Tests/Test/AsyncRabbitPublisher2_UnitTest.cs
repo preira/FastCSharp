@@ -1,3 +1,4 @@
+using FastCSharp.Publisher;
 using FastCSharp.RabbitPublisher.Impl;
 using FastCSharp.RabbitPublisher.Common;
 using FastCSharp.RabbitCommon;
@@ -189,6 +190,64 @@ public class AsyncRabbitPublisherTests
         var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         var report = await publisher.ReportHealthStatusAsync();
         Assert.Equal(HealthStatus.Healthy, report.Status);
+    }
+
+    private IAsyncPublisher<int> NewPublisher(Mock<IRabbitChannel> channel)
+    {
+        var connection = new Mock<IRabbitConnection>();
+        connection.Setup(c => c.GetChannelAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(channel.Object);
+        poolMock.Setup(p => p.GetConnectionAsync(It.IsAny<object>())).ReturnsAsync(connection.Object);
+        return new AsyncRabbitPublisher<int>(exchanges, loggerFactory).ForExchange("ex");
+    }
+
+    [Fact]
+    public async Task PublishAsync_Batch_SendsAllBeforeWaitingForTheConfirmations()
+    {
+        List<string> sent = new();
+        var confirmed = new TaskCompletionSource();
+        var channel = new Mock<IRabbitChannel>();
+        channel.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .Returns((object _, byte[] body, CancellationToken _) => { sent.Add(System.Text.Encoding.UTF8.GetString(body)); return confirmed.Task; });
+
+        var result = NewPublisher(channel).PublishAsync(Enumerable.Range(0, 100));
+
+        Assert.Equal(Enumerable.Range(0, 100).Select(i => $"{i}"), sent);
+        await Task.Delay(50);
+        Assert.False(result.IsCompleted);
+        confirmed.SetResult();
+        Assert.True(await result.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task PublishAsync_Batch_FailsIfOneIsNotConfirmedAndLimitsTheUnconfirmed()
+    {
+        var sent = 0;
+        var others = new TaskCompletionSource();
+        var channel = new Mock<IRabbitChannel>();
+        channel.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .Returns(() => ++sent == 1 ? Task.FromException(new IOException("refused")) : others.Task);
+
+        var result = NewPublisher(channel).PublishAsync(Enumerable.Range(0, 5000));
+
+        Assert.Equal(1000, sent);
+        await Task.Delay(50);
+        // The channel isn't returned while there are others using it.
+        Assert.False(result.IsCompleted);
+        others.SetResult();
+        Assert.False(await result.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void ALostConnectionIsOnlyKeptIfItRecovers(bool isRecoverable, bool isStalled)
+    {
+        var connection = new Mock<IConnection>();
+        connection.Setup(c => c.IsOpen).Returns(true);
+        var individual = new RabbitConnection(connection.Object, loggerFactory, isRecoverable: isRecoverable);
+        Assert.False(individual.IsStalled);
+        connection.Setup(c => c.IsOpen).Returns(false);
+        Assert.Equal(isStalled, individual.IsStalled);
     }
 
     [Fact]

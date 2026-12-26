@@ -16,6 +16,8 @@ namespace FastCSharp.RabbitPublisher.Impl;
 /// <typeparam name="T">The Type of the message object to send.</typeparam>
 internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
 {
+    /// <summary>How many messages of a batch may be waiting for the broker to confirm them.</summary>
+    private const int MaxUnconfirmed = 1000;
     private string? routingKey;
     private string? queue;
     private RabbitExchange? exchange;
@@ -79,9 +81,7 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
                     foreach (var handler in handlers) message = await handler(message);
                 body = JsonSerializer.SerializeToUtf8Bytes(message);
             },
-            async (IRabbitChannel channel, CancellationToken cancellationToken) => {
-                await channel.BasicPublishAsync(this, body, cancellationToken);
-            }
+            (channel, timeout) => channel.BasicPublishAsync(this, body, timeout.Token)
         );
     }
 
@@ -106,24 +106,36 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
                 }
                 
             },
-            async (IRabbitChannel channel, CancellationToken cancellationToken) => {
-                foreach (var body in bodies)
-                {
-                    ulong? sequenceNumber = await channel.NextPublishSeqNoAsync(this);
-                    await channel.BasicPublishAsync(this, body, cancellationToken);
-
-                    if (logger.IsEnabled(LogLevel.Trace))
-                    {
-                        logger.LogTrace("Exchange='{exchange}', SequenceNumber='{seqNr}'",
-                                        exchange?.Config.Name, sequenceNumber);
-                    }
-
-                }
-            }
+            (channel, timeout) => SendBatchAsync(channel, bodies, timeout)
         );
     }
 
-    private async Task<bool> PublishAsync(Func<Task> PreProcess, Func<IRabbitChannel, CancellationToken, Task> Send)
+    /// <summary>
+    /// Sends the messages, in order, without waiting for the confirmation of each one, and then waits for all.
+    /// </summary>
+    private async Task SendBatchAsync(IRabbitChannel channel, List<byte[]> bodies, CancellationTokenSource timeout)
+    {
+        // Each task ends when the broker confirms its message.
+        var unconfirmed = new Queue<Task>();
+        try
+        {
+            foreach (var body in bodies)
+            {
+                if (unconfirmed.Count == MaxUnconfirmed) await unconfirmed.Dequeue();
+                // The timeout is for the broker to confirm, however long the batch is.
+                timeout.CancelAfter(exchange!.Timeout);
+                unconfirmed.Enqueue(channel.BasicPublishAsync(this, body, timeout.Token));
+            }
+        }
+        finally
+        {
+            // Even if one failed, none may still be using the channel when it is returned.
+            await Task.WhenAll(unconfirmed);
+        }
+        logger.LogTrace("Exchange='{Exchange}', {Count} messages confirmed.", exchange!.Config.Name, bodies.Count);
+    }
+
+    private async Task<bool> PublishAsync(Func<Task> PreProcess, Func<IRabbitChannel, CancellationTokenSource, Task> Send)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (exchange == null) throw new InvalidOperationException($"Choose an exchange with {nameof(ForExchange)} before publishing.");
@@ -136,8 +148,8 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
             await using var channel = await connection.GetChannelAsync(this, exchange.Config.Name!, queue, routingKey);
             try
             {
-                var cancellationToken = new CancellationTokenSource(exchange.Timeout).Token;
-                await Send(channel, cancellationToken);
+                using var timeout = new CancellationTokenSource(exchange.Timeout);
+                await Send(channel, timeout);
 
                 return true;
             }

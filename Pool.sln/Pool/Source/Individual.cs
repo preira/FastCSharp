@@ -32,7 +32,13 @@ where T : class, IDisposable
     /// If you implement your own logic to determine if the individual is stalled, you should reduce this method visibility.
     /// </summary>
     /// <value></value>
-    public bool IsStalled { get; set;}
+    public virtual bool IsStalled { get; set;}
+
+    /// <summary>
+    /// It was garbage collected without being returned to the pool.
+    /// </summary>
+    internal bool IsLost { get; private set; }
+
     internal object? Owner { 
         get => owner?.Target; 
         set => owner = new WeakReference(value);
@@ -63,7 +69,19 @@ where T : class, IDisposable
     {
         if (Interlocked.Exchange(ref isValueDisposed, 1) == 1) return;
         IsDisposed = true;
+        GC.SuppressFinalize(this);
         await CloseValueAsync();
+    }
+
+    /// <summary>
+    /// The value may keep using resources without any reference to it, as a connection does, so it must be closed.
+    /// </summary>
+    ~Individual()
+    {
+        if (ReturnAddress == null || isValueDisposed == 1) return;
+        IsLost = true;
+        // Not in the thread that finalizes, which must not wait nor get errors.
+        _ = Task.Run(async () => await ReturnAddress.ReturnAsync(this));
     }
 
     /// <summary>
@@ -75,6 +93,10 @@ where T : class, IDisposable
         else value?.Dispose();
     }
 
+    /// <summary>
+    /// Returns this individual to the pool. Does nothing if it was already returned, but must not be called again later:
+    /// the pool may have lent the same object to another owner, and would take it from them.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
         bool isPoolExists = ReturnAddress != null && await ReturnAddress.ReturnAsync(this);
@@ -84,6 +106,5 @@ where T : class, IDisposable
             // There is no more pool holding this individual.
             await DisposeValueAsync();
         }
-        GC.SuppressFinalize(this);
     }
 }

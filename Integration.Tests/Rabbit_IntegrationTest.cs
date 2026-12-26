@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using FastCSharp.Circuit.Breaker;
 using FastCSharp.Exceptions;
 using FastCSharp.Observability;
 using FastCSharp.Publisher;
+using FastCSharp.RabbitPublisher.Common;
 using FastCSharp.Subscriber;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -147,6 +149,70 @@ public class Rabbit_IntegrationTest
         var received = await starting.WaitAsync(TimeSpan.FromSeconds(20));
         Assert.True(await Publish(services, "SALES", 1));
         await Received(received, 1);
+    }
+
+    [IntegrationFact]
+    public async Task ALargeBatchIsFastAndKeepsTheOrder()
+    {
+        await Broker.DeclareAsync("batch");
+        var configuration = Broker.Configuration("batch");
+        // Much less than it would take to wait for the confirmation of each message.
+        configuration["RabbitConfig:Publishers:0:Timeout"] = "00:00:05";
+        await using var services = Services(configuration);
+        Assert.True(await Publish(services, "SALES", Enumerable.Range(0, 20000).ToArray()));
+
+        await using var connection = await new ConnectionFactory { HostName = "127.0.0.1", Port = 45672, VirtualHost = Broker.Sales }.CreateConnectionAsync();
+        await using var channel = await connection.CreateChannelAsync();
+        List<int> received = new();
+        var all = new TaskCompletionSource();
+        var consumer = new RabbitMQ.Client.Events.AsyncEventingBasicConsumer(channel);
+        consumer.ReceivedAsync += (_, message) =>
+        {
+            received.Add(System.Text.Json.JsonSerializer.Deserialize<Order>(message.Body.Span)!.Id);
+            if (received.Count == 20000) all.SetResult();
+            return Task.CompletedTask;
+        };
+        await channel.BasicConsumeAsync("batch.q", autoAck: true, consumer);
+        await all.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(Enumerable.Range(0, 20000), received);
+    }
+
+    [IntegrationFact]
+    public async Task ALostConnectionThatDoesNotRecoverIsReplaced()
+    {
+        await Broker.DeclareAsync("dead");
+        var configuration = Broker.Configuration("dead");
+        configuration["RabbitConfig:Connections:MAIN:AutomaticRecoveryEnabled"] = "false";
+        await using var services = Services(configuration);
+        Assert.True(await Publish(services, "SALES", 1));
+        await Broker.CloseConnectionsAsync("dead-pub");
+        await Broker.Eventually(async () => (await Broker.ConnectionsAsync("dead-pub")).Length == 0, "the connection is closed");
+
+        Assert.True(await Publish(services, "SALES", 2));
+    }
+
+    [IntegrationFact]
+    public async Task AConnectionThatIsNotReturnedIsClosed()
+    {
+        await Broker.DeclareAsync("lost");
+        await using var services = Services(Broker.Configuration("lost"));
+        var pool = services.GetRequiredKeyedService<IRabbitConnectionPool>("SALES");
+        await Task.Run(() => Lose(pool));
+        await Broker.Eventually(async () => (await Broker.ConnectionsAsync("lost-pub")).Length == 2, "both are listed");
+
+        await Broker.Eventually(async () =>
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            return (await Broker.ConnectionsAsync("lost-pub")).Length == 0;
+        }, "both are closed");
+        Assert.True(await Publish(services, "SALES", 1));
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static async Task Lose(IRabbitConnectionPool pool)
+        {
+            for (var i = 0; i < 2; i++) Assert.True((await pool.GetConnectionAsync(new object())).IsOpen);
+        }
     }
 
     [IntegrationFact]

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using FastCSharp.Exceptions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -165,6 +166,73 @@ public class PoolShrink_UnitTest
     }
 
     [Fact]
+    public async Task ALostIndividualIsClosedBeforeBeingReplaced()
+    {
+        var close = new TaskCompletionSource();
+        await using var pool = NewPool(1, 1, close: close.Task);
+        var value = await Task.Run(() => Lose(pool));
+        var waiting = pool.BorrowAsync(this, 60000);
+        for (var i = 0; i < 50 && value.Closing == 0; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            await Task.Delay(20);
+        }
+        Assert.Equal(1, value.Closing);
+        Assert.False(waiting.IsCompleted);
+
+        close.SetResult();
+        Assert.NotSame(value, (await waiting.WaitAsync(TimeSpan.FromSeconds(5))).Inner);
+        Assert.Equal(1, pool.Count);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static async Task<Value> Lose(AsyncPool<Resource, Value> pool) => (await pool.BorrowAsync(new object())).Inner;
+    }
+
+    [Fact]
+    public async Task ReturningTwiceDoesNothing()
+    {
+        await using var pool = NewPool(1, 2);
+        var item = await pool.BorrowAsync(this);
+        await item.DisposeAsync();
+        await item.DisposeAsync();
+
+        Assert.Equal(0, item.Inner.Closing);
+        Assert.Same(item, await pool.BorrowAsync(this));
+        // It wasn't made available twice.
+        Assert.NotSame(item, await pool.BorrowAsync(this));
+    }
+
+    [Fact]
+    public async Task AnIndividualThatStallsWhileAvailableIsNotLent()
+    {
+        await using var pool = NewPool(1, 1);
+        var item = await pool.BorrowAsync(this);
+        await item.DisposeAsync();
+        item.IsStalled = true;
+
+        Assert.NotSame(item, await pool.BorrowAsync(this, 5000));
+        Assert.Equal(1, item.Inner.Closing);
+        Assert.Equal(1, pool.Count);
+    }
+
+    [Theory]
+    [InlineData(null, null, 0, 5)]
+    [InlineData("2", null, 2, 5)]
+    [InlineData("8", null, 8, 8)]
+    [InlineData(null, "3", 0, 3)]
+    public void MissingSizesHaveDefaults(string? min, string? max, int expectedMin, int expectedMax)
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Pool:MinSize"] = min, ["Pool:MaxSize"] = max, ["Pool:DefaultWaitTimeout"] = "00:00:05"
+        }).Build().GetSection("Pool").Get<PoolConfig>();
+        using var pool = new AsyncPool<Resource, Value>(() => Task.FromResult(new Resource(new Value())), NullLoggerFactory.Instance, config);
+        Assert.Equal((expectedMin, expectedMax), (pool.MinSize, pool.MaxSize));
+        Assert.Equal(TimeSpan.FromSeconds(5), pool.DefaultTimeout);
+    }
+
+    [Fact]
     public async Task AStalledIndividualOnlyGivesItsPlaceAfterClosing()
     {
         var close = new TaskCompletionSource();
@@ -239,6 +307,7 @@ public class PoolShrink_UnitTest
 
         var strategy = config.NewStrategy(provider);
 
+        Assert.IsType<CombinedShrinkStrategy>(new PoolShrinkConfig().NewStrategy());
         Assert.Equal(TimeSpan.FromSeconds(30), config.Period);
         Assert.Equal(6, strategy.GetExcess(new(4, 10, 10, 1)));
         Assert.Equal(0, strategy.GetExcess(new(4, 10, 10, 2)));

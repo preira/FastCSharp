@@ -7,7 +7,7 @@ Object Pool composed by individuals that can be used and reused. When disposed, 
 | Setting | |
 |---|---|
 | `Name` | Identifies the pool in the log |
-| `MinSize`, `MaxSize` | How many individuals to keep, and how many there may be at most |
+| `MinSize`, `MaxSize` | How many individuals to keep, 0 by default, and how many there may be at most, 5 by default or `MinSize` if it is higher |
 | `DefaultWaitTimeout` | How long a request waits for an individual before throwing a `TimeoutException`, 1 second by default |
 | `Shrink` | When to reduce the pool, after growing beyond `MinSize`. See [Reducing the pool](#reducing-the-pool) |
 | `CloseTimeout` | How long an individual may take to close, 10 seconds by default |
@@ -70,19 +70,19 @@ A returned individual is always kept, since closing it could mean creating anoth
 
 | `Strategy` | Reduces the pool when | To |
 |---|---|---|
-| `LowLoad` (default) | During the whole period, the individuals in use were less than `LoadThreshold` × `MinSize`, or none | `MinSize` |
+| `LowLoad` | During the whole period, the individuals in use were less than `LoadThreshold` × `MinSize`, or none | `MinSize` |
 | `Unused` | There are individuals that weren't needed at any moment of the period | The highest number that was in use at the same time |
-| `Combined` | Like `LowLoad`, after one period of low load. Otherwise, there are individuals that weren't needed at any moment of the last `UnusedPeriods` | `MinSize` with a low load. Otherwise, the highest number that was in use at the same time |
+| `Combined` (default) | Like `LowLoad`, after one period of low load. Otherwise, there are individuals that weren't needed at any moment of the last `UnusedPeriods` | `MinSize` with a low load. Otherwise, the highest number that was in use at the same time |
 
 ```json
 "Pool": {
   "MinSize": 5, "MaxSize": 20,
-  "Shrink": { "Strategy": "LowLoad", "Period": "00:01:00", "LoadThreshold": 0.8, "UnusedPeriods": 10 }
+  "Shrink": { "Strategy": "Combined", "Period": "00:01:00", "LoadThreshold": 0.8, "UnusedPeriods": 10 }
 }
 ```
-These are the default values: this pool returns to 5 after a whole minute with less than 4 in use.  
+These are the default values: this pool returns to 5 after a whole minute with less than 4 in use. With a higher load, it closes what wasn't needed for 10 minutes.  
 
-* **`LowLoad` keeps what a peak created while the load is above the threshold.** In the example, after a peak of 20, a constant use of 5 keeps the 20. Choose `Combined` if that isn't acceptable, or raise `MinSize` to the usual load.
+* **`LowLoad` keeps what a peak created while the load is above the threshold.** In the example, after a peak of 20, a constant use of 5 keeps the 20. `Combined` doesn't.
 * With a `MinSize` of 1 or 0, `LowLoad` only reduces the pool after a period without any use.
 * `Unused` reacts in one period whatever the load is, so peaks that repeat after more than a `Period` create individuals again. `Combined` waits for `UnusedPeriods` in a row, 10 minutes by default, before closing what a peak created.
 * It may take up to two periods, since the current one may include the end of the peak.
@@ -107,9 +107,16 @@ Without dependency injection, pass it to the constructor of `AsyncPool`.
 An individual keeps its place in the pool until it is closed, so there are never more than `MaxSize`. If it takes longer than `CloseTimeout`, a warning is logged and the place is given to another one. The strategy closes one individual at a time and stops if it hangs, so the others stay available.  
 
 ## Lost individuals
-Always dispose an individual, preferably with `await using`. When a request times out, the pool replaces the individuals that were garbage collected without being returned, and logs a warning.  
+Always dispose an individual, preferably with `await using`. If one is garbage collected without being returned, the pool closes it, gives its place to another one and logs a warning. When that happens is up to the garbage collector, and until then it takes a place in the pool.  
+
+Returning an individual that is already available does nothing. **Don't return it again later**: the pool lends the same object to others, so it would be taken from its new owner.  
+
+## Broken individuals
+Set `IsStalled`, or override it to calculate it, when an individual stops working. The pool closes it, instead of lending it again, both when it is returned and when it was already available.  
 
 ## Migrating to 3.0
+* `PoolConfig.MinSize` and `MaxSize` are now `int?`. What is missing in the configuration has the default value, instead of 0.
+* Returning an individual twice no longer closes it while it is available.
 * A returned individual is no longer closed when more than 80% of `MinSize` are available. See [Reducing the pool](#reducing-the-pool).
 * `FullStatsReport` has a new format, with the history of each window.
 * The classes `PoolStats`, `PoolStatsPeriod` and `CurrentTimeFrames` are no longer public. Use `IPoolStats` and `FullStatsReport`.

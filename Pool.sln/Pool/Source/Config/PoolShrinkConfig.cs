@@ -14,9 +14,9 @@ public class PoolShrinkConfig
     public const string Combined = "Combined";
 
     /// <summary>
-    /// LowLoad (default), Unused, Combined, or the name given to AddPoolShrinkStrategy.
+    /// Combined (default), LowLoad, Unused, or the name given to AddPoolShrinkStrategy.
     /// </summary>
-    public string Strategy { get; set; } = LowLoad;
+    public string Strategy { get; set; } = Combined;
 
     /// <summary>
     /// How long to observe the pool before each decision.
