@@ -70,6 +70,7 @@ See [FastCSharp.RabbitCommon](https://github.com/preira/FastCSharp/blob/main/Rab
 |---|---|
 | The callback returns `true` | The message is removed from the queue |
 | The callback returns `false`, or throws | The message returns to the queue and counts towards its delivery limit |
+| The callback throws a `ResourceUnavailableException`, including `CircuitException` and `OpenCircuitException` | The message returns to the queue **without** counting towards its delivery limit |
 | The message can't be read, or the callback throws `UnauthorizedAccessException` | The message is rejected for good |
 | The connection is lost | It is recovered automatically and the subscriber keeps consuming, unless it was unsubscribed |
 | Only the channel is closed, or the queue is deleted | Nothing: check `IsHealthy` and call `ResetAsync()` |
@@ -119,7 +120,26 @@ public class Worker(ISubscriber<string> subscriber, IEventDrivenCircuitBreaker c
 }
 ```
 
-Every time that the circuit closes to test the resource, a message is delivered and, if the resource is still down, returns to the queue. This counts towards the delivery limit, so choose a limit and a backoff that outlast the failures you expect, and have a dead letter exchange.  
+#### Don't lose messages while the resource is down
+Every time that the circuit tests the resource, a message is delivered and, if the resource is still down, returns to the queue. Throw a `CircuitException` when the resource is to blame, so that a long failure doesn't exhaust the delivery limit of that message:  
+```csharp
+var onMessage = circuit.WrapAsync<bool, Order?>(async (order) =>
+{
+    try
+    {
+        await client.SendAsync(order);
+        return true;
+    }
+    catch (HttpRequestException e)
+    {
+        throw new CircuitException("The orders API is down", e);
+    }
+});
+```
+* Any other exception counts towards the limit, since the message itself may be the cause. With a limit of 20 and a backoff of 5 seconds, that is less than 2 minutes.
+* Don't throw it for errors caused by the message: it would be delivered forever.
+* While the circuit is open the messages aren't processed, so they never count.
+* This needs RabbitMQ 4.3 or later. See [What counts towards the delivery limit](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#what-counts-towards-the-delivery-limit).
 
 ### Breaking down subscriber flux control 
 
@@ -143,7 +163,7 @@ Check the FastCSharp.CircuitBreaker package for more information on circuit brea
 * The section `RabbitSubscriberConfig` was replaced with `RabbitConfig`. Move the hosts and credentials to `Connections`, `VirtualHost` to `VHost` in `Subscribers`, and the queues to `Subscribers`.
 * `ChannelMax` was being ignored when set in the configuration and is now applied.
 * The subscriber recovers from a lost connection by itself. If you had a watch dog calling `ResetAsync`, you may remove it, or set `"AutomaticRecoveryEnabled": false` in the connection to keep it in charge.
-* Failed messages return to the queue with `basic.reject` instead of `basic.nack`, which stopped counting towards the delivery limit in RabbitMQ 4.3.
+* Failed messages return to the queue with `basic.reject` instead of `basic.nack`, which stopped counting towards the delivery limit in RabbitMQ 4.3. Only a `ResourceUnavailableException` still uses `basic.nack`.
 * Only quorum queues are supported.
 * `NetworkRecoveryInterval` defaults to the RabbitMQ.Client value, 5 seconds, instead of 10.
 * .NET 10 is required.

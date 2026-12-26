@@ -431,6 +431,26 @@ public class RabbitSubscriber_UnitTest
         brokerAnswers.Set();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Test_OnlyFailuresOfTheMessageCountTowardsTheDeliveryLimit(bool isResourceUnavailable)
+    {
+        var channel = new Mock<IChannel>();
+        channel.Setup(c => c.IsOpen).Returns(true);
+        var connection = new Mock<IConnection>();
+        connection.Setup(c => c.IsOpen).Returns(true);
+        connection.Setup(c => c.CreateChannelAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(channel.Object);
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        await subscriber.RegisterAsync(_ => Task.FromResult(true));
+
+        var listener = subscriber.GetAsyncListener(_ => throw (isResourceUnavailable ? new ResourceUnavailableException("down") : new InvalidOperationException("bug")));
+        await listener(channel.Object, new BasicDeliverEventArgs("tag", 7, false, "exchange", "key", Mock.Of<IReadOnlyBasicProperties>(), JsonSerializer.SerializeToUtf8Bytes("message")));
+
+        channel.Verify(c => c.BasicNackAsync(7, false, true, It.IsAny<CancellationToken>()), isResourceUnavailable ? Times.Once : Times.Never);
+        channel.Verify(c => c.BasicRejectAsync(7, true, It.IsAny<CancellationToken>()), isResourceUnavailable ? Times.Never : Times.Once);
+    }
+
     [Fact]
     public async Task Test_DisposeStopsRetrying()
     {

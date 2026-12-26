@@ -328,6 +328,48 @@ public class Rabbit_IntegrationTest
     }
 
     [IntegrationFact]
+    public async Task AMessageOutlivesALongFailureOfTheResource()
+    {
+        await Broker.DeclareAsync("outage");
+        var configuration = Broker.Configuration("outage", extra: """
+            , "CircuitBreaker": { 
+                "Type": "EventDrivenCircuitBreaker", 
+                "Strategy": { "Threshold": 0 }, 
+                "Backoff": { "Type": "FixedBackoff", "Duration": "00:00:00.050" } 
+            }
+            """);
+        var serviceCollection = new ServiceCollection();
+        serviceCollection.AddLogging();
+        serviceCollection.AddRabbitPublisher<Order>(configuration);
+        serviceCollection.AddRabbitSubscriber<Order>(configuration, "SALES_Q");
+        serviceCollection.AddCircuitBreaker(configuration);
+        await using var services = serviceCollection.BuildServiceProvider();
+
+        var subscriber = services.GetRequiredService<ISubscriber<Order>>();
+        var circuit = services.GetRequiredService<IEventDrivenCircuitBreaker>();
+        circuit.OnOpen += async _ => await subscriber.UnSubscribeAsync();
+        circuit.OnReset += async _ => await subscriber.ResetAsync();
+        // Many more than the delivery limit of the queue, which is 20.
+        const int Failures = 40;
+        int attempts = 0;
+        ConcurrentQueue<int> processed = new();
+        var onMessage = circuit.WrapAsync<bool, Order?>(order =>
+        {
+            if (Interlocked.Increment(ref attempts) <= Failures) throw new CircuitException("resource is down");
+            processed.Enqueue(order!.Id);
+            return Task.FromResult(true);
+        });
+        await subscriber.RegisterAsync(order => onMessage(order));
+
+        Assert.True(await Publish(services, "SALES", 1));
+
+        await Broker.Eventually(() => Task.FromResult(!processed.IsEmpty), "the message is processed", seconds: 40);
+        Assert.Equal([1], processed);
+        Assert.Equal(Failures + 1, attempts);
+        await Broker.Eventually(async () => await Broker.MessagesAsync("outage") == 0, "the queue is empty");
+    }
+
+    [IntegrationFact]
     public async Task TokensAreRenewedWhileTheConnectionIsOpen()
     {
         await Broker.DeclareAsync("token");

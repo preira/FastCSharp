@@ -321,6 +321,12 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
                 logger.LogException(LogLevel.Error)(e, "Unacking unauthorized message with tag '{Tag}' with requeue set to false. Hope you have DLQ set.", ea.DeliveryTag);
                 await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: false);
             }
+            catch (ResourceUnavailableException e)
+            {
+                // Such as an open circuit. The message isn't to blame, so this must not count towards the delivery limit.
+                logger.LogWarning("Message with tag: {Tag} returned to queue '{Queue}' without counting as a failure: {Message}", ea.DeliveryTag, QConfig.Name, e.Message);
+                await source.BasicNackAsync(deliveryTag: ea.DeliveryTag, multiple: false, requeue: true);
+            }
             catch (Exception e)
             {
                 // Any other exception is considered a transient error and the message will be requeued.

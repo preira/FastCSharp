@@ -34,6 +34,8 @@ public class Catalog(ICircuitBreaker breaker, HttpClient client)
 ```
 Any exception thrown by the wrapped code counts as a failure and is rethrown, and normal completion counts as a success. While the circuit is open, the wrapped code isn't executed and an `OpenCircuitException` is thrown.  
 
+Throw a `CircuitException` when the protected resource fails. Like `OpenCircuitException`, it is a `ResourceUnavailableException`, which tells FastCSharp.RabbitSubscriber that the message isn't to blame.  
+
 A circuit breaker is a singleton: everyone who injects it shares the same circuit. Register one for each resource you want to protect, giving the name of its configuration section, and choose it with that name:  
 ```csharp
 builder.Services.AddCircuitBreaker(builder.Configuration, "CatalogBreaker");
