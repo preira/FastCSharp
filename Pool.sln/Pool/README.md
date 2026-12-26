@@ -46,11 +46,15 @@ Keep in mind that:
 * When a line isn't written on the hour, that hour is incomplete, and appears again, complete, in the next one. Add the totals of several lines, not their hours.
 * If the process is killed, what happened since the last line is lost.
 
+## Waiting for an individual
+When all the individuals are in use, a request sleeps, without using a thread, until one is returned or there is room for a new one. It throws a `TimeoutException` if that takes too long, or an `ObjectDisposedException` if the pool is disposed meanwhile. The one waiting the longest is woken first, but a new request may still get ahead of it.  
+
 ## Lost individuals
 Always dispose an individual, preferably with `await using`. When a request times out, the pool replaces the individuals that were garbage collected without being returned, and logs a warning.  
 
 ## Migrating to 3.0
 * `FullStatsReport` has a new format, with the history of each window.
 * The classes `PoolStats`, `PoolStatsPeriod` and `CurrentTimeFrames` are no longer public. Use `IPoolStats` and `FullStatsReport`.
+* Requests waiting for an individual when the pool is disposed throw an `ObjectDisposedException` at once, instead of a `TimeoutException` later.
 * Override `CloseValueAsync()` instead of calling `DisposeValue(bool)` to close the value of an individual.
 * .NET 10 is required.

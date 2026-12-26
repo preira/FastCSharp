@@ -558,6 +558,91 @@ public class Pool_UnitTest
         Assert.InRange(pool.Count, 1, 10);
     }
 
+    private static AsyncPool<Item, Int> NewPool(int maxSize, Func<Task<Item>>? create = null) => new(
+        () => create?.Invoke() ?? Task.FromResult(new Item(new Int())), TestLoggerFactory, new PoolConfig { MinSize = maxSize, MaxSize = maxSize });
+
+    [Fact]
+    public async Task AWaitingRequestIsWokenWhenAnIndividualIsReturned()
+    {
+        await using var pool = NewPool(1);
+        var item = await pool.BorrowAsync(this);
+        var other = new Owner();
+        var waiting = pool.BorrowAsync(other, 60000);
+        await Task.Delay(100);
+        Assert.False(waiting.IsCompleted);
+
+        await item.DisposeAsync();
+
+        Assert.Same(item, await waiting.WaitAsync(TimeSpan.FromSeconds(5)));
+        // It belongs to the new owner only.
+        Assert.Equal(0, item.Value(other));
+        Assert.Throws<InvalidOperationException>(() => item.Value(this));
+    }
+
+    [Fact]
+    public async Task AllTheWaitingRequestsAreServedWhileThePoolGrows()
+    {
+        await using var pool = NewPool(5, async () => { await Task.Delay(20); return new Item(new Int()); });
+        // None is returned, so each request needs a new individual.
+        var items = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => pool.BorrowAsync(new Owner(), 60000))).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(5, items.Distinct().Count());
+    }
+
+    [Fact]
+    public async Task WaitingRequestsAreWokenWhenThePoolIsDisposed()
+    {
+        var pool = NewPool(1);
+        await using var item = await pool.BorrowAsync(this);
+        var waiting = Enumerable.Range(0, 3).Select(_ => pool.BorrowAsync(new Owner(), 60000)).ToList();
+        await Task.Delay(50);
+
+        await pool.DisposeAsync();
+
+        foreach (var request in waiting) await Assert.ThrowsAsync<ObjectDisposedException>(() => request.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task CreationIsRetriedWithAPauseWhileARequestWaits()
+    {
+        var attempts = 0;
+        var isWorking = false;
+        await using var pool = NewPool(1, () =>
+        {
+            Interlocked.Increment(ref attempts);
+            return Volatile.Read(ref isWorking) ? Task.FromResult(new Item(new Int())) : throw new InvalidOperationException("no broker");
+        });
+        await Assert.ThrowsAsync<TimeoutException>(() => pool.BorrowAsync(this, 300));
+        Assert.InRange(attempts, 2, 31);
+
+        var waiting = pool.BorrowAsync(this, 60000);
+        Volatile.Write(ref isWorking, true);
+        Assert.NotNull(await waiting.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task NoRequestIsForgottenUnderContention()
+    {
+        await using var pool = NewPool(3);
+        ConcurrentDictionary<Item, int> inUse = new();
+        var served = 0;
+        await Task.WhenAll(Enumerable.Range(0, 50).Select(n => Task.Run(async () =>
+        {
+            for (var i = 0; i < 200; i++)
+            {
+                var item = await pool.BorrowAsync(new Owner(), 60000);
+                Assert.True(inUse.TryAdd(item, n), "Two owners have the same individual.");
+                if (i % 10 == 0) await Task.Yield();
+                if (i % 25 == 0) item.SetStalled();
+                inUse.TryRemove(item, out _);
+                await item.DisposeAsync();
+                Interlocked.Increment(ref served);
+            }
+        }))).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(50 * 200, served);
+        Assert.InRange(pool.Count, 0, 3);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
