@@ -36,7 +36,6 @@ public interface ISubscriber<T> : IDisposable, IHealthReporter
     /// </summary>
     /// <param name="callback">the function to register as message listenner.</param>
     /// <returns></returns>
-    /// <remarks>Tries again until it succeeds, unless that is useless, e.g. because the queue does not exist: then, throws a <c>PermanentFailureException</c>.</remarks>
     public Task<ISubscriber<T>> RegisterAsync(OnMessageCallback<T> callback);
 
     /// <summary>

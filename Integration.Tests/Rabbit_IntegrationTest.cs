@@ -111,11 +111,8 @@ public class Rabbit_IntegrationTest
     {
         var configuration = Broker.Configuration("wrong");
         configuration[$"RabbitConfig:{key}"] = value;
-        configuration["RabbitConfig:Subscribers:0:VHost"] = configuration["RabbitConfig:Publishers:0:VHost"];
         await using var services = Services(configuration);
         Assert.Contains(message, (await Assert.ThrowsAsync<PermanentFailureException>(() => Publish(services, "SALES", 1))).Message);
-        var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
-        Assert.Contains(message, (await Assert.ThrowsAsync<PermanentFailureException>(() => Consume(subscriber))).Message);
     }
 
     [IntegrationFact]
@@ -134,28 +131,45 @@ public class Rabbit_IntegrationTest
     }
 
     [IntegrationFact]
-    public async Task ASubscriberStartsAfterItsQueueIsDeclared()
+    public async Task ASubscriberWaitsForItsQueueToBeDeclared()
     {
         await Broker.DeclareAsync("late");
         await Broker.DeleteQueueAsync("late");
         await using var services = Services(Broker.Configuration("late"));
         var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
-        Assert.Contains("no queue 'late.q'", (await Assert.ThrowsAsync<PermanentFailureException>(() => Consume(subscriber))).Message);
+        var starting = Consume(subscriber);
+        await Task.Delay(1000);
+        Assert.False(starting.IsCompleted);
 
         await Broker.DeclareAsync("late");
-        var received = await Consume(subscriber);
+        var received = await starting.WaitAsync(TimeSpan.FromSeconds(20));
         Assert.True(await Publish(services, "SALES", 1));
         await Received(received, 1);
+    }
 
-        // Once it is working, it waits for the queue to be back.
-        await Broker.DeleteQueueAsync("late");
-        var reset = subscriber.ResetAsync();
-        await Task.Delay(1000);
-        Assert.False(reset.IsCompleted);
-        await Broker.DeclareAsync("late");
-        await reset.WaitAsync(TimeSpan.FromSeconds(20));
-        Assert.True(await Publish(services, "SALES", 2));
-        await Received(received, 2);
+    [IntegrationFact]
+    public async Task ConnectionsAreReusedUntilTheyAreNotNeeded()
+    {
+        await Broker.DeclareAsync("shrink");
+        var configuration = Broker.Configuration("shrink");
+        configuration["RabbitConfig:Publishers:0:Pool:MaxSize"] = "5";
+        configuration["RabbitConfig:Publishers:0:Pool:Shrink:Period"] = "00:00:08";
+        await using var services = Services(configuration);
+
+        for (var i = 0; i < 20; i++)
+        {
+            Assert.All(await Task.WhenAll(Enumerable.Range(0, 5).Select(n => Publish(services, "SALES", n))), Assert.True);
+        }
+        // Several are open but, no matter how many messages, never more than the maximum.
+        await Broker.Eventually(async () => (await Broker.ConnectionsAsync("shrink-pub")).Length > 1, "the connections are listed");
+        var connections = await Broker.ConnectionsAsync("shrink-pub");
+        Assert.InRange(connections.Length, 2, 5);
+        Assert.True(await Publish(services, "SALES", 1));
+
+        await Broker.Eventually(async () => (await Broker.ConnectionsAsync("shrink-pub")).Length == 1, "a single connection is kept", seconds: 40);
+        // It is one of the first ones.
+        Assert.Contains(Assert.Single(await Broker.ConnectionsAsync("shrink-pub")), connections);
+        Assert.True(await Publish(services, "SALES", 1));
     }
 
     [IntegrationFact]

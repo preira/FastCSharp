@@ -97,18 +97,16 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         }
     }
 
-    private Task ReConnect() => ReConnect(isStarting: false);
-
-    private async Task ReConnect(bool isStarting)
+    private async Task ReConnect()
     {
-        while (!await Connect(isStarting))
+        while (!await Connect())
         {
             // TODO: should be configurable. Could this take advantage of a Backoff strategy?
             await Task.Delay(RetryInterval, disposing.Token);
         }
     }
 
-    private async Task<bool> Connect(bool isStarting)
+    private async Task<bool> Connect()
     {
         bool isConnected = false;
         try
@@ -140,7 +138,6 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         }
         catch (Exception e)
         {
-            if (isStarting) ThrowIfPermanent(e);
             if (logger.IsEnabled(LogLevel.Error))
             {
                 logger.LogError(e, "Error connecting to Rabbit MQ. Retrying in 5 seconds.");
@@ -170,7 +167,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         if (disposedValue) return;
         try
         {
-            await RegisterConsumer(isStarting: false);
+            await RegisterConsumer();
         }
         catch (Exception) when (disposing.IsCancellationRequested)
         {
@@ -178,23 +175,13 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         }
     }
 
-    /// <summary>
-    /// When starting, an error that needs someone to fix it is thrown, so that it is noticed. 
-    /// A subscriber that was already working keeps trying, since what was removed may be put back.
-    /// </summary>
-    private void ThrowIfPermanent(Exception error)
-    {
-        var failure = RabbitErrors.AsPermanent(error, $"Could not subscribe to queue '{QConfig.Name}'");
-        if (failure != null) throw failure;
-    }
-
-    private async Task RegisterConsumer(bool isStarting)
+    private async Task RegisterConsumer()
     {
         var callback = _callback ?? throw new IncorrectInitializationException("Callback not registered. Check your implementation.");
 
         await WithLock(async () =>
         {
-            while (!await TryRegisterConsumer(callback, isStarting))
+            while (!await TryRegisterConsumer(callback))
             {
                 // TODO: should be configurable. Could this take advantage of a Backoff strategy?
                 await Task.Delay(RetryInterval, disposing.Token);
@@ -203,11 +190,11 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         logger.Log(LogLevel.Information)("Waiting for messages from queue {messageOrigin}.", QConfig.Name);
     }
 
-    private async Task<bool> TryRegisterConsumer(OnMessageCallback<T> callback, bool isStarting)
+    private async Task<bool> TryRegisterConsumer(OnMessageCallback<T> callback)
     {
         try
         {
-            await ReConnect(isStarting);
+            await ReConnect();
 
             // RabbitMQ doesn't accept the same consumer twice.
             if (consumingChannel == channel) await CancelConsumer();
@@ -228,9 +215,8 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
             consumingChannel = channel;
             return true;
         }
-        catch (Exception e) when (e is not PermanentFailureException && !disposing.IsCancellationRequested)
+        catch (Exception e) when (!disposing.IsCancellationRequested)
         {
-            if (isStarting) ThrowIfPermanent(e);
             logger.LogException(LogLevel.Error)(e, "Error registering consumer '{Tag}' for queue '{Queue}'. Retrying in 5 seconds.", ConsumerTag, QConfig.Name);
             return false;
         }
@@ -245,7 +231,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
     protected override async Task _RegisterAsync(OnMessageCallback<T> callback)
     {
         _callback = callback;
-        await RegisterConsumer(isStarting: true);
+        await RegisterConsumer();
     }
 
     /// <inheritdoc/>

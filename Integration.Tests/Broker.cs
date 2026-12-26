@@ -54,7 +54,8 @@ public static class Broker
     public const string Sales = "it-sales";
     public const string Billing = "it-billing";
     private static readonly Dictionary<string, object> QuorumQueue = new() { ["x-queue-type"] = "quorum" };
-    private static readonly HttpClient http = new() { BaseAddress = new("http://127.0.0.1:45673/api/") };
+    // The management API may close an idle connection just when it is about to be reused.
+    private static readonly HttpClient http = new(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.Zero }) { BaseAddress = new("http://127.0.0.1:45673/api/") };
 
     static Broker()
     {
