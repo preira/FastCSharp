@@ -121,7 +121,7 @@ public class CircuitBreaker_UnitTest
     {
         var circuit =
             new CircuitBreaker(
-                new FailuresThresholdBreakerStrategy(5, new FixedBackoff(Util._millisec_backoff))
+                new FailuresThresholdBreakerStrategy(5, new FixedBackoff(Util._10_sec_backoff))
             );
 
         Assert.True(circuit.IsClosed, "Circuit should start Closed.");
@@ -160,7 +160,7 @@ public class CircuitBreaker_UnitTest
     {
         var circuit =
             new CircuitBreaker(
-                new FailuresThresholdBreakerStrategy(5, new FixedBackoff(Util._millisec_backoff))
+                new FailuresThresholdBreakerStrategy(5, new FixedBackoff(Util._10_sec_backoff))
             );
 
         Assert.True(circuit.IsClosed, "Circuit should start Closed.");
@@ -279,7 +279,7 @@ public class BlockingCircuitBreaker_Tests
     {
         var circuit =
             new BlockingCircuitBreaker(
-                new FailuresThresholdBreakerStrategy(5, new FixedBackoff(Util._millisec_backoff))
+                new FailuresThresholdBreakerStrategy(5, new FixedBackoff(Util._10_sec_backoff))
             );
 
         Assert.True(circuit.IsClosed, "Circuit should start Closed.");
@@ -317,7 +317,7 @@ public class BlockingCircuitBreaker_Tests
     {
         var circuit =
             new BlockingCircuitBreaker(
-                new FailuresThresholdBreakerStrategy(5, new FixedBackoff(Util._millisec_backoff))
+                new FailuresThresholdBreakerStrategy(5, new FixedBackoff(Util._10_sec_backoff))
             );
 
         Assert.True(circuit.IsClosed, "Circuit should start Closed.");
@@ -446,7 +446,7 @@ public class EventDrivenCircuitBreaker_UnitTest
             );
 
         var closing = false;
-        circuit.OnReset += (sender) => { closing = true; };
+        circuit.OnReset += (sender) => { closing = true; return Task.CompletedTask; };
         Assert.False(closing);
         circuit.Closing();
         Assert.True(closing);
@@ -464,7 +464,7 @@ public class EventDrivenCircuitBreaker_UnitTest
         for (int i = 0; i < closed.Length; i++)
         {
             int index = i;
-            circuit.OnReset += (sender) => { closed[index] = true; };
+            circuit.OnReset += (sender) => { closed[index] = true; return Task.CompletedTask; };
             Assert.False(closed[index]);
         }
         circuit.Closing();
@@ -480,7 +480,7 @@ public class EventDrivenCircuitBreaker_UnitTest
             );
 
         var opened = false;
-        circuit.OnOpen += (sender) => { opened = true; };
+        circuit.OnOpen += (sender) => { opened = true; return Task.CompletedTask; };
         Assert.False(opened);
         Assert.False(circuit.IsOpen);
         circuit.Open(Util._millisec_backoff);
@@ -497,8 +497,8 @@ public class EventDrivenCircuitBreaker_UnitTest
 
         var opened = false;
         var reseted = false;
-        circuit.OnOpen += (sender) => { opened = true; };
-        circuit.OnReset += (sender) => { reseted = true; };
+        circuit.OnOpen += (sender) => { opened = true; return Task.CompletedTask; };
+        circuit.OnReset += (sender) => { reseted = true; return Task.CompletedTask; };
         Assert.False(opened);
 
         circuit.Open(new TimeSpan(0));
@@ -521,7 +521,7 @@ public class EventDrivenCircuitBreaker_UnitTest
         var report = JsonSerializer.Serialize(healtStatusRask);
         
         var opened = false;
-        circuit.OnOpen += (sender) => { opened = true; };
+        circuit.OnOpen += (sender) => { opened = true; return Task.CompletedTask; };
         Assert.False(opened);
 
         bool[] attemptRecoveries = [false, false, false];
@@ -541,6 +541,7 @@ public class EventDrivenCircuitBreaker_UnitTest
                 wrappedFunction();
             }
             catch (Exception) { }
+            return Task.CompletedTask;
         };
         // increment breaker counter
         try
@@ -602,7 +603,7 @@ public class EventDrivenCircuitBreaker_UnitTest
     {
         var circuit =
             new EventDrivenCircuitBreaker(
-                new FailuresThresholdBreakerStrategy(5, new FixedBackoff(Util._millisec_backoff))
+                new FailuresThresholdBreakerStrategy(5, new FixedBackoff(Util._10_sec_backoff))
             );
 
         var Success = false;
@@ -660,8 +661,8 @@ public class EventDrivenCircuitBreaker_UnitTest
 
         var opened = false;
         var reseted = false;
-        Action<object> onOpenListener = (sender) => { opened = true; };
-        Action<object> onResetListener = (sender) => { reseted = true; };
+        Func<object, Task> onOpenListener = (sender) => { opened = true; return Task.CompletedTask; };
+        Func<object, Task> onResetListener = (sender) => { reseted = true; return Task.CompletedTask; };
         circuit.OnOpen += onOpenListener;
         circuit.OnReset += onResetListener;
         Assert.False(opened);
@@ -703,7 +704,7 @@ public class EventDrivenCircuitBreaker_UnitTest
     {
         var circuit =
             new EventDrivenCircuitBreaker(
-                new FailuresThresholdBreakerStrategy(5, new FixedBackoff(Util._millisec_backoff))
+                new FailuresThresholdBreakerStrategy(5, new FixedBackoff(Util._10_sec_backoff))
             );
 
         Assert.True(circuit.IsClosed, "Circuit should start Closed.");
@@ -884,7 +885,7 @@ public class HalfClosedCircuit_UnitTest
     {
         var circuit = new EventDrivenCircuitBreaker(new FailuresThresholdBreakerStrategy(0, new FixedBackoff(Backoff)));
         var resets = 0;
-        circuit.OnReset += _ => { if (++resets == 1) Fail(circuit); };
+        circuit.OnReset += _ => { if (++resets == 1) Fail(circuit); return Task.CompletedTask; };
         Fail(circuit);
 
         circuit.CancelBackoff();
@@ -909,6 +910,114 @@ public class HalfClosedCircuit_UnitTest
         Assert.True(circuit.IsOpen);
         // It didn't count as another incident either.
         Assert.Equal(Util._10_sec_backoff * 2, backoff.Duration);
+    }
+
+    /// <summary>Stops in the middle of registering a success.</summary>
+    private sealed class PausingBackoff : IBackoffStrategy
+    {
+        public readonly ManualResetEventSlim Reached = new(), Continue = new();
+        public TimeSpan Duration => Util._10_sec_backoff;
+        public void Reset() { Reached.Set(); Continue.Wait(); }
+    }
+
+    [Fact]
+    public async Task ASuccessCanNotCloseACircuitThatOpenedMeanwhile()
+    {
+        var backoff = new PausingBackoff();
+        var circuit = new EventDrivenCircuitBreaker(new FailuresThresholdBreakerStrategy(0, backoff));
+        var success = Task.Run(circuit.WrapAsync(() => Task.FromResult(true)));
+        Assert.True(backoff.Reached.Wait(TimeSpan.FromSeconds(5)));
+
+        // Whichever comes first, it is decided before the other.
+        var failure = Task.Run(() => Fail(circuit));
+        await Task.WhenAny(failure, Task.Delay(100));
+        backoff.Continue.Set();
+        await Task.WhenAll(success, failure).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(circuit.IsOpen);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATestThatWasReplacedIsIgnored(bool succeeds)
+    {
+        var circuit = new EventDrivenCircuitBreaker(new FailuresThresholdBreakerStrategy(0, new FixedBackoff(Backoff)));
+        Fail(circuit);
+        circuit.CancelBackoff();
+        TaskCompletionSource<bool> first = new(), second = new();
+        var older = circuit.WrapAsync(() => first.Task)();
+        await Task.Delay(Backoff * 1.5);
+        var newer = circuit.WrapAsync(() => second.Task)();
+
+        // The second one decides, whether it ends before or after the first.
+        if (succeeds)
+        {
+            first.SetResult(true);
+            await older;
+            Assert.True(circuit.IsHalfclosed);
+            second.SetResult(true);
+            await newer;
+        }
+        else
+        {
+            second.SetResult(true);
+            await newer;
+            first.SetException(new NotImplementedException());
+            await Assert.ThrowsAsync<NotImplementedException>(() => older);
+        }
+        Assert.True(circuit.IsClosed);
+    }
+
+    [Fact]
+    public async Task AListenerThatFailsDoesNotPreventTheRecovery()
+    {
+        var logger = new ErrorCounter();
+        var circuit = new EventDrivenCircuitBreaker(new FailuresThresholdBreakerStrategy(0, new FixedBackoff(Backoff))) { Logger = logger };
+        TaskCompletionSource reset = new();
+        List<string> called = new();
+        circuit.OnOpen += _ => throw new InvalidOperationException("listener");
+        circuit.OnOpen += async _ => { await Task.Yield(); throw new InvalidOperationException("listener"); };
+        circuit.OnOpen += _ => { called.Add("open"); return Task.CompletedTask; };
+        circuit.OnReset += _ => { called.Add("reset"); reset.SetResult(); return Task.CompletedTask; };
+
+        // The caller gets the error of the resource, and not of the listeners.
+        Fail(circuit);
+
+        await reset.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(["open", "reset"], called);
+        Assert.Equal(2, logger.Errors);
+    }
+
+    private sealed class ErrorCounter : Microsoft.Extensions.Logging.ILogger
+    {
+        public int Errors;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == Microsoft.Extensions.Logging.LogLevel.Error) Errors++;
+        }
+    }
+
+    [Fact]
+    public async Task ListenersAreCalledInOrderAndOneAtATime()
+    {
+        var circuit = new EventDrivenCircuitBreaker(new FailuresThresholdBreakerStrategy(0, new FixedBackoff(TimeSpan.FromMilliseconds(20))));
+        System.Collections.Concurrent.ConcurrentQueue<string> events = new();
+        TaskCompletionSource paused = new(), reset = new();
+        // Pausing takes longer than the backoff.
+        circuit.OnOpen += async _ => { events.Enqueue("pausing"); await paused.Task; events.Enqueue("paused"); };
+        circuit.OnReset += _ => { events.Enqueue("resumed"); reset.SetResult(); return Task.CompletedTask; };
+
+        Fail(circuit);
+        await Task.Delay(200);
+        Assert.True(circuit.IsHalfclosed);
+        Assert.Equal(["pausing"], events);
+
+        paused.SetResult();
+        await reset.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(["pausing", "paused", "resumed"], events);
     }
 
     [Fact]

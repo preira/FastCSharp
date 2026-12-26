@@ -110,13 +110,24 @@ builder.Services.AddCircuitBreaker(builder.Configuration);
 ```
 * `AddBackoffStrategy` does the same for a backoff, and `AddCircuitBreakerType` for a circuit breaker, which may extend `CircuitBreaker`, `BlockingCircuitBreaker`, `EventDrivenCircuitBreaker` or `AbstractBreaker`.
 * Return a new instance each time: they have state, and each circuit breaker needs its own.
-* Several threads may call a strategy at the same time.
+* A strategy, and its backoff, is called by one thread at a time and with the circuit locked, so it must be fast.
 * `RegisterSucess` must close the circuit. Otherwise, after a backoff it would never go back to normal.
 
 ## After the backoff
-* A single call is allowed, to test the resource: the circuit closes if it succeeds. If the test takes longer than the backoff, another call is allowed.
+* A single call is allowed, to test the resource: the circuit closes if it succeeds. If the test takes longer than the backoff, another call is allowed and the result of the first one is ignored.
 * Meanwhile, the other calls throw an `OpenCircuitException`. The exception is `WrapAsync` with an `EventDrivenCircuitBreaker`, whose calls wait for the result of the test. This way a subscriber doesn't keep returning messages to the queue.
 * Calls that started before the circuit opened are ignored, whether they succeed or fail.
+
+## Events
+`OnOpen` and `OnReset` accept asynchronous listeners, which return a `Task`:  
+```csharp
+circuit.OnOpen += async _ => await subscriber.UnSubscribeAsync();
+circuit.OnReset += async _ => await subscriber.ResetAsync();
+```
+* They are called one at a time, in the order of the changes. A reset is only notified after the listeners of `OnOpen` end, even if they take longer than the backoff.
+* If one fails, the error is logged, and neither the other listeners nor the circuit are affected.
+* The protected call doesn't wait for them, nor gets their errors.
+* One that never ends prevents the next notifications, so give it a time limit. The circuit still recovers.
 
 ## Circuit Breaker Workflows
 
@@ -253,6 +264,7 @@ sequenceDiagram
 ```
 
 ## Migrating to 4.0
+* The listeners of `OnOpen` and `OnReset` return a `Task`, instead of `void`. Asynchronous ones don't change. In the others, add `return Task.CompletedTask`.
 * Circuit breakers are only available through dependency injection. `CircuitBreakerFactory` and `CircuitBreakerBuilder` were removed, and the circuit breakers can't be created with `new`. Use `services.AddCircuitBreaker(configuration)` and inject `ICircuitBreaker` or `IEventDrivenCircuitBreaker`.
 * Custom strategies, backoffs and circuit breakers are added to the services. See [Your own strategies](#your-own-strategies). A `BreakerStrategy` now has access to its `Breaker`, without which it could not open the circuit.
 * A missing configuration section used to disable the circuit breaker with a warning. It now throws an exception: use `"Enabled": false` instead.

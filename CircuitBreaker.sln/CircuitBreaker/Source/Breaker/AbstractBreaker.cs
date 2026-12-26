@@ -1,4 +1,6 @@
 using FastCSharp.Observability;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace FastCSharp.Circuit.Breaker;
 
@@ -7,8 +9,11 @@ namespace FastCSharp.Circuit.Breaker;
 /// </summary>
 public abstract class AbstractBreaker : Breaker, ICircuitBreaker
 {
-    // Protects the fields below. Never held while calling callbacks or event listeners.
+    // Protects the fields below, and the strategy. Never held while calling callbacks or event listeners.
     private readonly object stateLock = new();
+    // The changes to notify, by order.
+    private readonly Queue<CircuitStatus> changes = new();
+    private bool isNotifying;
     private CircuitStatus status = CircuitStatus.CLOSED;
     private DateTime closeTimestamp;
     private TimeSpan backoff;
@@ -22,6 +27,8 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     {
     }
 
+    protected internal ILogger Logger { get; internal set; } = NullLogger.Instance;
+
     public override bool Open(TimeSpan duration)
     {
         lock (stateLock)
@@ -30,8 +37,9 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
             closeTimestamp = DateTime.UtcNow + duration;
             if (!ChangeStatus(CircuitStatus.OPEN)) return false;
             openings++;
-            return true;
         }
+        Notify();
+        return true;
     }
 
     public override bool Close() => ChangeStatus(CircuitStatus.CLOSED);
@@ -39,7 +47,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     public override bool Closing()
     {
         var hasChanged = ChangeStatus(CircuitStatus.HALF_CLOSED);
-        if (hasChanged) OnHalfClosed();
+        Notify();
         return hasChanged;
     }
 
@@ -51,15 +59,59 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
         lock (stateLock)
         {
             if (status != CircuitStatus.OPEN || DateTime.UtcNow < closeTimestamp) return;
-            status = CircuitStatus.HALF_CLOSED;
+            ChangeStatus(CircuitStatus.HALF_CLOSED);
         }
-        OnHalfClosed();
+        Notify();
     }
 
     /// <summary>
-    /// The backoff is over. Called once each time, by the timer or by the call that noticed it.
+    /// The circuit opened. Called once each time.
     /// </summary>
-    protected virtual void OnHalfClosed() { /* no one to notify */ }
+    protected virtual Task OnOpenedAsync() => Task.CompletedTask;
+
+    /// <summary>
+    /// The backoff is over. Called once each time, whether it was noticed by the timer or by a call.
+    /// </summary>
+    protected virtual Task OnHalfClosedAsync() => Task.CompletedTask;
+
+    /// <summary>
+    /// Starts notifying the changes, unless someone already is. Does nothing with the lock, which must be released first.
+    /// </summary>
+    private void Notify()
+    {
+        if (Monitor.IsEntered(stateLock)) return;
+        lock (stateLock)
+        {
+            if (isNotifying || changes.Count == 0) return;
+            isNotifying = true;
+        }
+        _ = NotifyAsync();
+    }
+
+    // One at a time, so that what is done when the circuit opens ends before what is done when it resets.
+    private async Task NotifyAsync()
+    {
+        while (true)
+        {
+            CircuitStatus change;
+            lock (stateLock)
+            {
+                if (!changes.TryDequeue(out change))
+                {
+                    isNotifying = false;
+                    return;
+                }
+            }
+            try
+            {
+                await (change == CircuitStatus.OPEN ? OnOpenedAsync() : OnHalfClosedAsync()).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                Logger.LogError(e, "Failed to handle the change of the circuit to {Status}.", change);
+            }
+        }
+    }
 
     private bool ChangeStatus(CircuitStatus newStatus)
     {
@@ -67,6 +119,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
         {
             var hasChanged = status != newStatus;
             status = newStatus;
+            if (hasChanged && newStatus != CircuitStatus.CLOSED) changes.Enqueue(newStatus);
             return hasChanged;
         }
     }
@@ -222,18 +275,23 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
         call.IsRegistered = true;
         try
         {
-            // The circuit opened after this call started, so its result says nothing about the current state of the resource.
-            bool isOutdated;
-            lock (stateLock) isOutdated = call.Openings != openings;
-            if (isOutdated) return;
+            // With the lock until the state changes. Otherwise, the circuit could open meanwhile and an old success would close it.
+            lock (stateLock)
+            {
+                // The circuit opened after this call started, so its result says nothing about the current state of the resource.
+                if (call.Openings != openings) return;
+                // It took too long and was replaced by another probe, which is the one that decides.
+                if (call.Probe != null && call.Probe != probe) return;
 
-            if (failure == null) Strategy.RegisterSucess();
-            else if (failure is CircuitException) Strategy.RegisterFailure();
-            else Strategy.RegisterUncontrolledFailure();
+                if (failure == null) Strategy.RegisterSucess();
+                else if (failure is CircuitException) Strategy.RegisterFailure();
+                else Strategy.RegisterUncontrolledFailure();
+            }
         }
         finally
         {
             call.Probe?.TrySetResult();
+            Notify();
         }
     }
 

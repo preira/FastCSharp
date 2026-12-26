@@ -72,8 +72,8 @@ public class Injection_UnitTest
         Assert.Same(services.GetRequiredService<ICircuitBreaker>(), events);
         var opened = 0;
         using var reset = new ManualResetEventSlim();
-        events.OnOpen += _ => opened++;
-        events.OnReset += _ => reset.Set();
+        events.OnOpen += _ => { opened++; return Task.CompletedTask; };
+        events.OnReset += _ => { reset.Set(); return Task.CompletedTask; };
 
         Fail(events);
         Assert.Equal(1, opened);
@@ -88,8 +88,10 @@ public class Injection_UnitTest
     {
         using var services = Services(json);
         var breaker = services.GetRequiredService<IEventDrivenCircuitBreaker>();
-        breaker.OnOpen += _ => Assert.Fail("It should not open.");
+        var opened = false;
+        breaker.OnOpen += _ => { opened = true; return Task.CompletedTask; };
         for (var i = 0; i < 10; i++) Fail(breaker, new NotImplementedException("mine"));
+        Assert.False(opened);
         Assert.False(breaker.IsOpen);
         Assert.True(breaker.Wrap(() => { })());
     }

@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+
 namespace FastCSharp.Circuit.Breaker;
 
 // create a circuit breaker that is Event driven, based on the AbstractBreaker class. 
@@ -7,15 +9,17 @@ public class EventDrivenCircuitBreaker : AbstractBreaker, IEventDrivenCircuitBre
     public const string TypeName = "EventDrivenCircuitBreaker";
     private volatile CancellationTokenSource? currentBackoff;
 
-    private event Action<object>? OnResetListenners;
-    public event Action<object> OnReset
+    private event Func<object, Task>? OnResetListenners;
+    /// <inheritdoc/>
+    public event Func<object, Task> OnReset
     {
         add { OnResetListenners += value; }
         remove { OnResetListenners -= value; }
     }
 
-    private event Action<object>? OnOpenListenners;
-    public event Action<object> OnOpen
+    private event Func<object, Task>? OnOpenListenners;
+    /// <inheritdoc/>
+    public event Func<object, Task> OnOpen
     {
         add { OnOpenListenners += value; }
         remove { OnOpenListenners -= value; }
@@ -29,14 +33,31 @@ public class EventDrivenCircuitBreaker : AbstractBreaker, IEventDrivenCircuitBre
     {
         if (!base.Open(duration)) return false;
 
+        // Doesn't wait for the listeners, which may take longer than the backoff.
         var cancellation = new CancellationTokenSource();
         currentBackoff = cancellation;
-        OnOpenListenners?.Invoke(this);
         _ = HalfCloseAfterBackoffAsync(cancellation.Token);
         return true;
     }
 
-    protected override void OnHalfClosed() => OnResetListenners?.Invoke(this);
+    protected override Task OnOpenedAsync() => CallAsync(OnOpenListenners, nameof(OnOpen));
+
+    protected override Task OnHalfClosedAsync() => CallAsync(OnResetListenners, nameof(OnReset));
+
+    private async Task CallAsync(Func<object, Task>? listeners, string name)
+    {
+        foreach (var listener in listeners?.GetInvocationList().Cast<Func<object, Task>>() ?? [])
+        {
+            try
+            {
+                await listener(this).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                Logger.LogError(e, "A listener of {Event} failed.", name);
+            }
+        }
+    }
 
     /// <inheritdoc/>
     public bool CancelBackoff()

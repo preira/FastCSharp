@@ -14,7 +14,9 @@ stateDiagram-v2
 Garantias:
 
 - **Cada mudança de estado é atómica** e notifica os eventos uma só vez, mesmo com várias vias em simultâneo.
+- **O resultado de uma chamada é avaliado e aplicado com o lock**, por isso o circuito não pode abrir a meio e ser fechado por um sucesso anterior.
 - **Os eventos são chamados fora do lock**, por isso podem usar o circuito, e até voltar a abri-lo.
+- **Os eventos são entregues por ordem e um de cada vez.** Um listener que falhe é registado no log e não afeta os outros, nem a recuperação.
 - **Cada abertura tem a sua pausa.** A tarefa de uma abertura anterior não interrompe a pausa da seguinte.
-- **Só uma chamada testa o recurso** em `HALF_CLOSED`. As outras chamadas assíncronas esperam pelo resultado.
+- **Só uma chamada testa o recurso** em `HALF_CLOSED`. As outras chamadas assíncronas esperam pelo resultado. Se demorar mais do que a pausa, é substituída por outra e o seu resultado é ignorado.
 - **Uma chamada iniciada antes da abertura é ignorada**, porque o seu resultado nada diz sobre o estado atual do recurso.

@@ -1,6 +1,7 @@
 using FastCSharp.Exceptions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace FastCSharp.Circuit.Breaker;
 
@@ -28,13 +29,15 @@ public class CircuitBreakerConfig
         BreakerStrategy strategy = !Enabled 
             ? new NeverOpenBreakerStrategy() 
             : Required(Strategy, nameof(Strategy)).NewStrategy(Required(Backoff, nameof(Backoff)).NewBackoff(services), services);
-        return Type switch
+        ICircuitBreaker breaker = Type switch
         {
             CircuitBreaker.TypeName => new CircuitBreaker(strategy),
             BlockingCircuitBreaker.TypeName => new BlockingCircuitBreaker(strategy),
             EventDrivenCircuitBreaker.TypeName => new EventDrivenCircuitBreaker(strategy),
             _ => Custom<Func<IServiceProvider, BreakerStrategy, ICircuitBreaker>>(services, Type, "type")(services!, strategy)
         };
+        if (breaker is AbstractBreaker known && services?.GetService<ILoggerFactory>() is { } loggers) known.Logger = loggers.CreateLogger(breaker.GetType());
+        return breaker;
     }
 
     /// <summary>
