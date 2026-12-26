@@ -602,21 +602,68 @@ public class Pool_UnitTest
     }
 
     [Fact]
-    public async Task CreationIsRetriedWithAPauseWhileARequestWaits()
+    public async Task TheTimeoutDoesNotIncludeTheCreation()
+    {
+        await using var pool = NewPool(1, async () => { await Task.Delay(300); return new Item(new Int()); });
+        Assert.NotNull(await pool.BorrowAsync(this, 1));
+    }
+
+    [Fact]
+    public async Task IndividualsAreCreatedAtTheSameTime()
+    {
+        var started = 0;
+        var allStarted = new TaskCompletionSource();
+        // None is created until the 5 are being created.
+        await using var pool = NewPool(5, async () =>
+        {
+            if (Interlocked.Increment(ref started) == 5) allStarted.SetResult();
+            await allStarted.Task;
+            return new Item(new Int());
+        });
+        var items = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => pool.BorrowAsync(new Owner(), 1))).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(5, items.Distinct().Count());
+        // It doesn't grow beyond the maximum.
+        await Assert.ThrowsAsync<TimeoutException>(() => pool.BorrowAsync(this, 1));
+        Assert.Equal(5, started);
+    }
+
+    [Fact]
+    public async Task ACreationErrorIsThrownToTheRequestAndGivesItsPlaceToAnother()
     {
         var attempts = 0;
-        var isWorking = false;
-        await using var pool = NewPool(1, () =>
+        var firstMayFail = new TaskCompletionSource();
+        await using var pool = NewPool(1, async () =>
         {
-            Interlocked.Increment(ref attempts);
-            return Volatile.Read(ref isWorking) ? Task.FromResult(new Item(new Int())) : throw new InvalidOperationException("no broker");
+            if (Interlocked.Increment(ref attempts) > 1) return new Item(new Int());
+            await firstMayFail.Task;
+            throw new IOException("broker down");
         });
-        await Assert.ThrowsAsync<TimeoutException>(() => pool.BorrowAsync(this, 300));
-        Assert.InRange(attempts, 2, 31);
+        var first = pool.BorrowAsync(this);
+        var second = pool.BorrowAsync(this, 60000);
+        await Task.Delay(50);
+        Assert.False(second.IsCompleted);
 
-        var waiting = pool.BorrowAsync(this, 60000);
-        Volatile.Write(ref isWorking, true);
-        Assert.NotNull(await waiting.WaitAsync(TimeSpan.FromSeconds(5)));
+        firstMayFail.SetResult();
+
+        Assert.Equal("broker down", (await Assert.ThrowsAsync<IOException>(() => first)).Message);
+        Assert.NotNull(await second.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(2, attempts);
+        Assert.Equal(1, pool.Count);
+    }
+
+    [Fact]
+    public async Task AnIndividualCreatedAfterThePoolIsDisposedIsDisposedToo()
+    {
+        var mayCreate = new TaskCompletionSource();
+        var item = new Item(new Int());
+        var pool = NewPool(1, async () => { await mayCreate.Task; return item; });
+        var request = pool.BorrowAsync(this);
+
+        await pool.DisposeAsync();
+        mayCreate.SetResult();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => request.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(item.IsDisposed);
     }
 
     [Fact]

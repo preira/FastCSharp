@@ -32,21 +32,15 @@ where K : class, IDisposable
     private readonly PoolStatsLog? statsLog;
     private readonly SemaphoreSlim _lock = new (1, 1);
     private readonly TimeSpan lockDefaultTimeout = TimeSpan.FromMilliseconds(60000);
-    private static readonly TimeSpan CreationRetryInterval = TimeSpan.FromMilliseconds(10);
 
     /// <summary>
-    /// Requests sleeping until there is a change in the pool. Only accessed with the lock.
-    /// WaitForPulseAsync, Pulse and PulseAll do the same as the methods of Monitor, which can't be used with await.
+    /// Wakes up the requests that are waiting for an individual, as Monitor.Pulse does, which can't be used with await.
     /// </summary>
-    private readonly LinkedList<TaskCompletionSource> waiting = new();
-
-    /// <summary>
-    /// Flag to indicate if an individual is being added to the pool.
-    /// This is used to prevent multiple threads from trying to add individuals at the same time.
-    /// It is set to 1 when an individual is being added and reset to 0 when the addition is complete.
-    /// Using int instead of bool allows to use Interlocked operations for thread safety, simplifying the implementation.
-    /// </summary>
-    private int isAddingIndividual = 0;
+    private readonly SemaphoreSlim _signal = new (0);
+    /// <summary>How many requests are waiting. Only accessed with the lock.</summary>
+    private int waiting = 0;
+    /// <summary>How many individuals, already included in Count, are still being created. Only accessed with the lock.</summary>
+    private int creating = 0;
 
     private readonly object _idxLock = new();
     private int idx = 0;
@@ -128,84 +122,83 @@ where K : class, IDisposable
         }
     }
 
-    private async Task<bool> AddIndividualAsync()
+    /// <summary>
+    /// Adds an individual during the initialization. The pool may be used meanwhile, so it is only needed if the minimum size wasn't reached.
+    /// </summary>
+    private async Task AddIndividualAsync()
     {
-        Individual<K>? individual = null;
-        try
-        {
-            individual = await CreateIndividualAsync().ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            logger.LogDebug(ex, "Error creating individual.");
-            // The requests that are waiting will try again.
-            await Task.Delay(CreationRetryInterval).ConfigureAwait(false);
-        }
+        var individual = await CreateIndividualAsync().ConfigureAwait(false);
 
-        var isAdded = false;
-        var isLockAcquired = await _lock.WaitAsync(lockDefaultTimeout).ConfigureAwait(false);
-        try
+        await _lock.WaitAsync().ConfigureAwait(false);
+        var isAdded = !disposed && count < MinSize;
+        if (isAdded)
         {
-            if (individual != null && !disposed && count < MaxSize)
-            {
-                available.Enqueue(individual);
-                Interlocked.Increment(ref count);
-                stats?.UpdateSize(Count);
-                isAdded = true;
-            }
-        }
-        finally
-        {
-            Interlocked.Exchange(ref isAddingIndividual, 0);
+            available.Enqueue(individual);
+            Interlocked.Increment(ref count);
+            stats?.UpdateSize(Count);
             Pulse();
-            if (isLockAcquired)
-            {
-                _lock.Release();
-            }
         }
+        _lock.Release();
 
-        if (individual != null && !isAdded) await individual.DisposeValueAsync().ConfigureAwait(false);
-        return isAdded;
+        if (!isAdded) await individual.DisposeValueAsync().ConfigureAwait(false);
     }
 
+    /// <inheritdoc/>
     public async Task<T> BorrowAsync(object caller, double timeoutInMilliseconds = -1)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
 
         // -1 signals to use default
         var timeoutSpan = timeoutInMilliseconds > -1 ? TimeSpan.FromMilliseconds(timeoutInMilliseconds) : DefaultTimeout;
-        var timeLimit = DateTime.UtcNow.Add(timeoutSpan);
 
-        if (!await _lock.WaitAsync(timeoutSpan))
-        {
-            stats?.AddRequest(isHit: false);
-            throw TimedOut(timeoutSpan);
-        }
+        return await GetAvailableOrReserveAsync(caller, timeoutSpan).ConfigureAwait(false) 
+            // The timeout is for waiting for the others. How long a creation may take is up to who creates.
+            ?? await CreateReservedAsync(caller).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Waits until there is an individual available, or room for a new one.
+    /// </summary>
+    /// <returns>Null if there is room for a new one. The place is reserved and must be filled with CreateReservedAsync.</returns>
+    private async Task<T?> GetAvailableOrReserveAsync(object caller, TimeSpan timeout)
+    {
+        var timeLimit = DateTime.UtcNow.Add(timeout);
+        await _lock.WaitAsync().ConfigureAwait(false);
         try
         {
-            var individual = GetIndividual(caller);
-            stats?.AddRequest(isHit: individual != null);
-            if (individual == null) stats?.Add(PoolEvent.Wait);
+            stats?.AddRequest(isHit: !available.IsEmpty);
+            if (available.IsEmpty && count >= MaxSize) stats?.Add(PoolEvent.Wait);
 
-            while (individual == null)
+            while (true)
             {
+                ObjectDisposedException.ThrowIf(disposed, this);
+
+                if (available.TryDequeue(out var individual))
+                {
+                    PutInUse(caller, individual);
+                    // The next request may also have an individual available, or room for a new one.
+                    Pulse();
+                    return (T)individual;
+                }
+
+                if (count < MaxSize)
+                {
+                    Interlocked.Increment(ref count);
+                    creating++;
+                    Pulse();
+                    return null;
+                }
+
                 var remaining = GetRemainingTime(timeLimit);
                 if (remaining == TimeSpan.Zero)
                 {
                     // The pool may be exhausted by individuals that were lost, instead of being returned.
                     _PurgeInUse();
-                    throw TimedOut(timeoutSpan);
+                    throw TimedOut(timeout);
                 }
 
-                await WaitForPulseAsync(remaining);
-
-                ObjectDisposedException.ThrowIf(disposed, this);
-                individual = GetIndividual(caller);
+                await WaitForPulseAsync(remaining).ConfigureAwait(false);
             }
-
-            // The next request may also have an individual available, or room for a new one.
-            Pulse();
-            return (T)individual;
         }
         finally
         {
@@ -214,36 +207,70 @@ where K : class, IDisposable
     }
 
     /// <summary>
-    /// Releases the lock and sleeps until there is a change in the pool or the time runs out. Then, gets the lock back.
+    /// Creates an individual for the caller, in the place that was reserved. It doesn't hold the lock, so several can be created at the same time.
+    /// If it fails, the caller gets the error and the place is given to another request.
     /// </summary>
-    private async Task WaitForPulseAsync(TimeSpan timeout)
+    private async Task<T> CreateReservedAsync(object caller)
     {
-        var signal = waiting.AddLast(new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
-        _lock.Release();
-        await signal.Value.Task.WaitAsync(timeout).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        await _lock.WaitAsync();
-        // It is still there if the time ran out.
-        if (signal.List != null) waiting.Remove(signal);
+        T? individual = null;
+        var isInUse = false;
+        try
+        {
+            individual = await CreateIndividualAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            await _lock.WaitAsync().ConfigureAwait(false);
+            creating--;
+            if (individual != null && !disposed)
+            {
+                PutInUse(caller, individual);
+                stats?.UpdateSize(Count);
+                isInUse = true;
+            }
+            else
+            {
+                Interlocked.Decrement(ref count);
+                Pulse();
+            }
+            _lock.Release();
+        }
+        if (isInUse) return individual;
+
+        await individual.DisposeValueAsync().ConfigureAwait(false);
+        throw new ObjectDisposedException(GetType().FullName);
     }
 
     /// <summary>
-    /// Wakes up the request that has been waiting the longest. 
+    /// Releases the lock and sleeps until there is a change in the pool or the time runs out. Then, gets the lock back.
+    /// The caller must check the pool again: another request may have been faster.
+    /// </summary>
+    private async Task WaitForPulseAsync(TimeSpan timeout)
+    {
+        waiting++;
+        _lock.Release();
+        await _signal.WaitAsync(timeout).ConfigureAwait(false);
+        await _lock.WaitAsync().ConfigureAwait(false);
+        waiting--;
+    }
+
+    /// <summary>
+    /// Wakes up one of the waiting requests.
     /// Calls to this method <b>MUST</b> come with a lock on the pool.
     /// </summary>
     private void Pulse()
     {
-        if (waiting.First is not { } signal) return;
-        waiting.RemoveFirst();
-        signal.Value.SetResult();
+        // Signals aren't kept for later: with no one waiting, there is no one to wake up.
+        if (_signal.CurrentCount < waiting) _signal.Release();
     }
 
     /// <summary>
-    /// Wakes up all the requests.
+    /// Wakes up all the waiting requests.
     /// Calls to this method <b>MUST</b> come with a lock on the pool.
     /// </summary>
     private void PulseAll()
     {
-        while (waiting.Count > 0) Pulse();
+        if (waiting > 0) _signal.Release(waiting);
     }
 
     /// <summary>
@@ -256,33 +283,6 @@ where K : class, IDisposable
     {
         TimeSpan remaining = timeLimit - DateTime.UtcNow;
         return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
-    }
-
-    private Individual<K>? GetIndividual(object caller)
-    {
-        Individual<K>? individual;
-
-        available.TryDequeue(out individual);
-
-        if (individual != null)
-        {
-            PutInUse(caller, individual);
-        }
-        else
-        {
-            // The size comes first: the flag is only reset by AddIndividualAsync.
-            if (count < MaxSize && Interlocked.CompareExchange(ref isAddingIndividual, 1, 0) == 0)
-            {
-                // trigger add a new Individual, which wakes up a waiting request when it ends.
-                _ = Task.Run(async () =>
-                {
-                    await AddIndividualAsync().ConfigureAwait(false);
-                }).ConfigureAwait(false);
-            }
-
-        }
-
-        return individual;
     }
 
     private TimeoutException TimedOut(TimeSpan timeout)
@@ -359,7 +359,7 @@ where K : class, IDisposable
     {
         var lost = inUse.Where(e => !e.Value.TryGetTarget(out var individual) || individual.IsDisposed).ToList();
         lost.ForEach(e => inUse.TryRemove(e.Key, out _));
-        Interlocked.Exchange(ref count, inUse.Count + available.Count);
+        Interlocked.Exchange(ref count, inUse.Count + available.Count + creating);
         stats?.UpdateSize(Count);
         if (lost.Count > 0)
         {

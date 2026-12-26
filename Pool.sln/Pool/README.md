@@ -8,7 +8,7 @@ Object Pool composed by individuals that can be used and reused. When disposed, 
 |---|---|
 | `Name` | Identifies the pool in the log |
 | `MinSize`, `MaxSize` | How many individuals to keep, and how many there may be at most |
-| `DefaultWaitTimeout` | How long to wait for an individual before throwing a `TimeoutException`, 1 second by default |
+| `DefaultWaitTimeout` | How long to wait for an individual when all are in use, before throwing a `TimeoutException`, 1 second by default |
 | `Initialize` | Whether to create `MinSize` individuals at once, instead of when needed |
 | `GatherStats` | Whether to gather statistics, `true` by default |
 | `StatsLog` | When to write the statistics to the log |
@@ -17,12 +17,13 @@ Object Pool composed by individuals that can be used and reused. When disposed, 
 `Stats` has the totals since the pool was created. `FullStatsReport` is a JSON document with the total and the history of the last 60 seconds, 60 minutes, 24 hours, 31 days, 12 months and every year:  
 ```json
 {
-  "total": { "start": "2026-12-01T09:12:44Z", "requests": 1200, "hits": 1190, "misses": 10, "waits": 10, "timeouts": 0, "errors": 0, "returns": 1200, "disposed": 0, "purges": 0, "sizeChanges": 5, "minSize": 0, "maxSize": 5 },
+  "total": { "start": "2026-12-01T09:12:44Z", "requests": 1200, "hits": 1190, "misses": 10, "waits": 5, "timeouts": 0, "errors": 0, "returns": 1200, "disposed": 0, "purges": 0, "sizeChanges": 5, "minSize": 0, "maxSize": 5 },
   "seconds": [ ],
   "minutes": [ { "start": "2026-12-01T10:15:00Z", "requests": 20, "hits": 20 } ],
   "hours": [ ], "days": [ ], "months": [ ], "years": [ ]
 }
 ```
+* `misses` are the requests that found no individual available. Of those, `waits` are the ones that had to wait because the pool was full.
 * Each period has the same counts as the total (some were omitted above). Counts can be added, so any interval can be calculated, such as a week from its days.
 * Periods when nothing happened are left out.
 * All dates are UTC.
@@ -46,8 +47,12 @@ Keep in mind that:
 * When a line isn't written on the hour, that hour is incomplete, and appears again, complete, in the next one. Add the totals of several lines, not their hours.
 * If the process is killed, what happened since the last line is lost.
 
-## Waiting for an individual
-When all the individuals are in use, a request sleeps, without using a thread, until one is returned or there is room for a new one. It throws a `TimeoutException` if that takes too long, or an `ObjectDisposedException` if the pool is disposed meanwhile. The one waiting the longest is woken first, but a new request may still get ahead of it.  
+## Getting an individual
+A request gets one that is available. If there is none, what happens depends on the size of the pool:  
+* **Below `MaxSize`**, the request creates a new individual. Several requests can do it at the same time, so the pool grows as fast as needed. An error is thrown to the request that got it, and the next request tries again.
+* **At `MaxSize`**, the request sleeps, without using a thread, until an individual is returned or there is room for a new one. It throws a `TimeoutException` if that takes longer than the timeout, or an `ObjectDisposedException` if the pool is disposed meanwhile.
+
+The timeout is only for waiting for the others. It doesn't limit the creation, which must have its own timeout.  
 
 ## Lost individuals
 Always dispose an individual, preferably with `await using`. When a request times out, the pool replaces the individuals that were garbage collected without being returned, and logs a warning.  

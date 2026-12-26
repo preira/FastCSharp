@@ -31,17 +31,18 @@ public sealed class IntegrationTheoryAttribute : TheoryAttribute
 }
 
 /// <summary>
-/// Keeps the warnings logged by the application.
+/// Keeps the warnings and errors logged by the application.
 /// </summary>
 public sealed class LogCollector : ILoggerProvider, ILogger
 {
     public ConcurrentQueue<string> Warnings { get; } = new();
+    public ConcurrentQueue<string> Errors { get; } = new();
     public ILogger CreateLogger(string categoryName) => this;
     public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-    public bool IsEnabled(LogLevel logLevel) => logLevel == LogLevel.Warning;
+    public bool IsEnabled(LogLevel logLevel) => logLevel is LogLevel.Warning or LogLevel.Error;
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
     {
-        if (IsEnabled(logLevel)) Warnings.Enqueue(formatter(state, exception));
+        if (IsEnabled(logLevel)) (logLevel == LogLevel.Warning ? Warnings : Errors).Enqueue(formatter(state, exception));
     }
     public void Dispose() { /* nothing to dispose */ }
 }

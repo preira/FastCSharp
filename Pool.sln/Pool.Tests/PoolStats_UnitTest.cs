@@ -80,7 +80,8 @@ public class PoolStats_UnitTest
 
         Assert.Equal(2, pool.Stats!.RequestCount);
         Assert.Equal(0, pool.Stats.HitRatio);
-        Assert.Equal(1, pool.Stats.WaitRatio);
+        // The first one created its individual instead of waiting.
+        Assert.Equal(0.5, pool.Stats.WaitRatio);
         Assert.Equal(0.5, pool.Stats.TimeoutRatio);
     }
 

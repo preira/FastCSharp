@@ -63,6 +63,30 @@ public class Rabbit_IntegrationTest
     }
 
     [IntegrationFact]
+    public async Task TheFirstMessageWaitsForTheConnection()
+    {
+        await Broker.DeclareAsync("first");
+        var configuration = Broker.Configuration("first");
+        // Much less than it takes to connect: it only limits the wait for a connection that is in use.
+        configuration["RabbitConfig:Publishers:0:Pool:DefaultWaitTimeout"] = "00:00:00.001";
+        await using var services = Services(configuration);
+        Assert.True(await Publish(services, "SALES", 1));
+    }
+
+    [IntegrationFact]
+    public async Task AMissingExchangeIsReportedAtOnce()
+    {
+        var logs = new LogCollector();
+        await Broker.DeclareAsync("missing");
+        var configuration = Broker.Configuration("missing");
+        configuration["RabbitConfig:Publishers:0:Exchanges:SALES:Name"] = "no-such-exchange";
+        await using var services = Services(configuration, logs: logs);
+        Assert.False(await Publish(services, "SALES", 1));
+        Assert.Contains(logs.Errors, error => error.Contains("no-such-exchange"));
+        Assert.DoesNotContain(logs.Errors, error => error.Contains(nameof(TimeoutException)));
+    }
+
+    [IntegrationFact]
     public async Task PublishesDirectlyToAQueueAndReportsHealth()
     {
         await Broker.DeclareAsync("direct");
