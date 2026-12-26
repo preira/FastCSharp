@@ -49,5 +49,5 @@ public static class RabbitErrors
     };
 
     // The names of users and virtual hosts may have any word.
-    private static string WithoutNames(string text) => Regex.Replace(text, "'[^']*'", "''");
+    private static string WithoutNames(string text) => Regex.Replace(text, "'[^']*'", "''", RegexOptions.None, TimeSpan.FromSeconds(1));
 }

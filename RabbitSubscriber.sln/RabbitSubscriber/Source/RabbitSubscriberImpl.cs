@@ -37,7 +37,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         get 
         {
             // In another thread, to avoid a deadlock if the caller has a synchronization context.
-            return Task.Run(IsHealthyAsync).GetAwaiter().GetResult();
+            return Task.Run(IsHealthyAsync, CancellationToken.None).GetAwaiter().GetResult();
         }
     }
 
@@ -48,7 +48,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         try
         {
             // The answer isn't cancelled, only ignored, since the channel is also used to consume.
-            var queue = await current.QueueDeclarePassiveAsync(QConfig.Name!).WaitAsync(HealthTimeout);
+            var queue = await current.QueueDeclarePassiveAsync(QConfig.Name!, CancellationToken.None).WaitAsync(HealthTimeout, stopping);
             // When the queue is deleted the consumer is gone, even if the queue is created again.
             return queue.QueueName == QConfig.Name && (IsPaused || isConsuming);
         }
@@ -66,6 +66,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         ) : base()
     {
         this.connect = connect;
+        stopping = disposing.Token;
         QConfig = queue;
         Options = QConfig.Options;
 
@@ -80,6 +81,12 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
     // Allows only one thread to connect or register at a time.
     private readonly SemaphoreSlim connectionLock = new(1, 1);
     private readonly CancellationTokenSource disposing = new();
+    // Can still be used after the source is disposed.
+    private readonly CancellationToken stopping;
+
+    // The requests to the broker are explicitly not cancelled. It may have already accepted them, and then there would be a 
+    // consumer that no one knows about, or a processed message that is delivered again. Closing the connection ends them.
+
     // The channel where the consumer is registered.
     private IChannel? consumingChannel;
     private AsyncEventingBasicConsumer? consumer;
@@ -91,7 +98,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
     private bool IsPaused => active.IsCancellationRequested;
 
     /// <inheritdoc/>
-    public async Task ResetConnectionAsync() => await WithLock(() => ReConnect(disposing.Token), disposing.Token);
+    public async Task ResetConnectionAsync() => await WithLock(() => ReConnect(stopping), stopping);
 
     private async Task WithLock(Func<Task> action, CancellationToken cancellation)
     {
@@ -135,13 +142,13 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
                     return Task.CompletedTask;
                 };
 
-                channel = await connection.CreateChannelAsync();
+                channel = await connection.CreateChannelAsync(cancellationToken: CancellationToken.None);
                 channel.ChannelShutdownAsync += ShutdownEventHandler("channel");
             }
             else if (channel == null || channel.IsClosed)
             {
                 channel?.Dispose();
-                channel = await connection.CreateChannelAsync();
+                channel = await connection.CreateChannelAsync(cancellationToken: CancellationToken.None);
             }
 
             isConnected = connection.IsOpen && channel.IsOpen;
@@ -190,7 +197,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         var callback = _callback ?? throw new IncorrectInitializationException("Callback not registered. Check your implementation.");
 
         var current = Resume();
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(current.Token, disposing.Token);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(current.Token, stopping);
         try
         {
             await WithLock(async () =>
@@ -229,10 +236,10 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
             if (consumingChannel == channel) await CancelConsumer();
 
             // don't declare, just check if exists
-            await channel!.QueueDeclarePassiveAsync(queue: QConfig.Name!);
+            await channel!.QueueDeclarePassiveAsync(queue: QConfig.Name!, CancellationToken.None);
 
             // BasicQos configuration setting from config read.
-            await channel.BasicQosAsync(QConfig.PrefetchSize ?? 0, QConfig.PrefetchCount ?? 0, global: false);
+            await channel.BasicQosAsync(QConfig.PrefetchSize ?? 0, QConfig.PrefetchCount ?? 0, global: false, CancellationToken.None);
 
             // It may have been paused meanwhile.
             cancellation.ThrowIfCancellationRequested();
@@ -242,7 +249,8 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
             await channel.BasicConsumeAsync(queue: QConfig.Name!,
                                     autoAck: false,
                                     consumer: consumer,
-                                    consumerTag: ConsumerTag);
+                                    consumerTag: ConsumerTag,
+                                    cancellationToken: CancellationToken.None);
             consumingChannel = channel;
             return true;
         }
@@ -280,7 +288,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         // From now on, it isn't expected to be registered.
         consumer = null;
         isConsuming = false;
-        await channel!.BasicCancelAsync(ConsumerTag);
+        await channel!.BasicCancelAsync(ConsumerTag, cancellationToken: CancellationToken.None);
         consumingChannel = null;
     }
 
@@ -303,7 +311,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         try
         {
             // Waits for a registration in progress, which now gives up.
-            await WithLock(StopConsuming, disposing.Token);
+            await WithLock(StopConsuming, stopping);
         }
         catch (Exception) when (disposing.IsCancellationRequested)
         {
@@ -341,7 +349,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
     {
         logger.Log(LogLevel.Trace)("Close channel initiated by consumer '{Tag}' for queue '{Queue}'.", ConsumerTag, QConfig.Name);
         // For Reply Codes, refer to https://www.rfc-editor.org/rfc/rfc2821#page-42
-        await channel!.CloseAsync(421, "Consumer temporarily unavailable.");
+        await channel!.CloseAsync(421, "Consumer temporarily unavailable.", CancellationToken.None);
     }
 
     /// <summary>
@@ -382,7 +390,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
                 {
                     // Deserialization exception is a final exception and removes the message from the queue.
                     logger.LogException(LogLevel.Error)(e, "Discarding unparseable message with id: {messageId} and tag: {Tag}", ea.BasicProperties.MessageId, ea.DeliveryTag);
-                    await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: false);
+                    await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: false, cancellationToken: CancellationToken.None);
                     return;
                 }
 
@@ -390,32 +398,32 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
                 if (success)
                 {
                     logger.Log(LogLevel.Trace)(" [Processing] Message with delivery tag: {Tag}", ea.DeliveryTag);
-                    await source.BasicAckAsync(deliveryTag: ea.DeliveryTag, multiple: false);
+                    await source.BasicAckAsync(deliveryTag: ea.DeliveryTag, multiple: false, cancellationToken: CancellationToken.None);
                 }
                 else
                 {
                     // Since RabbitMQ 4.3 a nack doesn't count towards the delivery limit of the queue, and a reject does.
                     logger.Log(LogLevel.Trace)(" [Rejecting and requeing] Message with delivery tag: {Tag}", ea.DeliveryTag);
-                    await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: true);
+                    await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: true, cancellationToken: CancellationToken.None);
                 }
             }
             catch (UnauthorizedAccessException e)
             {
                 // Unauthorized exception is a final exception and removes the message from the queue hopefully to a DLQ.
                 logger.LogException(LogLevel.Error)(e, "Unacking unauthorized message with tag '{Tag}' with requeue set to false. Hope you have DLQ set.", ea.DeliveryTag);
-                await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: false);
+                await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: false, cancellationToken: CancellationToken.None);
             }
             catch (ResourceUnavailableException e)
             {
                 // Such as an open circuit. The message isn't to blame, so this must not count towards the delivery limit.
                 logger.LogWarning("Message with tag: {Tag} returned to queue '{Queue}' without counting as a failure: {Message}", ea.DeliveryTag, QConfig.Name, e.Message);
-                await source.BasicNackAsync(deliveryTag: ea.DeliveryTag, multiple: false, requeue: true);
+                await source.BasicNackAsync(deliveryTag: ea.DeliveryTag, multiple: false, requeue: true, cancellationToken: CancellationToken.None);
             }
             catch (Exception e)
             {
                 // Any other exception is considered a transient error and the message will be requeued.
                 logger.LogException(LogLevel.Error)(e, "Callback error processing message with tag: {Tag}. Message will be requeued until dead letter policy takes action.", ea.DeliveryTag);
-                await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: true);
+                await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: true, cancellationToken: CancellationToken.None);
             }
             finally
             {   
@@ -438,8 +446,9 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
                 {
                     channel?.Dispose();
                     connection?.Dispose();
-                }).Wait(CloseTimeout);
+                }, CancellationToken.None).Wait(CloseTimeout, CancellationToken.None);
                 if (!isClosed) logger.LogWarning("Could not close the connection gracefully.");
+                this.disposing.Dispose();
             }
         }
     }

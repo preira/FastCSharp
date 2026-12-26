@@ -42,19 +42,19 @@ public class EventDrivenCircuitBreaker : AbstractBreaker, IEventDrivenCircuitBre
 
     protected override Task OnOpenedAsync()
     {
-        Call(OnOpenListenners, nameof(OnOpen));
+        CallAll(OnOpenListenners, nameof(OnOpen));
         return Task.CompletedTask;
     }
 
     protected override Task OnHalfClosedAsync()
     {
-        Call(OnResetListenners, nameof(OnReset));
+        CallAll(OnResetListenners, nameof(OnReset));
         return Task.CompletedTask;
     }
 
     // By order, but without waiting for them to end: resetting a subscriber may take as long as its queue is missing, 
     // and meanwhile the other listeners must be called, and all of them must know if the circuit opens again.
-    private void Call(Func<object, Task>? listeners, string name)
+    private void CallAll(Func<object, Task>? listeners, string name)
     {
         foreach (var listener in listeners?.GetInvocationList().Cast<Func<object, Task>>() ?? [])
         {

@@ -14,6 +14,8 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     // The changes to notify, by order.
     private readonly Queue<CircuitStatus> changes = new();
     private bool isNotifying;
+    // The strategy is being called, with the lock.
+    private bool isRegistering;
     private CircuitStatus status = CircuitStatus.CLOSED;
     private DateTime closeTimestamp;
     private TimeSpan backoff;
@@ -76,14 +78,14 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     protected virtual Task OnHalfClosedAsync() => Task.CompletedTask;
 
     /// <summary>
-    /// Starts notifying the changes, unless someone already is. Does nothing with the lock, which must be released first.
+    /// Starts notifying the changes, unless someone already is. Does nothing when it is the strategy that changes the circuit, 
+    /// since the lock must be released first.
     /// </summary>
     private void Notify()
     {
-        if (Monitor.IsEntered(stateLock)) return;
         lock (stateLock)
         {
-            if (isNotifying || changes.Count == 0) return;
+            if (isRegistering || isNotifying || changes.Count == 0) return;
             isNotifying = true;
         }
         _ = NotifyAsync();
@@ -284,9 +286,17 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
                 // It took too long and was replaced by another probe, which is the one that decides.
                 if (call.Probe != null && call.Probe != probe) return;
 
-                if (failure == null) Strategy.RegisterSucess();
-                else if (failure is CircuitException) Strategy.RegisterFailure();
-                else Strategy.RegisterUncontrolledFailure();
+                isRegistering = true;
+                try
+                {
+                    if (failure == null) Strategy.RegisterSucess();
+                    else if (failure is CircuitException) Strategy.RegisterFailure();
+                    else Strategy.RegisterUncontrolledFailure();
+                }
+                finally
+                {
+                    isRegistering = false;
+                }
             }
         }
         finally
