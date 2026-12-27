@@ -8,7 +8,7 @@
     <version>2.0.0</version>
 
     <Authors>João Pereira</Authors>
-    <AssemblyName>FastCSharp.Obervability</AssemblyName>
+    <AssemblyName>FastCSharp.Observability</AssemblyName>
 
     <Description>Package containing functions to implement observability into FastCSharp libraries.</Description>
     <PackageTags>FastCSharp Observability Functions</PackageTags>
