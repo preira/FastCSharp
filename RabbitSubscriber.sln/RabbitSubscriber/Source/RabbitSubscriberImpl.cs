@@ -152,6 +152,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
             {
                 channel?.Dispose();
                 channel = await connection.CreateChannelAsync(cancellationToken: CancellationToken.None);
+                channel.ChannelShutdownAsync += ShutdownEventHandler("channel");
             }
 
             isConnected = connection.IsOpen && channel.IsOpen;

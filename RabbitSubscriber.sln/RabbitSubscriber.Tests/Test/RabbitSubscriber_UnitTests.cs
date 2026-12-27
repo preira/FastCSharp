@@ -471,6 +471,29 @@ public class RabbitSubscriber_UnitTest
     }
 
     [Fact]
+    public async Task Test_TheShutdownOfAReplacedChannelIsLogged()
+    {
+        var logger = new Mock<ILogger>();
+        logger.Setup(l => l.IsEnabled(It.IsAny<LogLevel>())).Returns(true);
+        var factory = new Mock<ILoggerFactory>();
+        factory.Setup(f => f.CreateLogger(It.IsAny<string>())).Returns(logger.Object);
+        var (connection, first) = NewConnection();
+        var (_, second) = NewConnection();
+        connection.SetupSequence(c => c.CreateChannelAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(first.Object).ReturnsAsync(second.Object);
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, factory.Object);
+        await subscriber.ResetConnectionAsync();
+
+        // Only the channel is lost, not the connection.
+        first.Setup(c => c.IsOpen).Returns(false);
+        first.Setup(c => c.IsClosed).Returns(true);
+        await subscriber.ResetConnectionAsync();
+        await second.RaiseAsync(c => c.ChannelShutdownAsync += null, second.Object, new ShutdownEventArgs(ShutdownInitiator.Peer, 406, "second channel closed"));
+
+        logger.Verify(l => l.Log(LogLevel.Warning, It.IsAny<EventId>(), It.Is<It.IsAnyType>((state, _) => $"{state}".Contains("second channel closed")),
+            It.IsAny<Exception?>(), It.IsAny<Func<It.IsAnyType, Exception?, string>>()), Times.Once);
+    }
+
+    [Fact]
     public async Task Test_DisposeDoesNotWaitForeverForTheBroker()
     {
         var channel = new Mock<IChannel>();
