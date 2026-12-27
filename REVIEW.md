@@ -3,11 +3,13 @@
 Registo da revisão componente a componente, no branch `review`, a partir do `main` em `e94a5ca`.
 Atualizado no fim de cada inspeção. Comparações com o NuGet (`e4a9e5b`) e com o `main` anterior ao PR 12 (`e94a5ca^1`).
 
+As alterações ficam por commitar até serem revistas.
+
 ## Progresso
 - [x] Parte 1: issues do SonarCloud sem impacto na lógica
 - [x] 0. Visão geral
-- [ ] 1. Base: 1.1 Common (feita), **1.2 Observability (em curso)**
-- [ ] 2. CircuitBreaker: 2.1 estados, 2.2 variantes, 2.3 estratégias, 2.4 configuração
+- [x] 1. Base: 1.1 Common, 1.2 Observability
+- [ ] 2. CircuitBreaker: **2.1 estados (em curso)**, 2.2 variantes, 2.3 estratégias, 2.4 configuração
 - [ ] 3. Pool: 3.1 contrato, 3.2 empréstimo, 3.3 devolução e fecho, 3.4 redução, 3.5 estatísticas
 - [ ] 4. RabbitCommon: 4.1 configuração, 4.2 ligação, 4.3 erros
 - [ ] 5. Publicação: 5.1 interface, 5.2 ligações, 5.3 canal, 5.4 publisher, 5.5 injeção
@@ -28,7 +30,8 @@ Atualizado no fim de cada inspeção. Comparações com o NuGet (`e4a9e5b`) e co
 | Inspeção | Tema |
 |---|---|
 | 1.1 | `DateTimeExtensions` já não é usado no repositório, mas está no NuGet: manter ou marcar como obsoleto? |
-| 1.2 | Propostas para o Observability (ver abaixo) |
+| 1.2 | `Summarize` não inclui as descrições, por isso não diz a razão do problema: acrescentar? |
+| 1.2 | `HealthReport` e `HealthStatus` têm os mesmos nomes que no ASP.NET Core, e não há ligação aos health checks dele |
 | 2.1 | Um circuito semiaberto aparece no relatório de saúde como `Healthy` e "Circuit is closed" |
 | 2.2, 6.3 | Comportamento com o circuito aberto quando ninguém liga `OnOpen` e `OnReset`: a mensagem anda em ciclo até ao fim do backoff (mais de 600 entregas em 3 s). Proposta: a exceção diz quanto falta, e o subscriber para a escuta e retoma sozinho. Nunca pode anular uma pausa pedida pela aplicação. Esperar com a mensagem na mão foi rejeitado, porque prende todas as que já foram entregues. |
 | 3.1 | S3971 e CA1816 em `Individual.cs` |
@@ -44,12 +47,6 @@ Atualizado no fim de cada inspeção. Comparações com o NuGet (`e4a9e5b`) e co
 | 6.2 | S6667: três logs de interrupções normais não passam a exceção. Já existiam, mas o `LogUtils` escondia-os do Sonar |
 | 6.3 | S6667 no log do circuito aberto; `MessageId` sempre vazio nos logs |
 
-### 1.2 Observability: propostas
-1. `ToString` e `Summarize` geram JSON inválido com duas dependências, ou com aspas na descrição. Gerar com `System.Text.Json`.
-2. `Summarize` só olha para as dependências diretas: um neto `Unhealthy` dá "Healthy".
-3. `AddDependency` lança exceção com dois componentes do mesmo nome, como dois subscribers.
-4. O assembly chama-se `FastCSharp.Obervability` (falta um "s"). Ainda não foi publicado com esse nome.
-
 ## Feito
 | Commit | O quê |
 |---|---|
@@ -61,3 +58,4 @@ Atualizado no fim de cada inspeção. Comparações com o NuGet (`e4a9e5b`) e co
 | `984fbba` | `GetRandomDouble` com a precisão pedida |
 | `8b2eebf` | `LogUtils` removido; o Common deixa de ter dependências |
 | `b781bd5` | `ProjectUrl` dos nove pacotes e README do Common |
+| `890a55a` | Observability: JSON válido, `Summarize` vê a árvore toda, nomes repetidos aceites, nome do assembly corrigido |
