@@ -1,3 +1,4 @@
+using FastCSharp.Observability;
 using Xunit;
 using FastCSharp.Circuit.Breaker;
 using System.Text.Json;
@@ -505,6 +506,18 @@ public class EventDrivenCircuitBreaker_UnitTest
         Assert.True(opened);
         await Task.Delay(1);
         Assert.True(reseted);
+    }
+
+    [Fact]
+    public async Task HealthReportDescribesTheCircuit()
+    {
+        var circuit = new CircuitBreaker(new FailuresThresholdBreakerStrategy(2, new FixedBackoff(TimeSpan.FromDays(1))));
+        var closed = await circuit.ReportHealthStatusAsync();
+        circuit.Open(TimeSpan.FromDays(1));
+        var open = await circuit.ReportHealthStatusAsync();
+
+        Assert.Equal((HealthStatus.Healthy, "Circuit is closed"), (closed.Status, closed.Description));
+        Assert.Equal((HealthStatus.Unhealthy, "Circuit is open"), (open.Status, open.Description));
     }
 
     [Fact]

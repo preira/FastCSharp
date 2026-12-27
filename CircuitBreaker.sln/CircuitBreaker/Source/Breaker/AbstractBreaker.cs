@@ -310,10 +310,11 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     {
         return await Task.Run(() => 
         {
-            var health = IsOpen ? HealthStatus.Unhealthy : HealthStatus.Healthy;
-            var report = new HealthReport(GetType().Name, health)
+            // Read once: the backoff may end meanwhile.
+            var isOpen = IsOpen;
+            var report = new HealthReport(GetType().Name, isOpen ? HealthStatus.Unhealthy : HealthStatus.Healthy)
             {
-                Description = $"Circuit is {(IsOpen ? "open" : "closed")}"
+                Description = $"Circuit is {(isOpen ? "open" : "closed")}"
             };
             return report;
         });
