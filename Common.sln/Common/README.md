@@ -15,10 +15,8 @@ The type of the exception tells what to do about it.
 ## Cryptography
 `Rnd.GetRandomDouble(precision)` returns a random number between 0 and 1, both inclusive, with that number of decimal places. It uses `System.Security.Cryptography.RandomNumberGenerator`.  
 
-## Date
-`dateTime.Truncate(resolution)` truncates a date, e.g. to the whole second with `TimeSpan.FromSeconds(1)`.  
-
 ## Migrating to 2.0
 * The namespace `FastCSharp.Criptography` is now `FastCSharp.Cryptography`.
+* `DateTimeExtensions.Truncate` was removed, since no FastCSharp package uses it. To truncate a date to a `TimeSpan`, use `date.AddTicks(-(date.Ticks % resolution.Ticks))`.
 * The exceptions can't be serialized. In .NET 10, reading them back no longer worked.
 * .NET 10 is required.
