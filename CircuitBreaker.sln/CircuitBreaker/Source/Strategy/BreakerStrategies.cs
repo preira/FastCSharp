@@ -12,7 +12,7 @@ public abstract class BreakerStrategy
     protected internal Breaker? Breaker { get; internal set; }
     /// <summary>A call threw a <see cref="CircuitException"/>.</summary>
     abstract public void RegisterFailure();
-    /// <summary>A call threw any other exception.</summary>
+    /// <summary>A call threw any other exception. Cancelled calls are ignored, unless they timed out.</summary>
     abstract public void RegisterUncontrolledFailure();
     /// <summary>A call succeeded. It must close the circuit, which may be half closed.</summary>
     abstract public void RegisterSucess();

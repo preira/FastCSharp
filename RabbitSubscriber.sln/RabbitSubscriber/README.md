@@ -138,6 +138,7 @@ var onMessage = circuit.WrapAsync<bool, Order?>(async (order) =>
 ```
 * Any other exception counts towards the limit, since the message itself may be the cause. With a limit of 20 and a backoff of 5 seconds, that is less than 2 minutes.
 * Don't throw it for errors caused by the message: it would be delivered forever.
+* Don't return `false` when the resource is to blame. It counts towards the limit, and the circuit breaker takes it as a success, so the circuit doesn't open and the message is delivered again at once. When the limit is exceeded, the message goes to the dead letter exchange or, if there is none, is lost.
 * While the circuit is open the messages aren't processed, so they never count.
 * This needs RabbitMQ 4.3 or later. See [What counts towards the delivery limit](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#what-counts-towards-the-delivery-limit).
 

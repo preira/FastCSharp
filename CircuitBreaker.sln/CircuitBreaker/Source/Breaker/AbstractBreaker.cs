@@ -285,6 +285,8 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
                 if (call.Openings != openings) return;
                 // It took too long and was replaced by another probe, which is the one that decides.
                 if (call.Probe != null && call.Probe != probe) return;
+                // Whoever made the call gave up, which says nothing about the resource. If it was the test, the next call is another one.
+                if (IsCancellation(failure)) return;
 
                 isRegistering = true;
                 try
@@ -308,6 +310,10 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
             Notify();
         }
     }
+
+    // HttpClient also throws a cancellation when it times out, but with a TimeoutException inside.
+    private static bool IsCancellation(Exception? failure) => 
+        failure is OperationCanceledException && failure.InnerException is not TimeoutException;
 
     public async Task<IHealthReport> ReportHealthStatusAsync()
     {

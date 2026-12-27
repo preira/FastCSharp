@@ -34,6 +34,10 @@ public class Catalog(ICircuitBreaker breaker, HttpClient client)
 ```
 Any exception thrown by the wrapped code counts as a failure and is rethrown, and normal completion counts as a success. While the circuit is open, the wrapped code isn't executed and an `OpenCircuitException` is thrown.  
 
+* Returning `false` is a normal completion, so it counts as a success. If the resource is to blame, throw a `CircuitException` instead.
+* A cancelled call, which throws an `OperationCanceledException`, counts neither as a failure nor as a success: whoever made the call gave up, and the resource may be fine.
+* A timeout of `HttpClient` counts as a failure, since its exception has a `TimeoutException` inside. If you make your own timeout with `CancelAfter`, it looks like any other cancellation: catch it and throw a `CircuitException`.
+
 Throw a `CircuitException` when the protected resource fails. Like `OpenCircuitException`, it is a `ResourceUnavailableException`, which tells FastCSharp.RabbitSubscriber that the message isn't to blame.  
 
 A circuit breaker is a singleton: everyone who injects it shares the same circuit. Register one for each resource you want to protect, giving the name of its configuration section, and choose it with that name:  
@@ -266,6 +270,7 @@ sequenceDiagram
 ```
 
 ## Migrating to 4.0
+* Cancelled calls no longer count as failures. See [Usage](#usage) if you make your own timeouts with `CancelAfter`.
 * The listeners of `OnOpen` and `OnReset` return a `Task`, instead of `void`. Asynchronous ones don't change. In the others, add `return Task.CompletedTask`.
 * Circuit breakers are only available through dependency injection. `CircuitBreakerFactory` and `CircuitBreakerBuilder` were removed, and the circuit breakers can't be created with `new`. Use `services.AddCircuitBreaker(configuration)` and inject `ICircuitBreaker` or `IEventDrivenCircuitBreaker`.
 * Custom strategies, backoffs and circuit breakers are added to the services. See [Your own strategies](#your-own-strategies). A `BreakerStrategy` now has access to its `Breaker`, without which it could not open the circuit.

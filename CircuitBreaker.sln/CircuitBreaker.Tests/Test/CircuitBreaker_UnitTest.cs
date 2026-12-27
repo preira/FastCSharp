@@ -556,6 +556,48 @@ public class EventDrivenCircuitBreaker_UnitTest
     }
 
     [Fact]
+    public async Task CancelledCallsDoNotCountAsFailures()
+    {
+        var circuit = new CircuitBreaker(
+            new FailuresThresholdBreakerStrategy(0, new FixedBackoff(TimeSpan.FromDays(1)), isShouldOpenImmediately: true));
+        var cancelled = circuit.WrapAsync<bool>(() => Task.FromCanceled<bool>(new CancellationToken(canceled: true)));
+
+        await Assert.ThrowsAsync<TaskCanceledException>(() => cancelled());
+        Assert.Throws<OperationCanceledException>(() => circuit.Wrap<bool>(() => throw new OperationCanceledException())());
+
+        Assert.True(circuit.IsClosed);
+    }
+
+    [Fact]
+    public async Task HttpClientTimeoutCountsAsFailure()
+    {
+        // Accepts the connection and never answers.
+        using var server = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        server.Start();
+        using var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(200) };
+        var circuit = new CircuitBreaker(new FailuresThresholdBreakerStrategy(0, new FixedBackoff(TimeSpan.FromDays(1))));
+        var get = circuit.WrapAsync(() => client.GetStringAsync($"http://{server.LocalEndpoint}"));
+
+        await Assert.ThrowsAsync<TaskCanceledException>(() => get());
+
+        Assert.True(circuit.IsOpen);
+    }
+
+    [Fact]
+    public void CancelledTestLeavesTheDecisionToTheNextCall()
+    {
+        var circuit = new EventDrivenCircuitBreaker(new FailuresThresholdBreakerStrategy(2, new FixedBackoff(TimeSpan.FromDays(1))));
+        circuit.Open(TimeSpan.FromDays(1));
+        circuit.CancelBackoff();
+
+        Assert.Throws<OperationCanceledException>(() => circuit.Wrap<bool>(() => throw new OperationCanceledException())());
+        Assert.True(circuit.IsHalfclosed);
+
+        circuit.Wrap(() => true)();
+        Assert.True(circuit.IsClosed);
+    }
+
+    [Fact]
     public void FailuresBelowTheThresholdDoNotOpenAClosedCircuit()
     {
         var circuit = new CircuitBreaker(new FailuresThresholdBreakerStrategy(2, new FixedBackoff(TimeSpan.FromDays(1))));
