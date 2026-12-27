@@ -101,6 +101,7 @@ internal sealed class RabbitChannel : Individual<IChannel>, IRabbitChannel
         using var cancellation = new CancellationTokenSource(timeout);
         try
         {
+            // TODO: Should this be configurable? It is a tradeoff between performance and correctness. If the topology is changed, the publisher may not notice it and will keep publishing to a non-existing destination.
             await channel.ExchangeDeclarePassiveAsync(exchange, cancellation.Token);
             if (queue != null) await channel.QueueDeclarePassiveAsync(queue, cancellation.Token);
         }
