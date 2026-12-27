@@ -17,7 +17,7 @@
       <![CDATA[Copyright © FastCSharp 2023]]>
     </Copyright>
 
-    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/RabbitCommon</ProjectUrl>
+    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/RabbitCommon.sln/RabbitCommon</ProjectUrl>
 
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageReadmeFile>README.md</PackageReadmeFile>

@@ -17,7 +17,7 @@
       <![CDATA[Copyright © FastCSharp 2023]]>
     </Copyright>
 
-    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/RabbitPublisher</ProjectUrl>
+    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/RabbitPublisher.sln/RabbitPublisher</ProjectUrl>
 
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageReadmeFile>README.md</PackageReadmeFile>

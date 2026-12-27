@@ -17,7 +17,7 @@
       <![CDATA[Copyright © FastCSharp 2023]]>
     </Copyright>
 
-    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/Observability</ProjectUrl>
+    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/Observability.sln/Observability</ProjectUrl>
 
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageReadmeFile>README.md</PackageReadmeFile>
