@@ -101,6 +101,8 @@ The broker only tells that the message reached **some** queue, and not which. Th
 
 Messages are published as persistent.  
 
+The `message-id` and `correlation-id` properties of AMQP are not set, by design. If you need them, e.g. to detect duplicates, make them part of the message, such as in an envelope with its own `Id`. Only who creates the message knows that it is the same one when it is published again, and this way your code doesn't depend on the broker: Kafka, for example, has no such properties.  
+
 *Future feature:* choosing, for each exchange, to be told when a message published with a routing key has no destination (the `mandatory` flag of RabbitMQ).  
 
 ## When publishing fails
