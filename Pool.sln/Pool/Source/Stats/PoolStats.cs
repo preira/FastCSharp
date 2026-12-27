@@ -8,7 +8,7 @@ namespace FastCSharp.Pool;
 /// </summary>
 internal sealed class PoolStats
 {
-    private readonly object _lock = new();
+    private readonly Lock _lock = new();
     private readonly TimeProvider timeProvider;
     private readonly PoolPeriod total;
     private readonly PoolWindow hours = new("hours", 24, t => t.Date.AddHours(t.Hour), (t, n) => t.AddHours(n));

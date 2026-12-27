@@ -176,6 +176,15 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
         };
     }
 
+    public Func<bool> Wrap(Action callback)
+    {
+        return Wrap(() =>
+        {
+            callback();
+            return true;
+        });
+    }
+
     public Func<TInput, Task<TResult>> WrapAsync<TResult, TInput>(Func<TInput, Task<TResult>> callback)
     {
         return async (input) =>
@@ -199,15 +208,6 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     {
         var wrapped = WrapAsync<TResult, object?>(_ => callback());
         return () => wrapped(null);
-    }
-
-    public Func<bool> Wrap(Action callback)
-    {
-        return Wrap(() =>
-        {
-            callback();
-            return true;
-        });
     }
 
     /// <summary>
@@ -310,8 +310,8 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     {
         return await Task.Run(() => 
         {
-            var status = IsOpen ? HealthStatus.Unhealthy : HealthStatus.Healthy;
-            var report = new HealthReport(GetType().Name, status)
+            var health = IsOpen ? HealthStatus.Unhealthy : HealthStatus.Healthy;
+            var report = new HealthReport(GetType().Name, health)
             {
                 Description = $"Circuit is {(IsOpen ? "open" : "closed")}"
             };

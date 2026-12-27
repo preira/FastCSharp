@@ -128,7 +128,7 @@ internal sealed class RabbitChannel : Individual<IChannel>, IRabbitChannel
             cancellationToken);
 
     /// <inheritdoc/>
-    public async Task<ulong?> NextPublishSeqNoAsync(object owner) => await GetValue(owner)!.GetNextPublishSequenceNumberAsync();
+    public async Task<ulong?> NextPublishSeqNoAsync(object owner) => await GetValue(owner).GetNextPublishSequenceNumberAsync();
 
     /// <summary>
     /// Closes the channel and, if it is the last one of a connection that isn't needed anymore, the connection.

@@ -86,7 +86,7 @@ internal sealed class RabbitConnections(
     /// Called by the pool of channels at the end of each period. Decides how many connections there should be, 
     /// and never closes channels by itself: the pool closes the ones of the connections that are draining.
     /// </summary>
-    int IPoolShrinkStrategy.GetExcess(PoolUsage channels)
+    int IPoolShrinkStrategy.GetExcess(PoolUsage usage)
     {
         lock (sync)
         {
@@ -94,7 +94,7 @@ internal sealed class RabbitConnections(
             if (disposed || active.Count <= minSize) return 0;
 
             // How many connections would have been enough.
-            var needed = Math.Min(active.Count, (channels.PeakInUse + maxChannels - 1) / maxChannels);
+            var needed = Math.Min(active.Count, (usage.PeakInUse + maxChannels - 1) / maxChannels);
             var excess = Math.Min(strategy.GetExcess(new(minSize, maxSize, active.Count, needed)), active.Count - minSize);
             if (excess > 0) Drain(active.TakeLast(excess));
             return 0;

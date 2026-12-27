@@ -139,16 +139,16 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     private async Task<bool> PublishAsync(Func<Task> PreProcess, Func<IRabbitChannel, CancellationTokenSource, Task> Send)
     {
         ObjectDisposedException.ThrowIf(disposed || injected?.disposed == true, this);
-        var exchange = Exchange;
+        var destination = Exchange;
 
         await PreProcess();
         
         try
         {
-            await using var channel = await exchange.Pool.GetChannelAsync(this, exchange.Config.Name!, queue, routingKey);
+            await using var channel = await destination.Pool.GetChannelAsync(this, destination.Config.Name!, queue, routingKey);
             try
             {
-                using var timeout = new CancellationTokenSource(exchange.Timeout);
+                using var timeout = new CancellationTokenSource(destination.Timeout);
                 await Send(channel, timeout);
 
                 return true;
@@ -162,7 +162,7 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         }
         catch (Exception ex)
         {
-            var failure = RabbitErrors.AsPermanent(ex, $"Could not publish to exchange '{exchange.Config.Name}'{(queue == null ? "" : $", queue '{queue}'")}");
+            var failure = RabbitErrors.AsPermanent(ex, $"Could not publish to exchange '{destination.Config.Name}'{(queue == null ? "" : $", queue '{queue}'")}");
             if (failure != null) throw failure;
 
             if (logger.IsEnabled(LogLevel.Error))

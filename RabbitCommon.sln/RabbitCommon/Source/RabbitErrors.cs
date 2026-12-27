@@ -24,7 +24,12 @@ public static class RabbitErrors
     private static IEnumerable<Exception> Causes(Exception error)
     {
         yield return error;
-        var inner = error is AggregateException several ? several.InnerExceptions : error.InnerException is { } one ? [one] : Enumerable.Empty<Exception>();
+        IEnumerable<Exception> inner = error switch
+        {
+            AggregateException several => several.InnerExceptions,
+            { InnerException: { } one } => [one],
+            _ => []
+        };
         foreach (var cause in inner.SelectMany(Causes)) yield return cause;
     }
 

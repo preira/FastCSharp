@@ -27,10 +27,10 @@ public class RabbitConfig
                 $"Connection '{name}' must have either a Credential or a UserName and Password, not both.");
         }
 
-        foreach (var client in Publishers.Concat<RabbitClientConfig>(Subscribers))
+        foreach (var connection in Publishers.Concat<RabbitClientConfig>(Subscribers).Select(client => client.Connection))
         {
-            Ensure(client.Connection != null && Connections.ContainsKey(client.Connection), 
-                $"There is a publisher or subscriber using the connection '{client.Connection}', which is not in Connections.");
+            Ensure(connection != null && Connections.ContainsKey(connection), 
+                $"There is a publisher or subscriber using the connection '{connection}', which is not in Connections.");
         }
 
         ValidateNames("Exchange", Publishers.SelectMany(p => p.Exchanges).Select(e => (e.Key, e.Value?.Name)));
