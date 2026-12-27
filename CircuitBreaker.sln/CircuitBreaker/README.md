@@ -54,7 +54,7 @@ public class Payments([FromKeyedServices("PaymentsBreaker")] ICircuitBreaker bre
 | Type | While the circuit is open |
 |---|---|
 | `CircuitBreaker` (default) | Calls fail immediately. |
-| `BlockingCircuitBreaker` | Calls block until the end of the backoff, and then fail. |
+| `BlockingCircuitBreaker` | Calls wait until the end of the backoff, and then fail. `Wrap` blocks the thread meanwhile, and `WrapAsync` doesn't. |
 | `EventDrivenCircuitBreaker` | Calls fail immediately. Inject `IEventDrivenCircuitBreaker` to be notified with `OnOpen` and, at the end of the backoff, with `OnReset`. |
 
 `Strategy` tells when to open the circuit. `FailureThresholdStrategy` tolerates `Threshold` consecutive failures and opens on the next one. With `"OpenImmediately": true` it opens on the first exception that isn't a `CircuitException`.  
@@ -112,14 +112,22 @@ builder.Services.AddCircuitBreaker(builder.Configuration);
 ```json
 "Strategy": { "Type": "FailureRate", "Options": { "Calls": 20, "MaxRate": 0.5 } }
 ```
-* `AddBackoffStrategy` does the same for a backoff, and `AddCircuitBreakerType` for a circuit breaker, which may extend `CircuitBreaker`, `BlockingCircuitBreaker`, `EventDrivenCircuitBreaker` or `AbstractBreaker`.
+* `AddBackoffStrategy` does the same for a backoff, and `AddCircuitBreakerType` for a circuit breaker, which may extend `CircuitBreaker`, `BlockingCircuitBreaker`, `EventDrivenCircuitBreaker` or `AbstractBreaker`. To do something with the calls that aren't allowed, override `OnRejected` and, if it waits, `OnRejectedAsync` too.
 * Return a new instance each time: they have state, and each circuit breaker needs its own.
 * A strategy, and its backoff, is called by one thread at a time and with the circuit locked, so it must be fast.
 * `RegisterSucess` must close the circuit. Otherwise, after a backoff it would never go back to normal.
 
 ## After the backoff
 * A single call is allowed, to test the resource: the circuit closes if it succeeds, and opens again if it fails, whatever the threshold. If the test takes longer than the backoff, another call is allowed and the result of the first one is ignored.
-* Meanwhile, the other calls throw an `OpenCircuitException`. The exception is `WrapAsync` with an `EventDrivenCircuitBreaker`, whose calls wait for the result of the test. This way a subscriber doesn't keep returning messages to the queue.
+* What the other calls do meanwhile depends on the type:
+
+  | Type | `Wrap` | `WrapAsync` |
+  |---|---|---|
+  | `CircuitBreaker` | Fails immediately | Fails immediately |
+  | `BlockingCircuitBreaker` | Fails immediately | Waits for the result of the test |
+  | `EventDrivenCircuitBreaker` | Fails immediately | Waits for the result of the test |
+
+  Those that wait are executed if the test succeeds. If it fails they aren't, and throw an `OpenCircuitException`: immediately, or at the end of the new backoff with a `BlockingCircuitBreaker`. This way a subscriber doesn't keep returning messages to the queue.
 * Calls that started before the circuit opened are ignored, whether they succeed or fail.
 * `ReportHealthStatusAsync` reports `Unhealthy` while the circuit is open, `Degraded` after the backoff and until a test succeeds, and `Healthy` when it is closed.
 
@@ -142,7 +150,8 @@ circuit.OnReset += async _ => await subscriber.ResetAsync();
 ```mermaid
 flowchart TD
     A[Start Request] --> B{Is Circuit Open?}
-    B -- Yes --> C[Throw OpenCircuitException]
+    B -- Yes --> W[Wait for the End of the Backoff]
+    W --> C[Throw OpenCircuitException]
     B -- No --> D[Execute Callback]
     D --> E{Exception Thrown?}
     E -- No --> F[Register Success]
@@ -150,12 +159,12 @@ flowchart TD
     E -- Yes --> H{Is CircuitException?}
     H -- Yes --> I[Register Failure]
     H -- No --> J[Register Uncontrolled Failure]
-    I --> K{Failure Threshold Reached?}
+    I --> K{Failure Threshold Exceeded?}
     J --> K
     K -- Yes --> L["`Open Circuit 
-                    (Block for Backoff)`"]
-    K -- No --> G
-    L --> M[Throw OpenCircuitException]
+                    (Start of the Backoff)`"]
+    K -- No --> M[Rethrow the Exception]
+    L --> M
 ```
 
 ### 2. EventDrivenCircuitBreaker with FailureThresholdStrategy
@@ -171,13 +180,14 @@ flowchart TD
     E -- Yes --> H{Is CircuitException?}
     H -- Yes --> I[Register Failure]
     H -- No --> J[Register Uncontrolled Failure]
-    I --> K{Failure Threshold Reached?}
+    I --> K{Failure Threshold Exceeded?}
     J --> K
     K -- Yes --> L["`Open Circuit 
                     (Trigger OnOpen Event)`"]
-    K -- No --> G
-    L --> M[Start Backoff Timer]
-    M --> N["´After Backoff, Try to Close 
+    K -- No --> M[Rethrow the Exception]
+    L --> M
+    L --> O[Start Backoff Timer]
+    O --> N["´After Backoff, Try to Close 
             (Trigger OnReset Event)`"]
 ```
 
@@ -194,11 +204,11 @@ flowchart TD
     E -- Yes --> H{Is CircuitException?}
     H -- Yes --> I[Register Failure]
     H -- No --> J[Register Uncontrolled Failure]
-    I --> K{Failure Threshold Reached?}
+    I --> K{Failure Threshold Exceeded?}
     J --> K
     K -- Yes --> L[Open Circuit]
-    K -- No --> G
-    L --> M[Throw OpenCircuitException]
+    K -- No --> M[Rethrow the Exception]
+    L --> M
 ```
 
 > **Legend:**  
@@ -240,12 +250,10 @@ sequenceDiagram
         Callback-->>Breaker: Throw Exception
         Breaker->>Breaker: Register failure
         Breaker->>Breaker: Check failure threshold
-        alt Threshold Reached
+        opt Threshold Exceeded
             Breaker->>Breaker: Open circuit
-            Breaker-->>Client: Throw OpenCircuitException
-        else Threshold Not Reached
-            Breaker-->>Client: Propagate Exception
         end
+        Breaker-->>Client: Rethrow Exception
     else Circuit Open
         Breaker-->>Client: Throw OpenCircuitException
     end
@@ -270,6 +278,7 @@ sequenceDiagram
 ```
 
 ## Migrating to 4.0
+* `WrapAsync` of a `BlockingCircuitBreaker` no longer blocks the thread while the circuit is open, so it returns at once: await its result. It also waits while the resource is being tested, instead of failing.
 * Cancelled calls no longer count as failures. See [Usage](#usage) if you make your own timeouts with `CancelAfter`.
 * The listeners of `OnOpen` and `OnReset` return a `Task`, instead of `void`. Asynchronous ones don't change. In the others, add `return Task.CompletedTask`.
 * Circuit breakers are only available through dependency injection. `CircuitBreakerFactory` and `CircuitBreakerBuilder` were removed, and the circuit breakers can't be created with `new`. Use `services.AddCircuitBreaker(configuration)` and inject `ICircuitBreaker` or `IEventDrivenCircuitBreaker`.

@@ -246,6 +246,63 @@ public class CircuitBreaker_UnitTest
 
 public class BlockingCircuitBreaker_Tests
 {
+    private static (BlockingCircuitBreaker, Func<Task<bool>>) HalfClosed(TimeSpan backoff, Func<Task<bool>> callback)
+    {
+        var circuit = new BlockingCircuitBreaker(new FailuresThresholdBreakerStrategy(0, new FixedBackoff(backoff)));
+        circuit.Open(TimeSpan.FromDays(1));
+        circuit.Closing();
+        return (circuit, circuit.WrapAsync(callback));
+    }
+
+    [Fact]
+    public async Task AsyncCallWaitsForTheBackoffWithoutBlockingTheThread()
+    {
+        var backoff = TimeSpan.FromMilliseconds(500);
+        var circuit = new BlockingCircuitBreaker(new FailuresThresholdBreakerStrategy(0, new FixedBackoff(backoff)));
+        var isExecuted = false;
+        var wrapped = circuit.WrapAsync(() => { isExecuted = true; return Task.FromResult(true); });
+        circuit.Open(backoff);
+
+        var call = wrapped();
+
+        Assert.False(call.IsCompleted);
+        await Assert.ThrowsAsync<OpenCircuitException>(() => call);
+        Assert.False(isExecuted);
+    }
+
+    [Fact]
+    public async Task AsyncCallsWaitForTheTestAndProceedIfItSucceeds()
+    {
+        var test = new TaskCompletionSource<bool>();
+        var (circuit, wrapped) = HalfClosed(TimeSpan.FromDays(1), () => test.Task);
+
+        var first = wrapped();
+        var second = wrapped();
+        Assert.False(second.IsCompleted);
+        test.SetResult(true);
+
+        Assert.True(await first);
+        Assert.True(await second);
+        Assert.True(circuit.IsClosed);
+    }
+
+    [Fact]
+    public async Task AsyncCallsWaitForTheTestAndFailAfterTheNextBackoffIfItFails()
+    {
+        var test = new TaskCompletionSource<bool>();
+        var executed = 0;
+        var (_, wrapped) = HalfClosed(TimeSpan.FromMilliseconds(100), () => { executed++; return test.Task; });
+
+        var first = wrapped();
+        var second = wrapped();
+        Assert.False(second.IsCompleted);
+        test.SetException(new CircuitException("Test Exception"));
+
+        await Assert.ThrowsAsync<CircuitException>(() => first);
+        await Assert.ThrowsAsync<OpenCircuitException>(() => second);
+        Assert.Equal(1, executed);
+    }
+
 
     static TimeSpan increment = new TimeSpan(1000); // 1000 x 100 nano = 100 micro
     [Fact]

@@ -161,7 +161,12 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     {
         return () =>
         {
-            var call = Enter() ?? throw Rejected();
+            var call = Enter();
+            if (call == null)
+            {
+                OnRejected();
+                throw new OpenCircuitException();
+            }
             try
             {
                 var result = callback();
@@ -189,7 +194,12 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     {
         return async (input) =>
         {
-            var call = await EnterAsync() ?? throw Rejected();
+            var call = await EnterAsync();
+            if (call == null)
+            {
+                await OnRejectedAsync();
+                throw new OpenCircuitException();
+            }
             try
             {
                 var result = await callback(input);
@@ -214,6 +224,15 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     /// What to do with a call that isn't allowed, before throwing the OpenCircuitException.
     /// </summary>
     protected virtual void OnRejected() { /* fail fast */ }
+
+    /// <summary>
+    /// The same for asynchronous calls. Override it as well if OnRejected waits, so that it doesn't block a thread.
+    /// </summary>
+    protected virtual Task OnRejectedAsync()
+    {
+        OnRejected();
+        return Task.CompletedTask;
+    }
 
     /// <summary>
     /// Returns null if the call isn't allowed.
@@ -246,6 +265,16 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     private bool IsProbing => status == CircuitStatus.HALF_CLOSED && probe?.Task.IsCompleted == false && DateTime.UtcNow < probeDeadline;
 
     /// <summary>
+    /// While a half closed circuit is being tested, waits for the result instead of failing.
+    /// </summary>
+    private protected async ValueTask<Call?> EnterAfterProbeAsync()
+    {
+        Call? call;
+        while ((call = Enter()) == null && await WaitForProbeAsync()) { /* try again */ }
+        return call;
+    }
+
+    /// <summary>
     /// Waits for the current attempt to close a half closed circuit.
     /// </summary>
     /// <returns>False if there is none.</returns>
@@ -266,12 +295,6 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     // Rounded up, since a delay is truncated at milliseconds and would end too soon.
     private protected static Task Delay(TimeSpan interval, CancellationToken cancellationToken = default) => 
         Task.Delay((int)Math.Clamp(Math.Ceiling(interval.TotalMilliseconds), 0, int.MaxValue), cancellationToken);
-
-    private OpenCircuitException Rejected()
-    {
-        OnRejected();
-        return new OpenCircuitException();
-    }
 
     private void Register(Call call, Exception? failure)
     {

@@ -108,10 +108,5 @@ public class EventDrivenCircuitBreaker : AbstractBreaker, IEventDrivenCircuitBre
     /// While a half closed circuit is being tested, the other calls wait for the result instead of failing. 
     /// When resuming a subscriber, failing would keep returning its messages to the queue.
     /// </summary>
-    private protected override async ValueTask<Call?> EnterAsync()
-    {
-        Call? call;
-        while ((call = Enter()) == null && await WaitForProbeAsync()) { /* try again */ }
-        return call;
-    }
+    private protected override ValueTask<Call?> EnterAsync() => EnterAfterProbeAsync();
 }
