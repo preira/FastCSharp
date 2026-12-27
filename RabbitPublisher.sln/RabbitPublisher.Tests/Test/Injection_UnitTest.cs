@@ -12,6 +12,8 @@ namespace FastCSharp.RabbitPublisher.Tests;
 
 public class InjectionTests
 {
+    private static readonly string[] PoolNames = ["ONE:/ [EX_1, EX_1B]", "TWO:billing [EX_2]"];
+
     private static Dictionary<string, string?> Settings(int port1 = 1, int port2 = 1) => new()
     {
         ["RabbitConfig:Connections:ONE:HostName"] = "127.0.0.1",
@@ -104,7 +106,7 @@ public class InjectionTests
         var report = await publisher.ReportHealthStatusAsync();
 
         Assert.Equal(HealthStatus.Unhealthy, report.Status);
-        Assert.Equal(new[] { "ONE:/ [EX_1, EX_1B]", "TWO:billing [EX_2]" }, report.Dependencies.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(PoolNames, report.Dependencies.Keys.Order(StringComparer.Ordinal));
     }
 
     private sealed class FakeBroker : IDisposable

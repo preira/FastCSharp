@@ -485,6 +485,8 @@ public class RabbitSubscriber_UnitTest
 
         await Task.Run(subscriber.Dispose).WaitAsync(TimeSpan.FromSeconds(10));
         brokerAnswers.Set();
+        // Otherwise, there was nothing to wait for.
+        connection.Verify(c => c.Dispose(), Times.Once);
     }
 
     [Theory]

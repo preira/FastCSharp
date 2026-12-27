@@ -29,6 +29,8 @@ public class RabbitConfigTests
     }
     """;
 
+    private static readonly string[] ClusterHosts = ["node-1", "node-2"];
+
     private static ServiceProvider Services(string json, ICredentialsProvider? credentials = null)
     {
         var services = new ServiceCollection();
@@ -68,7 +70,7 @@ public class RabbitConfigTests
         Assert.Same(credentials, factory.CredentialsProvider);
         Assert.Equal("/", factory.VirtualHost);
         Assert.True(factory.AutomaticRecoveryEnabled);
-        Assert.Equal(new[] { "node-1", "node-2" }, factory.EndpointResolverFactory([]).All().Select(e => e.HostName).Order());
+        Assert.Equal(ClusterHosts, factory.EndpointResolverFactory([]).All().Select(e => e.HostName).Order());
     }
 
     [Fact]
