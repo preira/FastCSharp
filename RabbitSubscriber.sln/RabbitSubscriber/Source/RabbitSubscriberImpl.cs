@@ -8,7 +8,6 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Configuration;
 using FastCSharp.Observability;
 using RabbitMQ.Client.Exceptions;
-using FastCSharp.Logging;
 using FastCSharp.RabbitCommon;
 
 namespace FastCSharp.RabbitSubscriber.Impl;
@@ -192,7 +191,10 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         }
         catch (Exception) when (disposing.IsCancellationRequested)
         {
-            logger.Log(LogLevel.Debug)("Reset of consumer '{Tag}' interrupted: the subscriber was disposed.", ConsumerTag);
+            if (logger.IsEnabled(LogLevel.Debug))
+            {
+                logger.LogDebug("Reset of consumer '{Tag}' interrupted: the subscriber was disposed.", ConsumerTag);
+            }
         }
     }
 
@@ -215,10 +217,16 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         }
         catch (Exception) when (current.IsCancellationRequested && !disposing.IsCancellationRequested)
         {
-            logger.Log(LogLevel.Information)("Registration of consumer '{Tag}' interrupted: the subscriber was paused.", ConsumerTag);
+            if (logger.IsEnabled(LogLevel.Information))
+            {
+                logger.LogInformation("Registration of consumer '{Tag}' interrupted: the subscriber was paused.", ConsumerTag);
+            }
             return;
         }
-        logger.Log(LogLevel.Information)("Waiting for messages from queue {messageOrigin}.", QConfig.Name);
+        if (logger.IsEnabled(LogLevel.Information))
+        {
+            logger.LogInformation("Waiting for messages from queue {Queue}.", QConfig.Name);
+        }
     }
 
     private CancellationTokenSource Resume()
@@ -249,7 +257,10 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
             cancellation.ThrowIfCancellationRequested();
             consumer = NewConsumer(channel, callback);
             isConsuming = true;
-            logger.Log(LogLevel.Trace)("Subscribing consumer '{Tag}' from queue '{Queue}'.", ConsumerTag, QConfig.Name);
+            if (logger.IsEnabled(LogLevel.Trace))
+            {
+                logger.LogTrace("Subscribing consumer '{Tag}' from queue '{Queue}'.", ConsumerTag, QConfig.Name);
+            }
             await channel.BasicConsumeAsync(queue: QConfig.Name!,
                                     autoAck: false,
                                     consumer: consumer,
@@ -261,7 +272,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         catch (Exception e) when (!cancellation.IsCancellationRequested)
         {
             isConsuming = false;
-            logger.LogException(LogLevel.Error)(e, "Error registering consumer '{Tag}' for queue '{Queue}'. Retrying in 5 seconds.", ConsumerTag, QConfig.Name);
+            logger.LogError(e, "Error registering consumer '{Tag}' for queue '{Queue}'. Retrying in 5 seconds.", ConsumerTag, QConfig.Name);
             return false;
         }
     }
@@ -319,7 +330,10 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         }
         catch (Exception) when (disposing.IsCancellationRequested)
         {
-            logger.Log(LogLevel.Debug)("Unsubscription of consumer '{Tag}' interrupted: the subscriber was disposed.", ConsumerTag);
+            if (logger.IsEnabled(LogLevel.Debug))
+            {
+                logger.LogDebug("Unsubscription of consumer '{Tag}' interrupted: the subscriber was disposed.", ConsumerTag);
+            }
         }
     }
 
@@ -351,7 +365,10 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
     /// </summary>
     public async Task CloseChannel()
     {
-        logger.Log(LogLevel.Trace)("Close channel initiated by consumer '{Tag}' for queue '{Queue}'.", ConsumerTag, QConfig.Name);
+        if (logger.IsEnabled(LogLevel.Trace))
+        {
+            logger.LogTrace("Close channel initiated by consumer '{Tag}' for queue '{Queue}'.", ConsumerTag, QConfig.Name);
+        }
         // For Reply Codes, refer to https://www.rfc-editor.org/rfc/rfc2821#page-42
         await channel!.CloseAsync(421, "Consumer temporarily unavailable.", CancellationToken.None);
     }
@@ -380,7 +397,10 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
             var source = (consumer as IAsyncBasicConsumer)?.Channel ?? channel!;
             try
             {
-                logger.Log(LogLevel.Trace)(" [Received-Thread:{ThreadID}] Message with delivery tag: {Tag}", Environment.CurrentManagedThreadId, ea.DeliveryTag);
+                if (logger.IsEnabled(LogLevel.Trace))
+                {
+                    logger.LogTrace(" [Received-Thread:{ThreadID}] Message with delivery tag: {Tag}", Environment.CurrentManagedThreadId, ea.DeliveryTag);
+                }
                 WarnAboutRedeliveries(ea);
 
                 var body = ea.Body.ToArray();
@@ -393,7 +413,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
                 catch (JsonException e)
                 {
                     // Deserialization exception is a final exception and removes the message from the queue.
-                    logger.LogException(LogLevel.Error)(e, "Discarding unparseable message with id: {messageId} and tag: {Tag}", ea.BasicProperties.MessageId, ea.DeliveryTag);
+                    logger.LogError(e, "Discarding unparseable message with id: {MessageId} and tag: {Tag}", ea.BasicProperties.MessageId, ea.DeliveryTag);
                     await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: false, cancellationToken: CancellationToken.None);
                     return;
                 }
@@ -401,20 +421,26 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
                 var success = await callback(message);
                 if (success)
                 {
-                    logger.Log(LogLevel.Trace)(" [Processing] Message with delivery tag: {Tag}", ea.DeliveryTag);
+                    if (logger.IsEnabled(LogLevel.Trace))
+                    {
+                        logger.LogTrace(" [Processing] Message with delivery tag: {Tag}", ea.DeliveryTag);
+                    }
                     await source.BasicAckAsync(deliveryTag: ea.DeliveryTag, multiple: false, cancellationToken: CancellationToken.None);
                 }
                 else
                 {
                     // Since RabbitMQ 4.3 a nack doesn't count towards the delivery limit of the queue, and a reject does.
-                    logger.Log(LogLevel.Trace)(" [Rejecting and requeing] Message with delivery tag: {Tag}", ea.DeliveryTag);
+                    if (logger.IsEnabled(LogLevel.Trace))
+                    {
+                        logger.LogTrace(" [Rejecting and requeing] Message with delivery tag: {Tag}", ea.DeliveryTag);
+                    }
                     await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: true, cancellationToken: CancellationToken.None);
                 }
             }
             catch (UnauthorizedAccessException e)
             {
                 // Unauthorized exception is a final exception and removes the message from the queue hopefully to a DLQ.
-                logger.LogException(LogLevel.Error)(e, "Unacking unauthorized message with tag '{Tag}' with requeue set to false. Hope you have DLQ set.", ea.DeliveryTag);
+                logger.LogError(e, "Unacking unauthorized message with tag '{Tag}' with requeue set to false. Hope you have DLQ set.", ea.DeliveryTag);
                 await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: false, cancellationToken: CancellationToken.None);
             }
             catch (ResourceUnavailableException e)
@@ -426,7 +452,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
             catch (Exception e)
             {
                 // Any other exception is considered a transient error and the message will be requeued.
-                logger.LogException(LogLevel.Error)(e, "Callback error processing message with tag: {Tag}. Message will be requeued until dead letter policy takes action.", ea.DeliveryTag);
+                logger.LogError(e, "Callback error processing message with tag: {Tag}. Message will be requeued until dead letter policy takes action.", ea.DeliveryTag);
                 await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: true, cancellationToken: CancellationToken.None);
             }
             finally
