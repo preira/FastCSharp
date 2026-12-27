@@ -25,6 +25,16 @@ public class Rnd_UnitTest
         Assert.NotEqual<int>(count, limitCount);
     }
 
+    [Theory]
+    [InlineData(0, new[] { 0d, 1d })]
+    [InlineData(1, new[] { 0d, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1d })]
+    public void Test_GetRandomDouble_HasThePrecisionAskedFor(int precision, double[] expected)
+    {
+        // Enough to get all of them, but for a chance of less than 1 in 10^400.
+        var values = Enumerable.Range(0, 10000).Select(_ => Rnd.GetRandomDouble(precision)).Distinct().Order();
+        Assert.Equal(expected, values);
+    }
+
     [Fact]
     public void Test_GetRandomDouble_Invalid()
     {
