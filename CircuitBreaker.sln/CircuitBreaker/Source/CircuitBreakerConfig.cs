@@ -1,3 +1,8 @@
+using FastCSharp.Exceptions;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
 namespace FastCSharp.Circuit.Breaker;
 
 /// <summary>
@@ -6,94 +11,126 @@ namespace FastCSharp.Circuit.Breaker;
 public class CircuitBreakerConfig
 {
     public const string SectionName = "CircuitBreaker";
-    /// <summary>
-    /// The type of circuit breaker to use. 
-    /// </summary>
-    /// <value></value>
-    public string? Type { get; set; }
 
     /// <summary>
-    /// The Breaker Strategy to be used to open the circuit.
+    /// CircuitBreaker (default), BlockingCircuitBreaker, EventDrivenCircuitBreaker, or the name given to AddCircuitBreakerType.
     /// </summary>
-    public BreakerStrategyConfig? BreakerStrategy { get; set; }
+    public string Type { get; set; } = CircuitBreaker.TypeName;
 
     /// <summary>
-    /// /// The Backoff Strategy to be used on open circuit.
+    /// Set to false to disable the circuit breaker: the circuit never opens. Strategy and Backoff may then be omitted.
     /// </summary>
-    /// <value></value>
-    public BackoffStrategyConfig? BackoffStrategy { get; set; }
+    public bool Enabled { get; set; } = true;
+    public BreakerStrategyConfig? Strategy { get; set; }
+    public BackoffStrategyConfig? Backoff { get; set; }
+
+    internal ICircuitBreaker NewCircuitBreaker(IServiceProvider? services = null)
+    {
+        BreakerStrategy strategy = !Enabled 
+            ? new NeverOpenBreakerStrategy() 
+            : Required(Strategy, nameof(Strategy)).NewStrategy(Required(Backoff, nameof(Backoff)).NewBackoff(services), services);
+        ICircuitBreaker breaker = Type switch
+        {
+            CircuitBreaker.TypeName => new CircuitBreaker(strategy),
+            BlockingCircuitBreaker.TypeName => new BlockingCircuitBreaker(strategy),
+            EventDrivenCircuitBreaker.TypeName => new EventDrivenCircuitBreaker(strategy),
+            _ => Custom<Func<IServiceProvider, BreakerStrategy, ICircuitBreaker>>(services, Type, "type")(services!, strategy)
+        };
+        if (breaker is AbstractBreaker known && services?.GetService<ILoggerFactory>() is { } loggers) known.Logger = loggers.CreateLogger(breaker.GetType());
+        return breaker;
+    }
+
+    /// <summary>
+    /// The function that creates a type added by the application.
+    /// </summary>
+    internal static T Custom<T>(IServiceProvider? services, string? type, string kind) where T : class =>
+        (type == null ? null : services?.GetKeyedService<T>(type)) 
+        ?? throw new IncorrectInitializationException($"Circuit breaker {kind} '{type}' not found. If it is yours, add it to the services.");
+
+    internal static T Required<T>(T? value, string name) => 
+        value ?? throw new IncorrectInitializationException($"Circuit breaker configuration is missing the setting '{name}'.");
 }
 
 /// <summary>
-/// Breaker Strategy Configuration.
+/// When to open the circuit.
 /// </summary>
 public class BreakerStrategyConfig
 {
-    public const string SectionName = "Strategy";
-    /// <summary>
-    /// The type of breaker strategy to use.
-    /// </summary>
-    public string? Type { get; set; }
-}
+    public const string FailureThreshold = "FailureThresholdStrategy";
 
-/// <summary>
-/// Breaker Strategy Configuration.
-/// </summary>
-public class FailureThresholdStrategyConfig : BreakerStrategyConfig
-{
-    public new const string SectionName = "FailureThresholdStrategy";
     /// <summary>
-    /// The number of failures before opening the circuit.
+    /// FailureThresholdStrategy (default), or the name given to AddBreakerStrategy.
+    /// </summary>
+    public string Type { get; set; } = FailureThreshold;
+
+    /// <summary>
+    /// The number of consecutive failures to tolerate: the circuit opens on the next one.
     /// </summary>
     public int? Threshold { get; set; }
+
+    /// <summary>
+    /// Whether to open the circuit on the first exception that isn't a <see cref="CircuitException"/>.
+    /// </summary>
+    public bool OpenImmediately { get; set; }
+
+    /// <summary>
+    /// The settings of a custom strategy.
+    /// </summary>
+    public IConfigurationSection? Options { get; set; }
+
+    internal BreakerStrategy NewStrategy(IBackoffStrategy backoff, IServiceProvider? services = null) => Type switch
+    {
+        FailureThreshold => new FailuresThresholdBreakerStrategy(
+            (int)CircuitBreakerConfig.Required(Threshold, "Strategy:Threshold")!, backoff, OpenImmediately),
+        _ => CircuitBreakerConfig.Custom<Func<IServiceProvider, BreakerStrategyConfig, IBackoffStrategy, BreakerStrategy>>(services, Type, "strategy type")(services!, this, backoff)
+    };
 }
 
 /// <summary>
-/// Backoff Strategy Configuration.
+/// For how long to keep the circuit open.
 /// </summary>
 public class BackoffStrategyConfig
 {
-    public const string SectionName = "Backoff";
     /// <summary>
-    /// The type of backoff strategy to use.
+    /// FixedBackoff, IncrementalBackoff, RandomBackoff, RandomIncrementalBackoff, or the name given to AddBackoffStrategy.
     /// </summary>
     public string? Type { get; set; }
-}
 
-public class FixedBackoffConfig : BackoffStrategyConfig
-{
-    public new const string SectionName = "FixedBackoff";
     /// <summary>
-    /// The duration of the backoff.
+    /// The duration of a FixedBackoff.
     /// </summary>
     public TimeSpan? Duration { get; set; }
-}
 
-public class IncrementalBackoffConfig : BackoffStrategyConfig
-{
-    public new const string SectionName = "IncrementalBackoff";
     /// <summary>
-    /// The duration of the initial backoff.
+    /// The initial duration of all the other types.
     /// </summary>
     public TimeSpan? MinBackoff { get; set; }
 
     /// <summary>
-    /// The increment of the backoff.
+    /// What to add to MinBackoff. For the random types, it is the maximum to add each time.
     /// </summary>
-    /// <value></value>
-    /// <remarks>
-    /// The increment is added to the duration for each request.
-    /// </remarks>
     public TimeSpan? Increment { get; set; }
 
+    /// <summary>
+    /// How many times the incremental types may add the increment.
+    /// </summary>
+    public long MaxIncrements { get; set; } = 100;
 
     /// <summary>
-    /// The maximum number of increments to be added to the duration.
+    /// The settings of a custom backoff.
     /// </summary>
-    /// <value></value>
-    /// <remarks>
-    /// The maximum number of increments to be added to the duration.
-    /// </remarks>
-    public long? MaxIncrements { get; set; }
-}
+    public IConfigurationSection? Options { get; set; }
 
+    internal IBackoffStrategy NewBackoff(IServiceProvider? services = null) => Type switch
+    {
+        nameof(FixedBackoff) => new FixedBackoff(Required(Duration, nameof(Duration))),
+        nameof(IncrementalBackoff) => new IncrementalBackoff(Min, Step, MaxIncrements),
+        nameof(RandomBackoff) => new RandomBackoff(Min, Step),
+        nameof(RandomIncrementalBackoff) => new RandomIncrementalBackoff(Min, Step, MaxIncrements),
+        _ => CircuitBreakerConfig.Custom<Func<IServiceProvider, BackoffStrategyConfig, IBackoffStrategy>>(services, Type, "backoff type")(services!, this)
+    };
+
+    private TimeSpan Min => Required(MinBackoff, nameof(MinBackoff));
+    private TimeSpan Step => Required(Increment, nameof(Increment));
+    private static TimeSpan Required(TimeSpan? value, string name) => (TimeSpan)CircuitBreakerConfig.Required(value, $"Backoff:{name}")!;
+}

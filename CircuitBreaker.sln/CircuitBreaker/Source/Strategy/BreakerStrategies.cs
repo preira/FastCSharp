@@ -1,13 +1,20 @@
 namespace FastCSharp.Circuit.Breaker;
 
 /// <summary>
-/// BreakerStrategy implements the strategy for a given circuit breaker.
+/// BreakerStrategy implements the strategy for a given circuit breaker: it decides when to open and close it.
+/// Each circuit breaker has its own instance, whose methods may be called by several threads at the same time.
 /// </summary>
 public abstract class BreakerStrategy
 {
-    internal Breaker? Breaker { set; get; }
+    /// <summary>
+    /// The circuit breaker that uses this strategy. Only available after both were created.
+    /// </summary>
+    protected internal Breaker? Breaker { get; internal set; }
+    /// <summary>A call threw a <see cref="CircuitException"/>.</summary>
     abstract public void RegisterFailure();
+    /// <summary>A call threw any other exception.</summary>
     abstract public void RegisterUncontrolledFailure();
+    /// <summary>A call succeeded. It must close the circuit, which may be half closed.</summary>
     abstract public void RegisterSucess();
 }
 

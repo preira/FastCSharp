@@ -2,7 +2,7 @@
 using Xunit;
 using Moq;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
+using FastCSharp.RabbitCommon;
 using FastCSharp.RabbitPublisher.Impl;
 using FastCSharp.RabbitPublisher.Common;
 
@@ -10,102 +10,78 @@ namespace FastCSharp.RabbitPublisher.Tests;
 
 public class AsyncRabbitPublisherTest
 {
-    private static RabbitPublisherConfig GetConfig() =>
-        new RabbitPublisherConfig
+    private static AsyncRabbitPublisher<string> NewPublisher()
+    {
+        var config = new RabbitConfig
         {
-            Timeout = TimeSpan.FromSeconds(1),
-            Exchanges = new Dictionary<string, ExchangeConfig?>
+            Publishers = 
             {
-                ["ex"] = new ExchangeConfig
+                new RabbitPublisherConfig
                 {
-                    Name = "ex",
-                    Queues = new Dictionary<string, string?> { ["q"] = "q" },
-                    RoutingKeys = new List<string> { "rk" }
+                    Exchanges =
+                    {
+                        ["ex"] = new ExchangeConfig
+                        {
+                            Name = "ex",
+                            Queues = new Dictionary<string, string?> { ["q"] = "q" },
+                            RoutingKeys = new List<string> { "rk" }
+                        }
+                    }
                 }
             }
         };
+        return new(new RabbitExchanges(config, _ => Mock.Of<IRabbitConnectionPool>()), Mock.Of<ILoggerFactory>());
+    }
 
     [Fact]
     public void ForExchange_Valid_SetsExchange()
     {
-        var pub = new AsyncRabbitPublisher<string>(
-            Mock.Of<IRabbitConnectionPool>(),
-            Mock.Of<ILoggerFactory>(),
-            Options.Create(GetConfig())
-        );
+        var pub = NewPublisher();
         var result = pub.ForExchange("ex");
-        Assert.Same(pub, result);
+        Assert.NotSame(pub, result);
     }
 
     [Fact]
     public void ForExchange_Invalid_Throws()
     {
-        var pub = new AsyncRabbitPublisher<string>(
-            Mock.Of<IRabbitConnectionPool>(),
-            Mock.Of<ILoggerFactory>(),
-            Options.Create(GetConfig())
-        );
+        var pub = NewPublisher();
         Assert.Throws<KeyNotFoundException>(() => pub.ForExchange("invalid"));
     }
 
     [Fact]
     public void ForQueue_Valid_SetsQueue()
     {
-        var pub = new AsyncRabbitPublisher<string>(
-            Mock.Of<IRabbitConnectionPool>(),
-            Mock.Of<ILoggerFactory>(),
-            Options.Create(GetConfig())
-        );
-        pub.ForExchange("ex");
+        var pub = NewPublisher().ForExchange("ex");
         var result = pub.ForQueue("q");
-        Assert.Same(pub, result);
+        Assert.NotSame(pub, result);
     }
 
     [Fact]
     public void ForQueue_Invalid_Throws()
     {
-        var pub = new AsyncRabbitPublisher<string>(
-            Mock.Of<IRabbitConnectionPool>(),
-            Mock.Of<ILoggerFactory>(),
-            Options.Create(GetConfig())
-        );
-        pub.ForExchange("ex");
+        var pub = NewPublisher().ForExchange("ex");
         Assert.Throws<KeyNotFoundException>(() => pub.ForQueue("invalid"));
     }
 
     [Fact]
     public void ForRouting_Valid_SetsRoutingKey()
     {
-        var pub = new AsyncRabbitPublisher<string>(
-            Mock.Of<IRabbitConnectionPool>(),
-            Mock.Of<ILoggerFactory>(),
-            Options.Create(GetConfig())
-        );
-        pub.ForExchange("ex");
+        var pub = NewPublisher().ForExchange("ex");
         var result = pub.ForRouting("rk");
-        Assert.Same(pub, result);
+        Assert.NotSame(pub, result);
     }
 
     [Fact]
     public void ForRouting_Invalid_Throws()
     {
-        var pub = new AsyncRabbitPublisher<string>(
-            Mock.Of<IRabbitConnectionPool>(),
-            Mock.Of<ILoggerFactory>(),
-            Options.Create(GetConfig())
-        );
-        pub.ForExchange("ex");
+        var pub = NewPublisher().ForExchange("ex");
         Assert.Throws<ArgumentException>(() => pub.ForRouting("invalid"));
     }
 
     [Fact]
     public void Dispose_CanBeCalledMultipleTimes()
     {
-        var pub = new AsyncRabbitPublisher<string>(
-            Mock.Of<IRabbitConnectionPool>(),
-            Mock.Of<ILoggerFactory>(),
-            Options.Create(GetConfig())
-        );
+        var pub = NewPublisher();
         pub.Dispose();
         pub.Dispose();
         Assert.True(true); // No exception means success

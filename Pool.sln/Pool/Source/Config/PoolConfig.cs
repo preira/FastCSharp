@@ -1,12 +1,45 @@
-
 namespace FastCSharp.Pool;
 
 public class PoolConfig
 {
-    public int MinSize { get; set; }
-    public int MaxSize { get; set; }
+    /// <summary>
+    /// Identifies the pool in the log.
+    /// </summary>
+    public string? Name { get; set; }
+    /// <summary>
+    /// How many individuals to keep. By default 0, or 1 for the connections of a publisher.
+    /// </summary>
+    public int? MinSize { get; set; }
+    /// <summary>
+    /// How many individuals there may be at most. By default 5, or MinSize if it is higher.
+    /// </summary>
+    public int? MaxSize { get; set; }
     public bool? Initialize { get; set; }
     public bool? GatherStats { get; set; }
+    /// <summary>
+    /// When to write the statistics to the log. Only applies when gathering them.
+    /// </summary>
+    public PoolStatsLogConfig? StatsLog { get; set; }
+    /// <summary>
+    /// How long a request may take to get an individual, 1 second by default.
+    /// </summary>
     public TimeSpan? DefaultWaitTimeout { get; set; }
+    /// <summary>
+    /// When to reduce the pool, after growing beyond MinSize.
+    /// </summary>
+    public PoolShrinkConfig? Shrink { get; set; }
+    /// <summary>
+    /// How long an individual may take to close, 10 seconds by default. Meanwhile it still takes its place in the pool. 
+    /// After that, the place is given to another one.
+    /// </summary>
+    public TimeSpan? CloseTimeout { get; set; }
+}
 
+public class PoolStatsLogConfig
+{
+    public bool Enabled { get; set; } = true;
+    /// <summary>
+    /// A cron expression with 5 fields, in the local time of the server. By default, every day at 02:00.
+    /// </summary>
+    public string Schedule { get; set; } = "0 2 * * *";
 }

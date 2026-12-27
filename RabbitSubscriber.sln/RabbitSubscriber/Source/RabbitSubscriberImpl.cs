@@ -9,15 +9,15 @@ using Microsoft.Extensions.Configuration;
 using FastCSharp.Observability;
 using RabbitMQ.Client.Exceptions;
 using FastCSharp.Logging;
+using FastCSharp.RabbitCommon;
 
 namespace FastCSharp.RabbitSubscriber.Impl;
 
-public class RabbitSubscriber<T> : AbstractSubscriber<T>
+internal class RabbitSubscriber<T> : AbstractSubscriber<T>
 {
     public readonly object _lock = new ();
-    readonly private IConnectionFactory connectionFactory;
+    readonly private Func<Task<IConnection>> connect;
     private QueueConfig QConfig { get; }
-    private readonly IList<AmqpTcpEndpoint>? endpoints;
     private IConnection? connection;
     private IChannel? channel;
 
@@ -36,36 +36,37 @@ public class RabbitSubscriber<T> : AbstractSubscriber<T>
     public override bool IsHealthy { 
         get 
         {
-            var isConnected = connection != null && connection.IsOpen;
-            var hasChannel = isConnected && channel != null && channel.IsOpen;
-            if (!hasChannel)
-            {
-                return false;
-            }
-            try
-            {
-                var task = channel!.QueueDeclarePassiveAsync(QConfig.Name!);
-                task.Wait();
-                return task.Result.QueueName == QConfig.Name;
-                
-            }
-            catch (Exception e)
-            {
-                logger.LogWarning(e, "Queue passive declare failed. Queue may not exist or connection is not healthy.");
-                return false;
-            }
+            // In another thread, to avoid a deadlock if the caller has a synchronization context.
+            return Task.Run(IsHealthyAsync, CancellationToken.None).GetAwaiter().GetResult();
+        }
+    }
+
+    private async Task<bool> IsHealthyAsync()
+    {
+        var current = channel;
+        if (connection?.IsOpen != true || current?.IsOpen != true) return false;
+        try
+        {
+            // The answer isn't cancelled, only ignored, since the channel is also used to consume.
+            var queue = await current.QueueDeclarePassiveAsync(QConfig.Name!, CancellationToken.None).WaitAsync(HealthTimeout, stopping);
+            // When the queue is deleted the consumer is gone, even if the queue is created again.
+            return queue.QueueName == QConfig.Name && (IsPaused || isConsuming);
+        }
+        catch (Exception e)
+        {
+            logger.LogWarning(e, "Queue passive declare failed. Queue may not exist or connection is not healthy.");
+            return false;
         }
     }
 
     public RabbitSubscriber(
-            IConnectionFactory connectionFactory,
+            Func<Task<IConnection>> connect,
             QueueConfig queue,
-            ILoggerFactory loggerFactory,
-            IList<AmqpTcpEndpoint>? hosts
+            ILoggerFactory loggerFactory
         ) : base()
     {
-        endpoints = hosts;
-        this.connectionFactory = connectionFactory;
+        this.connect = connect;
+        stopping = disposing.Token;
         QConfig = queue;
         Options = QConfig.Options;
 
@@ -74,34 +75,52 @@ public class RabbitSubscriber<T> : AbstractSubscriber<T>
         _consumerTag = Guid.NewGuid().ToString();
     }
 
-    private int connectionInProgress = 0;
+    private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan HealthTimeout = TimeSpan.FromSeconds(5);
+    // Allows only one thread to connect or register at a time.
+    private readonly SemaphoreSlim connectionLock = new(1, 1);
+    private readonly CancellationTokenSource disposing = new();
+    // Can still be used after the source is disposed.
+    private readonly CancellationToken stopping;
+
+    // The requests to the broker are explicitly not cancelled. It may have already accepted them, and then there would be a 
+    // consumer that no one knows about, or a processed message that is delivered again. Closing the connection ends them.
+
+    // The channel where the consumer is registered.
+    private IChannel? consumingChannel;
+    private AsyncEventingBasicConsumer? consumer;
+    private volatile bool isConsuming;
+
+    // What the application wants, whatever the state of the connection. Cancelled when it is to be paused, 
+    // so that no one that is still trying to register the consumer succeeds later.
+    private volatile CancellationTokenSource active = new();
+    private bool IsPaused => active.IsCancellationRequested;
 
     /// <inheritdoc/>
-    public async Task ResetConnectionAsync()
+    public async Task ResetConnectionAsync() => await WithLock(() => ReConnect(stopping), stopping);
+
+    private async Task WithLock(Func<Task> action, CancellationToken cancellation)
     {
-        // Alllow only one thread to connect at a time.
-        while(Interlocked.CompareExchange(ref connectionInProgress, 1, 0) == 0)
-        {
-            await Task.Delay(1);
-        }
+        ObjectDisposedException.ThrowIf(disposedValue, this);
+        await connectionLock.WaitAsync(cancellation);
         try
         {
-            await ReConnect();
+            await action();
         }
         finally
         {
-            Interlocked.Exchange(ref connectionInProgress, 0);
+            connectionLock.Release();
         }
     }
 
-    private async Task ReConnect()
+    private async Task ReConnect(CancellationToken cancellation)
     {
-        bool isConnected = false;
-        while (!isConnected)
+        while (!await Connect())
         {
-            isConnected = await Connect();
+            // TODO: should be configurable. Could this take advantage of a Backoff strategy?
+            await Task.Delay(RetryInterval, cancellation);
         }
-
     }
 
     private async Task<bool> Connect()
@@ -114,23 +133,22 @@ public class RabbitSubscriber<T> : AbstractSubscriber<T>
                 channel?.Dispose();
                 connection?.Dispose();
 
-                if (endpoints == null)
-                {
-                    connection = await connectionFactory.CreateConnectionAsync();
-                }
-                else
-                {
-                    connection = await connectionFactory.CreateConnectionAsync(endpoints);
-                }
+                connection = await connect();
+                if (disposedValue) connection.Dispose();
                 connection.ConnectionShutdownAsync += ShutdownEventHandler("Connection");
+                connection.RecoverySucceededAsync += (_, _) =>
+                {
+                    logger.LogInformation("The connection was recovered. Consumer '{Tag}', queue '{Queue}'.", ConsumerTag, QConfig.Name);
+                    return Task.CompletedTask;
+                };
 
-                channel = await connection.CreateChannelAsync();
+                channel = await connection.CreateChannelAsync(cancellationToken: CancellationToken.None);
                 channel.ChannelShutdownAsync += ShutdownEventHandler("channel");
             }
             else if (channel == null || channel.IsClosed)
             {
                 channel?.Dispose();
-                channel = await connection.CreateChannelAsync();
+                channel = await connection.CreateChannelAsync(cancellationToken: CancellationToken.None);
             }
 
             isConnected = connection.IsOpen && channel.IsOpen;
@@ -141,8 +159,6 @@ public class RabbitSubscriber<T> : AbstractSubscriber<T>
             {
                 logger.LogError(e, "Error connecting to Rabbit MQ. Retrying in 5 seconds.");
             }
-            // TODO: should be configurable. Could this take advantage of a Backoff strategy?
-            await Task.Delay(5000);
         }
 
         return isConnected;
@@ -154,7 +170,7 @@ public class RabbitSubscriber<T> : AbstractSubscriber<T>
         {
             if (logger.IsEnabled(LogLevel.Warning))
             {
-                logger.LogWarning("RabbitMQ {Subject} shutdown: {Message}. FastCSharp Client will NOT try to recover. You should have a watch dog to handle reconnection.", subcjet, args.ReplyText);
+                logger.LogWarning("RabbitMQ {Subject} shutdown: {Message}. A lost connection is recovered automatically, unless AutomaticRecoveryEnabled is false.", subcjet, args.ReplyText);
             }
             await Task.Yield();
         };
@@ -163,88 +179,117 @@ public class RabbitSubscriber<T> : AbstractSubscriber<T>
     /// <inheritdoc/>
     public override async Task ResetAsync()
     {
-        await ResetConnectionAsync();
-        await RegisterConsumer();
+        // This is usually called by events, such as the ones of a circuit breaker, which may outlive the subscriber 
+        // when the application is stopping. There is nothing to reset then, and throwing could crash the application.
+        if (disposedValue) return;
+        try
+        {
+            await RegisterConsumer();
+        }
+        catch (Exception) when (disposing.IsCancellationRequested)
+        {
+            logger.Log(LogLevel.Debug)("Reset of consumer '{Tag}' interrupted: the subscriber was disposed.", ConsumerTag);
+        }
     }
 
     private async Task RegisterConsumer()
     {
-        await VerifyChannel();
+        var callback = _callback ?? throw new IncorrectInitializationException("Callback not registered. Check your implementation.");
 
-        var consumer = new AsyncEventingBasicConsumer(channel!);
-
-        if (_callback == null)
-        {
-            throw new IncorrectInitializationException("Callback not registered. Check your implementation.");
-        }
-        consumer.ReceivedAsync += GetAsyncListener(_callback);
-
-        // If consumer already exists, it will throw an error. Channel will be closed and recreated.
+        var current = Resume();
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(current.Token, stopping);
         try
         {
-            if (logger.IsEnabled(LogLevel.Trace))
+            await WithLock(async () =>
             {
-                logger.LogTrace("Subscribing consumer '{Tag}' from queue '{Queue}'.", ConsumerTag, QConfig.Name);
-            }
-            await channel!.BasicConsumeAsync(queue: QConfig.Name!,
-                                    autoAck: false,
-                                    consumer: consumer,
-                                    consumerTag: ConsumerTag);
+                while (!await TryRegisterConsumer(callback, cancellation.Token))
+                {
+                    // TODO: should be configurable. Could this take advantage of a Backoff strategy?
+                    await Task.Delay(RetryInterval, cancellation.Token);
+                }
+            }, cancellation.Token);
         }
-        catch (OperationInterruptedException e)
+        catch (Exception) when (current.IsCancellationRequested && !disposing.IsCancellationRequested)
         {
-            if (logger.IsEnabled(LogLevel.Error))
-            {
-                logger.LogWarning(e, "Consumer already registered. Closing channel and recreating. " +
-                    "This has happened probably because there was a connection interruption that has been restablished.");
-            }
-            channel!.Dispose();
-            channel = await connection!.CreateChannelAsync();
-            await channel.BasicQosAsync(QConfig.PrefetchSize ?? 0, QConfig.PrefetchCount ?? 0, global: false);
-            await channel.BasicConsumeAsync(queue: QConfig.Name!,
-                                autoAck: false,
-                                consumer: consumer,
-                                consumerTag: ConsumerTag);
+            logger.Log(LogLevel.Information)("Registration of consumer '{Tag}' interrupted: the subscriber was paused.", ConsumerTag);
+            return;
         }
-        if (logger.IsEnabled(LogLevel.Information))
+        logger.Log(LogLevel.Information)("Waiting for messages from queue {messageOrigin}.", QConfig.Name);
+    }
+
+    private CancellationTokenSource Resume()
+    {
+        lock (_lock)
         {
-            logger.LogInformation("Waiting for messages from queue {messageOrigin}.", QConfig.Name);
+            if (IsPaused) active = new();
+            return active;
         }
     }
 
-    private async Task VerifyChannel()
+    private async Task<bool> TryRegisterConsumer(OnMessageCallback<T> callback, CancellationToken cancellation)
     {
-        bool isRegistered = false;
-
-        while (!isRegistered)
+        try
         {
-            try
-            {
-                if (channel == null || channel.IsClosed)
-                {
-                    logger.Log(LogLevel.Trace)("Channel is closed or null. Attempting to reset connection before registering consumer '{Tag}' from queue '{Queue}'.", ConsumerTag, QConfig.Name);
-                    await ResetConnectionAsync();
-                }
-                else
-                {
-                    logger.Log(LogLevel.Trace)("Connection and channel is operational for registering consumer '{Tag}' from queue '{Queue}'.", ConsumerTag, QConfig.Name);
-                }
-                // don't declare, just check if exists
-                await channel!.QueueDeclarePassiveAsync(queue: QConfig.Name!);
+            await ReConnect(cancellation);
 
-                // BasicQos configuration setting from config read.
-                await channel.BasicQosAsync(QConfig.PrefetchSize ?? 0, QConfig.PrefetchCount ?? 0, global: false);
-                isRegistered = true;
-            }
-            catch (Exception e)
-            {
-                logger.LogException(LogLevel.Error)(e, "Error verifying channel for consumer '{Tag}' from queue '{Queue}'.", ConsumerTag, QConfig.Name);
+            // RabbitMQ doesn't accept the same consumer twice.
+            if (consumingChannel == channel) await CancelConsumer();
 
-                // TODO: should be configurable. Could this take advantage of a Backoff strategy?
-                Task.Delay(5000).Wait();
-                await ResetConnectionAsync();
-            }
+            // don't declare, just check if exists
+            await channel!.QueueDeclarePassiveAsync(queue: QConfig.Name!, CancellationToken.None);
+
+            // BasicQos configuration setting from config read.
+            await channel.BasicQosAsync(QConfig.PrefetchSize ?? 0, QConfig.PrefetchCount ?? 0, global: false, CancellationToken.None);
+
+            // It may have been paused meanwhile.
+            cancellation.ThrowIfCancellationRequested();
+            consumer = NewConsumer(channel, callback);
+            isConsuming = true;
+            logger.Log(LogLevel.Trace)("Subscribing consumer '{Tag}' from queue '{Queue}'.", ConsumerTag, QConfig.Name);
+            await channel.BasicConsumeAsync(queue: QConfig.Name!,
+                                    autoAck: false,
+                                    consumer: consumer,
+                                    consumerTag: ConsumerTag,
+                                    cancellationToken: CancellationToken.None);
+            consumingChannel = channel;
+            return true;
         }
+        catch (Exception e) when (!cancellation.IsCancellationRequested)
+        {
+            isConsuming = false;
+            logger.LogException(LogLevel.Error)(e, "Error registering consumer '{Tag}' for queue '{Queue}'. Retrying in 5 seconds.", ConsumerTag, QConfig.Name);
+            return false;
+        }
+    }
+
+    private AsyncEventingBasicConsumer NewConsumer(IChannel channel, OnMessageCallback<T> callback)
+    {
+        var created = new AsyncEventingBasicConsumer(channel);
+        created.ReceivedAsync += GetAsyncListener(callback);
+        // Also after recovering from a connection loss.
+        created.RegisteredAsync += (_, _) =>
+        {
+            if (consumer == created) isConsuming = true;
+            return Task.CompletedTask;
+        };
+        created.UnregisteredAsync += (_, _) =>
+        {
+            if (consumer != created) return Task.CompletedTask;
+            isConsuming = false;
+            // Otherwise the connection was lost, which is recovered.
+            if (channel.IsOpen) logger.LogWarning("The broker cancelled consumer '{Tag}'. Queue '{Queue}' may have been deleted. Reset the subscriber to consume again.", ConsumerTag, QConfig.Name);
+            return Task.CompletedTask;
+        };
+        return created;
+    }
+
+    private async Task CancelConsumer()
+    {
+        // From now on, it isn't expected to be registered.
+        consumer = null;
+        isConsuming = false;
+        await channel!.BasicCancelAsync(ConsumerTag, cancellationToken: CancellationToken.None);
+        consumingChannel = null;
     }
 
     protected override async Task _RegisterAsync(OnMessageCallback<T> callback)
@@ -260,16 +305,40 @@ public class RabbitSubscriber<T> : AbstractSubscriber<T>
         {
             logger.LogTrace("Unsubscribing consumer '{Tag}' from queue '{Queue}'.", ConsumerTag, QConfig.Name);
         }
-        // this throws an null pointer exception if the consumer has never registered before.
-        if (channel == null || !channel.IsOpen)
+        // It is usually called by events, which may outlive the subscriber.
+        if (disposedValue) return;
+        active.Cancel();
+        try
         {
-            if (logger.IsEnabled(LogLevel.Warning))
-            {
-                logger.LogWarning("Channel is not open. Cannot unsubscribe consumer '{Tag}' from queue '{Queue}'.", ConsumerTag, QConfig.Name);
-            }
-            return;
+            // Waits for a registration in progress, which now gives up.
+            await WithLock(StopConsuming, stopping);
         }
-        await channel!.BasicCancelAsync(ConsumerTag);
+        catch (Exception) when (disposing.IsCancellationRequested)
+        {
+            logger.Log(LogLevel.Debug)("Unsubscription of consumer '{Tag}' interrupted: the subscriber was disposed.", ConsumerTag);
+        }
+    }
+
+    private async Task StopConsuming()
+    {
+        // It was resumed while waiting.
+        if (!IsPaused) return;
+        if (channel?.IsOpen == true)
+        {
+            try
+            {
+                await CancelConsumer();
+                return;
+            }
+            catch (Exception e) when (!disposing.IsCancellationRequested)
+            {
+                logger.LogWarning(e, "Could not cancel consumer '{Tag}' of queue '{Queue}'. The connection will be closed.", ConsumerTag, QConfig.Name);
+            }
+        }
+        // Otherwise the automatic recovery would bring the consumer back. ResetAsync opens another connection.
+        consumer = null;
+        isConsuming = false;
+        connection?.Dispose();
     }
 
     /// <summary>
@@ -280,55 +349,81 @@ public class RabbitSubscriber<T> : AbstractSubscriber<T>
     {
         logger.Log(LogLevel.Trace)("Close channel initiated by consumer '{Tag}' for queue '{Queue}'.", ConsumerTag, QConfig.Name);
         // For Reply Codes, refer to https://www.rfc-editor.org/rfc/rfc2821#page-42
-        await channel!.CloseAsync(421, "Consumer temporarily unavailable.");
+        await channel!.CloseAsync(421, "Consumer temporarily unavailable.", CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Limiting the redeliveries is up to the topology. This only makes them noticed.
+    /// </summary>
+    private void WarnAboutRedeliveries(BasicDeliverEventArgs ea)
+    {
+        if (QConfig.RedeliveriesPerWarning <= 0) return;
+        if (ea.BasicProperties.Headers?.TryGetValue("x-delivery-count", out var header) != true || header is not IConvertible) return;
+
+        var redeliveries = Convert.ToInt64(header);
+        if (redeliveries > 0 && redeliveries % QConfig.RedeliveriesPerWarning == 0)
+        {
+            logger.LogWarning("Message with id: {MessageId} and tag: {Tag} was delivered again {Redeliveries} times from queue '{Queue}'.", 
+                ea.BasicProperties.MessageId, ea.DeliveryTag, redeliveries, QConfig.Name);
+        }
     }
 
     public AsyncEventHandler<BasicDeliverEventArgs> GetAsyncListener(OnMessageCallback<T> callback)
     {
-        return async (ch, ea) =>
+        return async (consumer, ea) =>
         {
+            // Delivery tags are only valid in the channel that delivered the message, which may have been replaced meanwhile.
+            var source = (consumer as IAsyncBasicConsumer)?.Channel ?? channel!;
             try
             {
                 logger.Log(LogLevel.Trace)(" [Received-Thread:{ThreadID}] Message with delivery tag: {Tag}", Environment.CurrentManagedThreadId, ea.DeliveryTag);
+                WarnAboutRedeliveries(ea);
 
                 var body = ea.Body.ToArray();
 
                 T? message;
                 try
                 {
-                    message = JsonSerializer.Deserialize<T>(body);    
+                    message = JsonSerializer.Deserialize<T>(body);
                 }
                 catch (JsonException e)
                 {
                     // Deserialization exception is a final exception and removes the message from the queue.
                     logger.LogException(LogLevel.Error)(e, "Discarding unparseable message with id: {messageId} and tag: {Tag}", ea.BasicProperties.MessageId, ea.DeliveryTag);
-                    await channel!.BasicNackAsync(deliveryTag: ea.DeliveryTag, multiple: false, requeue: false);
+                    await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: false, cancellationToken: CancellationToken.None);
                     return;
-                }   
+                }
 
                 var success = await callback(message);
                 if (success)
                 {
                     logger.Log(LogLevel.Trace)(" [Processing] Message with delivery tag: {Tag}", ea.DeliveryTag);
-                    await channel!.BasicAckAsync(deliveryTag: ea.DeliveryTag, multiple: false);
+                    await source.BasicAckAsync(deliveryTag: ea.DeliveryTag, multiple: false, cancellationToken: CancellationToken.None);
                 }
                 else
                 {
+                    // Since RabbitMQ 4.3 a nack doesn't count towards the delivery limit of the queue, and a reject does.
                     logger.Log(LogLevel.Trace)(" [Rejecting and requeing] Message with delivery tag: {Tag}", ea.DeliveryTag);
-                    await channel!.BasicNackAsync(deliveryTag: ea.DeliveryTag, multiple: false, requeue: true);
+                    await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: true, cancellationToken: CancellationToken.None);
                 }
-            }            
+            }
             catch (UnauthorizedAccessException e)
             {
                 // Unauthorized exception is a final exception and removes the message from the queue hopefully to a DLQ.
                 logger.LogException(LogLevel.Error)(e, "Unacking unauthorized message with tag '{Tag}' with requeue set to false. Hope you have DLQ set.", ea.DeliveryTag);
-                await channel!.BasicNackAsync(deliveryTag: ea.DeliveryTag, multiple: false, requeue: false);
+                await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: false, cancellationToken: CancellationToken.None);
+            }
+            catch (ResourceUnavailableException e)
+            {
+                // Such as an open circuit. The message isn't to blame, so this must not count towards the delivery limit.
+                logger.LogWarning("Message with tag: {Tag} returned to queue '{Queue}' without counting as a failure: {Message}", ea.DeliveryTag, QConfig.Name, e.Message);
+                await source.BasicNackAsync(deliveryTag: ea.DeliveryTag, multiple: false, requeue: true, cancellationToken: CancellationToken.None);
             }
             catch (Exception e)
             {
                 // Any other exception is considered a transient error and the message will be requeued.
                 logger.LogException(LogLevel.Error)(e, "Callback error processing message with tag: {Tag}. Message will be requeued until dead letter policy takes action.", ea.DeliveryTag);
-                await channel!.BasicNackAsync(deliveryTag: ea.DeliveryTag, multiple: false, requeue: true);
+                await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: true, cancellationToken: CancellationToken.None);
             }
             finally
             {   
@@ -341,30 +436,31 @@ public class RabbitSubscriber<T> : AbstractSubscriber<T>
     {
         if (!disposedValue)
         {
+            disposedValue = true;
             if (disposing)
             {
+                this.disposing.Cancel();
                 // dispose managed state (managed objects)
-                channel?.Dispose();
-                connection?.Dispose();
+                // An unresponsive broker must not prevent the application from stopping.
+                var isClosed = Task.Run(() =>
+                {
+                    channel?.Dispose();
+                    connection?.Dispose();
+                }, CancellationToken.None).Wait(CloseTimeout, CancellationToken.None);
+                if (!isClosed) logger.LogWarning("Could not close the connection gracefully.");
+                this.disposing.Dispose();
             }
-            disposedValue = true;
         }
     }
 
     /// <inheritdoc/>
     public override async Task<IHealthReport> ReportHealthStatusAsync()
     {
-        return await Task.Run(() =>
+        var status = await IsHealthyAsync() ? HealthStatus.Healthy : HealthStatus.Unhealthy;
+        return new HealthReport(GetType().Name, status)
         {
-            var status = IsHealthy ? HealthStatus.Healthy : HealthStatus.Unhealthy;
-            
-            var report = new HealthReport(GetType().Name, status)
-            {
-                Description = $"RabbitMQ Connection Status: {status}"
-            };
-            return report;
-
-        });
+            Description = $"RabbitMQ Connection Status: {status}{(IsPaused ? ". The subscriber is paused." : "")}"
+        };
     }
 }
 

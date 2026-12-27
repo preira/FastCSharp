@@ -1,110 +1,22 @@
-## Sequence Diagrams: Race Conditions in EventDrivenCircuitBreaker
+# EventDrivenCircuitBreaker: concorrência
 
-A seguir estão diagramas de sequência que ilustram como as condições de corrida podem ocorrer devido à concorrência entre métodos públicos e a task assíncrona de recuperação (`TryToRecoverWithDelay`). Estes diagramas ajudam a visualizar como múltiplos pontos de entrada interagem com o estado interno e o `CancellationTokenSource`.
-
----
-
-### 1. **Abertura do Circuito e Recuperação Assíncrona**
+O circuito pode mudar de estado por três vias: uma chamada protegida, `CancelBackoff()` e a tarefa que espera pelo fim da pausa.
 
 ```mermaid
-sequenceDiagram
-    participant Thread1 as Thread 1
-    participant Breaker as EventDrivenCircuitBreaker
-    participant Task as TryToRecoverWithDelay (Task)
-
-    Thread1->>Breaker: Open(duration)
-    Breaker->>Breaker: Status = OPEN
-    Breaker->>Breaker: OnOpenListenners?.Invoke()
-    Breaker->>Task: TryToRecoverWithDelay() (async, não aguardado)
-    Note right of Task: Task inicia, cria novo CancellationTokenSource
-
-    alt Outro thread chama CancelBackoff antes do delay terminar
-        participant Thread2 as Thread 2
-        Thread2->>Breaker: CancelBackoff()
-        Breaker->>Breaker: cancellationTokenSource.Cancel()
-        Task->>Task: TaskCanceledException lançada
-        Task->>Breaker: Closing()
-        Breaker->>Breaker: OnResetListenners?.Invoke()
-    end
+stateDiagram-v2
+    [*] --> CLOSED
+    CLOSED --> OPEN: demasiadas falhas (OnOpen)
+    OPEN --> HALF_CLOSED: fim da pausa ou CancelBackoff (OnReset)
+    HALF_CLOSED --> CLOSED: a chamada de teste teve sucesso
+    HALF_CLOSED --> OPEN: a chamada de teste falhou (OnOpen)
 ```
 
----
+Garantias:
 
-### 2. **Concorrência entre CancelBackoff e TryToRecoverWithDelay**
-
-```mermaid
-sequenceDiagram
-    participant Thread1 as Thread 1
-    participant Breaker as EventDrivenCircuitBreaker
-    participant Task as TryToRecoverWithDelay (Task)
-    participant Thread2 as Thread 2
-
-    Thread1->>Breaker: Open(duration)
-    Breaker->>Task: TryToRecoverWithDelay() (async)
-    Note right of Task: cancellationTokenSource = CTS1
-
-    Thread2->>Breaker: CancelBackoff()
-    Breaker->>Breaker: cancellationTokenSource.Cancel() (CTS1)
-    Task->>Task: TaskCanceledException
-    Task->>Breaker: Closing()
-    Breaker->>Breaker: OnResetListenners?.Invoke()
-    Breaker->>Breaker: cancellationTokenSource = null
-
-    alt Thread1 chama Open novamente antes do Task terminar
-        Thread1->>Breaker: Open(duration)
-        Breaker->>Task: TryToRecoverWithDelay() (nova Task, CTS2)
-        Note right of Task: CTS1 pode ser sobrescrito por CTS2
-    end
-```
-
----
-
-### 3. **Concorrência entre múltiplos CancelBackoff**
-
-```mermaid
-sequenceDiagram
-    participant Thread1 as Thread 1
-    participant Breaker as EventDrivenCircuitBreaker
-    participant Thread2 as Thread 2
-
-    Thread1->>Breaker: CancelBackoff()
-    Breaker->>Breaker: cancellationTokenSource.Cancel()
-    Breaker->>Breaker: cancellationTokenSource = null
-
-    Thread2->>Breaker: CancelBackoff()
-    Breaker->>Breaker: cancellationTokenSource?.Cancel() (null, nada acontece)
-```
-
----
-
-### 4. **Concorrência entre TryToRecoverWithDelay e Closing**
-
-```mermaid
-sequenceDiagram
-    participant Task as TryToRecoverWithDelay (Task)
-    participant Breaker as EventDrivenCircuitBreaker
-    participant Thread1 as Thread 1
-
-    Task->>Breaker: await Task.Delay(...)
-    alt Thread1 chama Closing durante o delay
-        Thread1->>Breaker: Closing()
-        Breaker->>Breaker: Status = HALF_CLOSED
-        Breaker->>Breaker: OnResetListenners?.Invoke()
-        Breaker->>Breaker: cancellationTokenSource?.Cancel()
-    end
-    Task->>Task: TaskCanceledException
-    Task->>Breaker: Closing() (pode ser chamado novamente)
-```
-
----
-
-## **Resumo dos Riscos de Race Condition**
-
-- **cancellationTokenSource** pode ser sobrescrito ou cancelado por múltiplos threads ou tasks concorrentes.
-- **TryToRecoverWithDelay** pode ser iniciado múltiplas vezes sem aguardar a conclusão anterior, levando a múltiplos resets ou estados inconsistentes.
-- **Métodos públicos** (`Open`, `CancelBackoff`, `Closing`) podem ser chamados em qualquer ordem e thread, concorrendo com a task assíncrona.
-
----
-
-> **Sugestão:**  
-> Para evitar estas condições de corrida, considere proteger o acesso ao `cancellationTokenSource` e ao estado do breaker com locks ou mecanismos de sincronização apropriados, e garantir que apenas uma task de recuperação possa estar ativa por vez.
+- **Cada mudança de estado é atómica** e notifica os eventos uma só vez, mesmo com várias vias em simultâneo.
+- **O resultado de uma chamada é avaliado e aplicado com o lock**, por isso o circuito não pode abrir a meio e ser fechado por um sucesso anterior.
+- **Os eventos são chamados fora do lock**, por isso podem usar o circuito, e até voltar a abri-lo.
+- **Os eventos são chamados por ordem, sem esperar que terminem.** Um listener demorado, como um subscriber à espera da sua fila, não atrasa os outros, e o `OnReset` pode ser chamado antes de os do `OnOpen` terminarem. Um listener que falhe é registado no log e não afeta os outros, nem a recuperação.
+- **Cada abertura tem a sua pausa.** A tarefa de uma abertura anterior não interrompe a pausa da seguinte.
+- **Só uma chamada testa o recurso** em `HALF_CLOSED`. As outras chamadas assíncronas esperam pelo resultado. Se demorar mais do que a pausa, é substituída por outra e o seu resultado é ignorado.
+- **Uma chamada iniciada antes da abertura é ignorada**, porque o seu resultado nada diz sobre o estado atual do recurso.

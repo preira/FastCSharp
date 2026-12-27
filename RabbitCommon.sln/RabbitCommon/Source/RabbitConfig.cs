@@ -1,44 +1,165 @@
-﻿using FastCSharp.Pool;
+using FastCSharp.Exceptions;
+using FastCSharp.Pool;
+using Microsoft.Extensions.Configuration;
 using RabbitMQ.Client;
 
 namespace FastCSharp.RabbitCommon;
 
 /// <summary>
-/// RabbitMQ Subscriber Configuration
+/// RabbitMQ configuration. Connections describe how to reach a cluster and how to authenticate. 
+/// Publishers and subscribers choose a connection and a virtual host, and own their exchanges and queues.
 /// </summary>
 public class RabbitConfig
 {
-    public string? ClientName { get; set; }
+    public Dictionary<string, RabbitConnectionConfig> Connections { get; set; } = new();
+    public List<RabbitPublisherConfig> Publishers { get; set; } = new();
+    public List<RabbitSubscriberConfig> Subscribers { get; set; } = new();
+
     /// <summary>
-    /// Hostname of the RabbitMQ server.
+    /// Fails on the first inconsistency, so that a bad configuration is noticed before any message is lost.
     /// </summary>
+    internal RabbitConfig Validate()
+    {
+        foreach (var (name, connection) in Connections)
+        {
+            Ensure(connection.HostName != null || connection.Hosts?.Count > 0, $"Connection '{name}' has no HostName nor Hosts.");
+            Ensure(connection.Credential == null || (connection.UserName == null && connection.Password == null), 
+                $"Connection '{name}' must have either a Credential or a UserName and Password, not both.");
+        }
+
+        foreach (var client in Publishers.Concat<RabbitClientConfig>(Subscribers))
+        {
+            Ensure(client.Connection != null && Connections.ContainsKey(client.Connection), 
+                $"There is a publisher or subscriber using the connection '{client.Connection}', which is not in Connections.");
+        }
+
+        ValidateNames("Exchange", Publishers.SelectMany(p => p.Exchanges).Select(e => (e.Key, e.Value?.Name)));
+        ValidateNames("Queue", Subscribers.SelectMany(s => s.Queues).Select(q => (q.Key, q.Value?.Name)));
+        return this;
+    }
+
+    private static void ValidateNames(string kind, IEnumerable<(string Key, string? Name)> items)
+    {
+        HashSet<string> keys = new();
+        foreach (var (key, name) in items)
+        {
+            Ensure(!string.IsNullOrWhiteSpace(name), $"{kind} '{key}' has no Name.");
+            Ensure(keys.Add(key), $"{kind} '{key}' is declared more than once. The key must be unique, even across connections and virtual hosts.");
+        }
+    }
+
+    private static void Ensure(bool condition, string error)
+    {
+        if (!condition) throw new IncorrectInitializationException($"{nameof(RabbitConfig)}: {error}");
+    }
+}
+
+/// <summary>
+/// How to reach a RabbitMQ cluster and authenticate.
+/// </summary>
+public class RabbitConnectionConfig
+{
     /// <seealso href="https://www.rabbitmq.com/uri-spec.html"/>
-    /// <seealso href="https://www.rabbitmq.com/uri-query-parameters.html"/>
     public string? HostName { get; set; }
-    /// <summary>
-    /// Port of the RabbitMQ server.
-    /// </summary>
-    /// <seealso href="https://www.rabbitmq.com/ports.html"/>
     /// <seealso href="https://www.rabbitmq.com/networking.html#tcp-ports"/>
-    /// <seealso href="https://www.rabbitmq.com/ssl.html#tcp-ports"/>
     public int? Port { get; set; }
     /// <summary>
-    /// Virtual host of the RabbitMQ server.
+    /// The nodes of the cluster. When set, HostName and Port are ignored.
     /// </summary>
-    /// <seealso href="https://www.rabbitmq.com/uri-spec.html"/>
-    /// <seealso href="https://www.rabbitmq.com/vhosts.html"/>
-    public string? VirtualHost { get; set; }
-    public PoolConfig? Pool { get; set; }
     public IList<AmqpTcpEndpoint>? Hosts { get; set; }
+
     public string? UserName { get; set; }
     public string? Password { get; set; }
     /// <summary>
-    /// Connection timeout in seconds. Default is 20 seconds.
+    /// The key of an <see cref="ICredentialsProvider"/> registered as a keyed service, to be used instead of 
+    /// UserName and Password. Suits any other kind of authentication, such as OAuth 2 tokens or a secrets vault.
     /// </summary>
-    /// <seealso href="https://www.rabbitmq.com/connections.html#connection-timeout"/>
+    public string? Credential { get; set; }
+
     /// <seealso href="https://www.rabbitmq.com/heartbeats.html"/>
-    /// <seealso href="https://www.rabbitmq.com/networking.html#tcp-keepalive"/>
     public TimeSpan? Heartbeat { get; set; }
     public TimeSpan? NetworkRecoveryInterval { get; set; }
-    public bool AutomaticRecoveryEnabled { get; set; } = false;
+    /// <summary>
+    /// Whether publishers and subscribers recover by themselves when the connection is lost. Enabled by default.
+    /// </summary>
+    public bool AutomaticRecoveryEnabled { get; set; } = true;
+    /// <seealso href="https://www.rabbitmq.com/channels.html"/>
+    public ushort? ChannelMax { get; set; }
+}
+
+public abstract class RabbitClientConfig
+{
+    /// <summary>
+    /// The key of the connection in <see cref="RabbitConfig.Connections"/>.
+    /// </summary>
+    public string? Connection { get; set; }
+    /// <summary>
+    /// The virtual host. When omitted, the default one ("/") is used.
+    /// </summary>
+    /// <seealso href="https://www.rabbitmq.com/vhosts.html"/>
+    public string? VHost { get; set; }
+    /// <summary>
+    /// The name shown for these connections in the RabbitMQ Management UI.
+    /// </summary>
+    public string? ClientName { get; set; }
+}
+
+public class RabbitPublisherConfig : RabbitClientConfig
+{
+    /// <summary>
+    /// How long to wait for the broker to confirm a message, or a batch of messages.
+    /// </summary>
+    public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(10);
+    public RabbitPoolConfig? Pool { get; set; }
+    public Dictionary<string, ExchangeConfig> Exchanges { get; set; } = new();
+}
+
+/// <summary>
+/// MinSize and MaxSize are the number of connections, by default 1 and 5.
+/// </summary>
+public class RabbitPoolConfig : PoolConfig
+{
+    /// <summary>
+    /// How many channels each connection may have, 10 by default. Another connection is only opened when the others reach it.
+    /// Each channel publishes one message, or one batch, at a time.
+    /// </summary>
+    public int? MaxChannels { get; set; }
+}
+
+public class ExchangeConfig
+{
+    public string? Name { get; set; }
+    public string? Type { get; set; }
+    public IDictionary<string, string?>? Queues { get; set; }
+    public IList<string>? RoutingKeys { get; set; }
+}
+
+public class RabbitSubscriberConfig : RabbitClientConfig
+{
+    public Dictionary<string, QueueConfig> Queues { get; set; } = new();
+}
+
+public class QueueConfig
+{
+    public string? Name { get; set; }
+
+    /// <summary>
+    /// The maximum number of messages that the server will deliver, 0 if unlimited.
+    /// </summary>
+    /// <seealso href="https://www.rabbitmq.com/consumer-prefetch.html"/>
+    public ushort? PrefetchCount { get; set; }
+
+    /// <summary>
+    /// Prefetch window in octets. May be set to zero, meaning "no specific limit".
+    /// </summary>
+    public ushort? PrefetchSize { get; set; }
+
+    /// <summary>
+    /// Logs a warning every time a message is delivered again this number of times, 0 to disable. 
+    /// Should be lower than the delivery limit of the queue. Only quorum queues count the deliveries.
+    /// </summary>
+    /// <seealso href="https://www.rabbitmq.com/docs/quorum-queues#poison-message-handling"/>
+    public int RedeliveriesPerWarning { get; set; } = 5;
+
+    public IConfigurationSection? Options { get; set; }
 }

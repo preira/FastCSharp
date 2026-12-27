@@ -1,325 +1,140 @@
-
-using System.Collections.Concurrent;
 using System.Text.Json;
-using Microsoft.Extensions.Caching.Memory;
 
 namespace FastCSharp.Pool;
 
 /// <summary>
-/// Registers events with granularity by the minute
+/// Counts the events of a pool since it was created, and in the last 60 seconds, 60 minutes, 24 hours, 31 days, 
+/// 12 months and every year. The memory used doesn't depend on the number of events. All the dates are UTC.
 /// </summary>
-public class PoolStats 
+internal sealed class PoolStats
 {
-    public readonly object _lock = new ();
-    private readonly PoolStatsPeriod alltimeStats;
-    private readonly ConcurrentDictionary<DateTime, PoolStatsPeriod> yearStats;
-    private readonly ConcurrentDictionary<DateTime, PoolStatsPeriod> monthStats;
-    private readonly ConcurrentDictionary<DateTime, PoolStatsPeriod> dayStats;
-    private readonly ConcurrentDictionary<DateTime, PoolStatsPeriod> hourStats;
-    private readonly ConcurrentDictionary<DateTime, PoolStatsPeriod> minuteStats;
-    private volatile PoolStatsPeriod _lastMinuteStat;
-    private int lastSize;
-    private static readonly TimeSpan CACHE_TIMEOUT = TimeSpan.FromMinutes(10);
-    private static readonly TimeSpan CACHE_EXPIRATION_SCAN_FREQUENCY = TimeSpan.FromMinutes(10);
+    private readonly object _lock = new();
+    private readonly TimeProvider timeProvider;
+    private readonly PoolPeriod total;
+    private readonly PoolWindow hours = new("hours", 24, t => t.Date.AddHours(t.Hour), (t, n) => t.AddHours(n));
+    private readonly PoolWindow[] windows;
+    private PoolPeriod sinceFlush;
+    private int size;
 
-    /// <summary>
-    /// Returns the ration of requests that timed out.
-    /// </summary>
-    public double TimeoutRatio { get => _lastMinuteStat.TimeoutRatio; }
-
-    /// <summary>
-    /// Returns the all time stats for the pool.
-    /// </summary>
-    public PoolStatsPeriod AllTimeStats { get => alltimeStats; }
-    private readonly MemoryCache _requestCache;
-    private readonly MemoryCache _waitCache;
-
-    public PoolStats()
+    public PoolStats(TimeProvider timeProvider)
     {
-        var options = new MemoryCacheOptions
-        {
-            ExpirationScanFrequency = CACHE_EXPIRATION_SCAN_FREQUENCY,
-        };
-        _requestCache = new MemoryCache(options);
-        _waitCache = new MemoryCache(options);
-
-        _lastMinuteStat = new PoolStatsPeriod(DateTime.Now, -1);
-        alltimeStats = new PoolStatsPeriod(DateTime.Now, -1);
-        yearStats = new();
-        monthStats = new();
-        dayStats = new();
-        hourStats = new();
-        minuteStats = new();
-
-        lastSize = -1; // force update
-        
-        UpdateSize(0);
+        this.timeProvider = timeProvider;
+        total = new(Now, size);
+        sinceFlush = new(Now, size);
+        windows =
+        [
+            new("seconds", 60, t => new(t.Ticks - t.Ticks % TimeSpan.TicksPerSecond, t.Kind), (t, n) => t.AddSeconds(n)),
+            new("minutes", 60, t => new(t.Ticks - t.Ticks % TimeSpan.TicksPerMinute, t.Kind), (t, n) => t.AddMinutes(n)),
+            hours,
+            new("days", 31, t => t.Date, (t, n) => t.AddDays(n)),
+            new("months", 12, t => t.Date.AddDays(1 - t.Day), (t, n) => t.AddMonths(n)),
+            new("years", null, t => t.Date.AddDays(1 - t.DayOfYear), (t, n) => t.AddYears(n))
+        ];
     }
 
-    public bool UpdateSize(int size)
-    {
-        if (lastSize == size) return false;
+    private DateTime Now => timeProvider.GetUtcNow().UtcDateTime;
 
-        var timeFrames = new CurrentTimeFrames();
-
-        PoolStatsPeriod? minute = GetAndRotate(minuteStats, timeFrames.Minute);
-        minute.UpdateSize(size, timeFrames.Minute);
-        _lastMinuteStat = minute;
-
-        PoolStatsPeriod? hour = GetAndRotate(hourStats, timeFrames.Hour);
-        hour.UpdateSize(size, timeFrames.Hour);
-
-        PoolStatsPeriod? day = GetAndRotate(dayStats, timeFrames.Day);
-        day.UpdateSize(size, timeFrames.Day);
-
-        PoolStatsPeriod? month = GetAndRotate(monthStats, timeFrames.Month);
-        month.UpdateSize(size, timeFrames.Month);
-
-        PoolStatsPeriod? year = Get(yearStats, timeFrames.Year);
-        year.UpdateSize(size, timeFrames.Year);
-
-        alltimeStats.UpdateSize(size, timeFrames.FullDateTime);
-
-        lastSize = size;
-
-        return true;
-    }
-
-    private PoolStatsPeriod GetAndRotate(ConcurrentDictionary<DateTime, PoolStatsPeriod> statsPeriods, DateTime key)
+    public void Add(PoolEvent poolEvent)
     {
         lock (_lock)
         {
-            if (statsPeriods.TryGetValue(key, out var period))
-            {
-                return period;
-            }
-            else
-            {
-                period = new PoolStatsPeriod(DateTime.Now, -1);
-                statsPeriods.Clear();
-                statsPeriods[key] = period;
-                return period;
-            }
-
+            var now = Now;
+            total.Add(poolEvent, size, now);
+            sinceFlush.Add(poolEvent, size, now);
+            foreach (var window in windows) window.Current(now, size).Add(poolEvent, size, now);
         }
     }
 
-    private PoolStatsPeriod Get(ConcurrentDictionary<DateTime, PoolStatsPeriod> statsPeriods, DateTime key)
+    public void AddRequest(bool isHit)
     {
         lock (_lock)
         {
-            if (statsPeriods.TryGetValue(key, out var period))
-            {
-                return period;
-            }
-            else
-            {
-                period = new PoolStatsPeriod(key, -1);
-                statsPeriods[key] = period;
-                return period;
-            }
-
+            Add(PoolEvent.Request);
+            if (isHit) Add(PoolEvent.Hit);
         }
     }
 
-    private static void WrapCache(MemoryCache cache, Guid requestGuid, Action execute)
+    public void UpdateSize(int newSize)
     {
-        if (cache.TryGetValue(requestGuid, out bool _)) return;
-        cache.Set(requestGuid, true, CACHE_TIMEOUT);
-
-        execute();
+        lock (_lock)
+        {
+            if (size == newSize) return;
+            size = newSize;
+            Add(PoolEvent.SizeChange);
+        }
     }
 
-    public void PoolRequestForRequestGuid(bool isHit, int size, Guid requestGuid)
-    {
-        WrapCache(_requestCache, requestGuid, () => PoolRequest(isHit, size));
-    }
+    public IPoolStats Total { get { lock (_lock) return total.Copy(); } }
 
-    public void PoolRequest(bool isHit, int size)
-    {
-        var timeFrames = new CurrentTimeFrames();
-
-        PoolStatsPeriod? minute = GetAndRotate(minuteStats, timeFrames.Minute);
-        minute.PoolRequest(isHit, size, timeFrames.Minute);
-        _lastMinuteStat = minute;
-
-        PoolStatsPeriod? hour = GetAndRotate(hourStats, timeFrames.Hour);
-        hour.PoolRequest(isHit, size, timeFrames.Hour);
-
-        PoolStatsPeriod? day = GetAndRotate(dayStats, timeFrames.Day);
-        day.PoolRequest(isHit, size, timeFrames.Day);
-
-        PoolStatsPeriod? month = GetAndRotate(monthStats, timeFrames.Month);
-        month.PoolRequest(isHit, size, timeFrames.Month);
-
-        PoolStatsPeriod? year = Get(yearStats, timeFrames.Year);
-        year.PoolRequest(isHit, size, timeFrames.Year);
-
-        alltimeStats.PoolRequest(isHit, size, timeFrames.FullDateTime);
-    }
-
-    public void PoolReturn(int size)
-    {
-        var timeFrames = new CurrentTimeFrames();
-
-        PoolStatsPeriod? minute = GetAndRotate(minuteStats, timeFrames.Minute);
-        minute.PoolReturn(size, timeFrames.Minute);
-        _lastMinuteStat = minute;
-
-        PoolStatsPeriod? hour = GetAndRotate(hourStats, timeFrames.Hour);
-        hour.PoolReturn(size, timeFrames.Hour);
-
-        PoolStatsPeriod? day = GetAndRotate(dayStats, timeFrames.Day);
-        day.PoolReturn(size, timeFrames.Day);
-
-        PoolStatsPeriod? month = GetAndRotate(monthStats, timeFrames.Month);
-        month.PoolReturn(size, timeFrames.Month);
-
-        PoolStatsPeriod? year = Get(yearStats, timeFrames.Year);
-        year.PoolReturn(size, timeFrames.Year);
-
-        alltimeStats.PoolReturn(size, timeFrames.FullDateTime);
-    } 
-
-    public void PoolPurge(int size)
-    {
-        var timeFrames = new CurrentTimeFrames();
-
-        PoolStatsPeriod? minute = GetAndRotate(minuteStats, timeFrames.Minute);
-        minute.PoolPurge(size, timeFrames.Minute);
-        _lastMinuteStat = minute;
-
-        PoolStatsPeriod? hour = GetAndRotate(hourStats, timeFrames.Hour);
-        hour.PoolPurge(size, timeFrames.Hour);
-
-        PoolStatsPeriod? day = GetAndRotate(dayStats, timeFrames.Day);
-        day.PoolPurge(size, timeFrames.Day);
-
-        PoolStatsPeriod? month = GetAndRotate(monthStats, timeFrames.Month);
-        month.PoolPurge(size, timeFrames.Month);
-
-        PoolStatsPeriod? year = Get(yearStats, timeFrames.Year);
-        year.PoolPurge(size, timeFrames.Year);
-
-        alltimeStats.PoolPurge(size, timeFrames.FullDateTime);
-    }
-
-    public void PoolWaitForRequest(Guid requestGuid)
-    {
-        WrapCache(_waitCache, requestGuid, () => PoolWait());
-    }
-
-    public void PoolWait()
-    {
-        var timeFrames = new CurrentTimeFrames();
-
-        PoolStatsPeriod? minute = GetAndRotate(minuteStats, timeFrames.Minute);
-        minute.PoolWait(timeFrames.Minute);
-        _lastMinuteStat = minute;
-
-        PoolStatsPeriod? hour = GetAndRotate(hourStats, timeFrames.Hour);
-        hour.PoolWait(timeFrames.Hour);
-
-        PoolStatsPeriod? day = GetAndRotate(dayStats, timeFrames.Day);
-        day.PoolWait(timeFrames.Day);
-
-        PoolStatsPeriod? month = GetAndRotate(monthStats, timeFrames.Month);
-        month.PoolWait(timeFrames.Month);
-
-        PoolStatsPeriod? year = Get(yearStats, timeFrames.Year);
-        year.PoolWait(timeFrames.Year);
-
-        alltimeStats.PoolWait(timeFrames.FullDateTime);
-    } 
-
-    public void PoolTimeout()
-    {
-        var timeFrames = new CurrentTimeFrames();
-
-        PoolStatsPeriod? minute = GetAndRotate(minuteStats, timeFrames.Minute);
-        minute.PoolTimeout(timeFrames.Minute);
-        _lastMinuteStat = minute;
-
-        PoolStatsPeriod? hour = GetAndRotate(hourStats, timeFrames.Hour);
-        hour.PoolTimeout(timeFrames.Hour);
-
-        PoolStatsPeriod? day = GetAndRotate(dayStats, timeFrames.Day);
-        day.PoolTimeout(timeFrames.Day);
-
-        PoolStatsPeriod? month = GetAndRotate(monthStats, timeFrames.Month);
-        month.PoolTimeout(timeFrames.Month);
-
-        PoolStatsPeriod? year = Get(yearStats, timeFrames.Year);
-        year.PoolTimeout(timeFrames.Year);
-
-        alltimeStats.PoolTimeout(timeFrames.FullDateTime);
-    } 
-
-
-    public void PoolError()
-    {
-        var timeFrames = new CurrentTimeFrames();
-
-        PoolStatsPeriod? minute = GetAndRotate(minuteStats, timeFrames.Minute);
-        minute.PoolError(timeFrames.Minute);
-        _lastMinuteStat = minute;
-
-        PoolStatsPeriod? hour = GetAndRotate(hourStats, timeFrames.Hour);
-        hour.PoolError(timeFrames.Hour);
-
-        PoolStatsPeriod? day = GetAndRotate(dayStats, timeFrames.Day);
-        day.PoolError(timeFrames.Day);
-
-        PoolStatsPeriod? month = GetAndRotate(monthStats, timeFrames.Month);
-        month.PoolError(timeFrames.Month);
-
-        PoolStatsPeriod? year = Get(yearStats, timeFrames.Year);
-        year.PoolError(timeFrames.Year);
-
-        alltimeStats.PoolError(timeFrames.FullDateTime);
-    }
-
-    public void PoolDisposed()
-    {
-        var timeFrames = new CurrentTimeFrames();
-
-        PoolStatsPeriod? minute = GetAndRotate(minuteStats, timeFrames.Minute);
-        minute.PoolDisposed(timeFrames.Minute);
-        _lastMinuteStat = minute;
-
-        PoolStatsPeriod? hour = GetAndRotate(hourStats, timeFrames.Hour);
-        hour.PoolDisposed(timeFrames.Hour);
-
-        PoolStatsPeriod? day = GetAndRotate(dayStats, timeFrames.Day);
-        day.PoolDisposed(timeFrames.Day);
-
-        PoolStatsPeriod? month = GetAndRotate(monthStats, timeFrames.Month);
-        month.PoolDisposed(timeFrames.Month);
-
-        PoolStatsPeriod? year = Get(yearStats, timeFrames.Year);
-        year.PoolDisposed(timeFrames.Year);
-
-        alltimeStats.PoolDisposed(timeFrames.FullDateTime);
-    }
-
-
-
+    /// <summary>
+    /// The total and all the windows, without the periods when nothing happened.
+    /// </summary>
     public JsonDocument ToJson()
     {
-       Dictionary<string, object> obj = new()
-       {
-            { "minute", minuteStats },
-            { "hour", hourStats },
-            { "day", dayStats },
-            { "month", monthStats },
-            { "year", yearStats },
-            { "lastSize", lastSize },
-            { "alltime", alltimeStats }
-       };
-
         lock (_lock)
         {
-            return JsonSerializer.SerializeToDocument(obj);
+            var now = Now;
+            Dictionary<string, object> report = new() { ["total"] = total.ToReport() };
+            foreach (var window in windows) report[window.Name] = window.ToReport(now);
+            return JsonSerializer.SerializeToDocument(report);
         }
+    }
+
+    /// <summary>
+    /// What happened since the previous flush, in total and by hour. The windows aren't cleared.
+    /// </summary>
+    public string Flush(string poolName)
+    {
+        lock (_lock)
+        {
+            var now = Now;
+            var flushed = sinceFlush;
+            sinceFlush = new(now, size);
+            return JsonSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["pool"] = poolName,
+                ["end"] = now,
+                ["total"] = flushed.ToReport(),
+                [hours.Name] = hours.ToReport(now, flushed.PeriodStart)
+            });
+        }
+    }
+}
+
+/// <summary>
+/// The last periods with the same length, such as the last 60 minutes.
+/// </summary>
+/// <param name="length">How many periods to keep, or null to keep them all.</param>
+/// <param name="startOf">The start of the period a date belongs to.</param>
+/// <param name="add">Adds a number of periods to a date.</param>
+internal sealed class PoolWindow(string name, int? length, Func<DateTime, DateTime> startOf, Func<DateTime, int, DateTime> add)
+{
+    private readonly Queue<PoolPeriod> periods = new();
+    private PoolPeriod? current;
+    public string Name => name;
+
+    public PoolPeriod Current(DateTime now, int size)
+    {
+        // The clock may go back, when it is adjusted: the current period goes on.
+        if (current != null && now < add(current.PeriodStart, 1)) return current;
+
+        current = new(startOf(now), size);
+        periods.Enqueue(current);
+        RemoveOld(now);
+        return current;
+    }
+
+    private void RemoveOld(DateTime now)
+    {
+        if (length == null) return;
+        var oldest = add(startOf(now), 1 - (int)length);
+        while (periods.TryPeek(out var period) && period.PeriodStart < oldest) periods.Dequeue();
+        if (periods.Count == 0) current = null;
+    }
+
+    public List<Dictionary<string, object>> ToReport(DateTime now, DateTime? from = null)
+    {
+        RemoveOld(now);
+        return periods.Where(p => from == null || p.PeriodStart >= startOf((DateTime)from)).Select(p => p.ToReport()).ToList();
     }
 }

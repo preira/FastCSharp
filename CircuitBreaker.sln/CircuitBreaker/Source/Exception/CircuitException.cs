@@ -1,7 +1,12 @@
+using FastCSharp.Exceptions;
+
 namespace FastCSharp.Circuit.Breaker;
 
+/// <summary>
+/// To be thrown by the wrapped code when the protected resource fails.
+/// </summary>
 [Serializable]
-public class CircuitException : Exception
+public class CircuitException : ResourceUnavailableException
 {
     public CircuitException() : base()
     {

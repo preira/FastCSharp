@@ -115,3 +115,23 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "SonarScanner analysis failed"
           }
+
+  integration:
+    name: Integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup .NET 10.0 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Start RabbitMQ
+        run: ./Integration.Tests/broker.sh start
+      - name: Test
+        env:
+          RABBITMQ_INTEGRATION_TESTS: 1
+        run: dotnet test Integration.Tests
+      - name: Stop RabbitMQ
+        if: always()
+        run: ./Integration.Tests/broker.sh stop

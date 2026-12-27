@@ -1,115 +1,117 @@
+using Microsoft.Extensions.Logging;
+
 namespace FastCSharp.Circuit.Breaker;
 
 // create a circuit breaker that is Event driven, based on the AbstractBreaker class. 
 // It should be able to be used as a decorator for any method that returns a value or void.
-public class EventDrivenCircuitBreaker : CircuitBreaker
+public class EventDrivenCircuitBreaker : AbstractBreaker, IEventDrivenCircuitBreaker
 {
     public const string TypeName = "EventDrivenCircuitBreaker";
-    private TimeSpan _duration;
-    private volatile CancellationTokenSource? cancellationTokenSource;
-    
+    private volatile CancellationTokenSource? currentBackoff;
 
-    private event Action<object>? OnResetListenners;
-    public event Action<object> OnReset
+    private event Func<object, Task>? OnResetListenners;
+    /// <inheritdoc/>
+    public event Func<object, Task> OnReset
     {
         add { OnResetListenners += value; }
         remove { OnResetListenners -= value; }
     }
 
-    private event Action<object>? OnOpenListenners;
-    public event Action<object> OnOpen
+    private event Func<object, Task>? OnOpenListenners;
+    /// <inheritdoc/>
+    public event Func<object, Task> OnOpen
     {
         add { OnOpenListenners += value; }
         remove { OnOpenListenners -= value; }
     }
 
-    public EventDrivenCircuitBreaker(BreakerStrategy strategy) : base(strategy)
+    protected internal EventDrivenCircuitBreaker(BreakerStrategy strategy) : base(strategy)
     {
     }
 
     public override bool Open(TimeSpan duration)
     {
-        _duration = duration;
-        if (base.Open(duration))
-        {
-            OnOpenListenners?.Invoke(this);
-            #pragma warning disable CS4014 // Because this call is not awaited, execution of the current method continues before the call is completed
-            TryToRecoverWithDelay();
-            #pragma warning restore CS4014 // Because this call is not awaited, execution of the current method continues before the call is completed
-            return true;
-        }
-        return false;
+        if (!base.Open(duration)) return false;
+
+        // Doesn't wait for the listeners, which may take longer than the backoff.
+        var cancellation = new CancellationTokenSource();
+        currentBackoff = cancellation;
+        _ = HalfCloseAfterBackoffAsync(cancellation.Token);
+        return true;
     }
 
-    public override bool Closing()
+    protected override Task OnOpenedAsync()
     {
-        var didItChange = base.Closing();
-        if (didItChange)
+        CallAll(OnOpenListenners, nameof(OnOpen));
+        return Task.CompletedTask;
+    }
+
+    protected override Task OnHalfClosedAsync()
+    {
+        CallAll(OnResetListenners, nameof(OnReset));
+        return Task.CompletedTask;
+    }
+
+    // By order, but without waiting for them to end: resetting a subscriber may take as long as its queue is missing, 
+    // and meanwhile the other listeners must be called, and all of them must know if the circuit opens again.
+    private void CallAll(Func<object, Task>? listeners, string name)
+    {
+        foreach (var listener in listeners?.GetInvocationList().Cast<Func<object, Task>>() ?? [])
         {
-            OnResetListenners?.Invoke(this);
+            _ = CallAsync(listener, name);
         }
-        return didItChange;
+    }
+
+    private async Task CallAsync(Func<object, Task> listener, string name)
+    {
+        try
+        {
+            await listener(this).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            Logger.LogError(e, "A listener of {Event} failed.", name);
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool CancelBackoff()
+    {
+        if (Status == CircuitStatus.CLOSED) return false;
+        // The listeners may open the circuit again, starting another backoff that must not be cancelled.
+        var cancelled = currentBackoff;
+        EndBackoff();
+        HalfCloseIfBackoffIsOver();
+        cancelled?.Cancel();
+        return true;
+    }
+
+    private async Task HalfCloseAfterBackoffAsync(CancellationToken cancellation)
+    {
+        try
+        {
+            // The backoff may be extended meanwhile.
+            for (var remaining = RemainingBackoff; remaining > TimeSpan.Zero; remaining = RemainingBackoff)
+            {
+                await Delay(remaining, cancellation);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // backoff was cancelled
+        }
+        // It isn't over if the circuit opened again meanwhile.
+        HalfCloseIfBackoffIsOver();
     }
 
     /// <summary>
-    /// Cancel the backoff and starts the closing of the circuit.
+    /// While a half closed circuit is being tested, the other calls wait for the result instead of failing. 
+    /// When resuming a subscriber, failing would keep returning its messages to the queue.
     /// </summary>
-    /// <returns></returns>
-    public bool CancelBackoff()
+    private protected override async ValueTask<Call?> EnterAsync()
     {
-        if (Status != CircuitStatus.CLOSED)
-        {
-            closeTimestamp = DateTime.Now;
-            cancellationTokenSource?.Cancel();
-            return true;
-        }
-        return false;
+        Call? call;
+        while ((call = Enter()) == null && await WaitForProbeAsync()) { /* try again */ }
+        return call;
     }
-
-    private async Task TryToRecoverWithDelay()
-    {
-        bool hasLock = await semaphoreSlim.WaitAsync(TimeSpan.FromMilliseconds(100));
-        try
-        {
-            // Someone else may have closed the circuit while we were waiting for the lock.
-            if (Status != CircuitStatus.OPEN)
-            {
-                return;
-            }
-            var now = DateTime.Now;
-            if (closeTimestamp.CompareTo(now) < 0)
-            {
-                // reset backoff interval
-                closeTimestamp = lastOpenTimestamp + _duration;
-            }
-            var interval = (closeTimestamp - now).TotalMilliseconds;
-            interval = Math.Max(0, interval);
-            var millisecondsDelay = (int)Math.Round(interval, MidpointRounding.AwayFromZero);
-
-            cancellationTokenSource = new CancellationTokenSource();
-            try
-            {
-                semaphoreSlim.Release();
-                await Task.Delay(millisecondsDelay, cancellationTokenSource.Token);
-
-                await semaphoreSlim.WaitAsync(TimeSpan.FromMilliseconds(100));
-                cancellationTokenSource.Dispose();
-                cancellationTokenSource = null;
-            }
-            catch (TaskCanceledException)
-            {
-                // backoff was cancelled
-            }
-
-            Closing();
-        }
-        finally
-        {
-            if (hasLock)
-            {
-                semaphoreSlim.Release();
-            }
-        }
-    }
-
 }

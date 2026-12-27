@@ -1,7 +1,7 @@
 namespace FastCSharp.Circuit.Breaker;
 
 /// <summary>
-/// Interface for different Backoff Strategies.
+/// Interface for different Backoff Strategies. Each circuit breaker has its own instance.
 /// </summary>
 public interface IBackoffStrategy
 {

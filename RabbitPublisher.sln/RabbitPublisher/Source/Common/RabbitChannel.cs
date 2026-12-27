@@ -1,0 +1,153 @@
+using FastCSharp.Pool;
+using Microsoft.Extensions.Logging;
+using RabbitMQ.Client;
+
+
+namespace FastCSharp.RabbitPublisher.Common;
+
+public interface IRabbitChannel : IAsyncDisposable
+{
+    /// <summary>
+    /// Publishes a message to the exchange.
+    /// You need to pass the this reference as the owner of the channel. 
+    /// the remaining parameters are the same as the ones in the RabbitMQ.Client.IChannel.BasicPublish method.
+    /// </summary>
+    /// <param name="owner"></param>
+    /// <param name="body"></param>
+    /// <param name="cancellationToken"></param>
+    public Task BasicPublishAsync(
+        object owner,
+        byte[] body,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns the next publish sequence number for the given owner.
+    /// </summary>
+    /// <param name="owner"></param>
+    /// <returns></returns>
+    public Task<ulong?> NextPublishSeqNoAsync(object owner);
+
+    public bool IsStalled { get; set;  }
+}
+
+/// <inheritdoc/>
+internal sealed class RabbitChannel : Individual<IChannel>, IRabbitChannel
+{
+    private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);
+    private readonly RabbitConnections connections;
+    private readonly RabbitConnection connection;
+    private readonly ILogger logger;
+    private string exchangeName = "";
+    private string routingKey = "";
+    private bool isQueueExpected;
+
+    private RabbitChannel(IChannel channel, RabbitConnection connection, RabbitConnections connections, ILogger logger) : base(channel)
+    {
+        this.connection = connection;
+        this.connections = connections;
+        this.logger = logger;
+    }
+
+    /// <summary>
+    /// Creates a channel in the first connection that has room for it.
+    /// </summary>
+    public static async Task<RabbitChannel> CreateAsync(RabbitConnections connections, ILogger logger)
+    {
+        var connection = await connections.ReserveAsync();
+        try
+        {
+            var channel = await (await connection.Opening).CreateChannelAsync(
+                new CreateChannelOptions(publisherConfirmationsEnabled: true, publisherConfirmationTrackingEnabled: true));
+            return new RabbitChannel(channel, connection, connections, logger);
+        }
+        catch
+        {
+            await connections.ReleaseAsync(connection);
+            throw;
+        }
+    }
+
+    public bool IsConnected => connection.IsOpen;
+    internal long ConnectionNumber => connection.Number;
+
+    /// <summary>
+    /// A channel that is in use when its connection isn't needed anymore works until it is returned. Then it is closed.
+    /// </summary>
+    public override bool IsStalled
+    {
+        get => base.IsStalled || connection.IsDraining || connection.IsLost;
+        set => base.IsStalled = value;
+    }
+
+    /// <summary>
+    /// The ones of the least busy connection are lent first. Among equals, the pool rotates them.
+    /// </summary>
+    protected override long Priority => connection.Load;
+
+    protected override void OnAvailabilityChanged(bool isAvailable) => connection.OnAvailabilityChanged(isAvailable);
+
+    /// <summary>
+    /// Chooses where to publish to. Checks that it exists, once per connection.
+    /// </summary>
+    public async Task SetDestinationAsync(object owner, string exchange, string? queue, string? key, TimeSpan timeout)
+    {
+        var channel = GetValue(owner);
+        exchangeName = exchange;
+        routingKey = queue ?? key ?? "";
+        if (string.IsNullOrWhiteSpace(queue)) queue = null;
+        isQueueExpected = queue != null;
+        if (connection.Destinations.ContainsKey((exchange, queue))) return;
+
+        using var cancellation = new CancellationTokenSource(timeout);
+        try
+        {
+            await channel.ExchangeDeclarePassiveAsync(exchange, cancellation.Token);
+            if (queue != null) await channel.QueueDeclarePassiveAsync(queue, cancellation.Token);
+        }
+        catch (OperationCanceledException e) when (cancellation.IsCancellationRequested)
+        {
+            throw new TimeoutException($"The broker did not confirm that the exchange '{exchange}' exists within {timeout.TotalMilliseconds} ms.", e);
+        }
+        connection.Destinations[(exchange, queue)] = true;
+    }
+
+    /// <inheritdoc/>
+    public async Task BasicPublishAsync(
+        object owner,
+        byte[] body,
+        CancellationToken cancellationToken = default) 
+        => await GetValue(owner).BasicPublishAsync(
+            exchangeName, 
+            routingKey, 
+            // Whether there is a queue for the message is up to the topology, unless the publisher chose one. See the README.
+            mandatory: isQueueExpected, 
+            // Quorum queues always store the messages on disk, but a queue is only a quorum queue if declared as such.
+            // One for each message: the client writes the headers of the message in it, such as the ones used for tracing.
+            new BasicProperties { Persistent = true }, 
+            body, 
+            cancellationToken);
+
+    /// <inheritdoc/>
+    public async Task<ulong?> NextPublishSeqNoAsync(object owner) => await GetValue(owner)!.GetNextPublishSequenceNumberAsync();
+
+    /// <summary>
+    /// Closes the channel and, if it is the last one of a connection that isn't needed anymore, the connection.
+    /// </summary>
+    protected override async ValueTask CloseValueAsync()
+    {
+        // It may have failed because a destination was deleted.
+        if (base.IsStalled) connection.Destinations.Clear();
+        try
+        {
+            await value.DisposeAsync().AsTask().WaitAsync(CloseTimeout);
+        }
+        catch (Exception e)
+        {
+            logger.LogWarning(e, "Could not close a channel gracefully.");
+        }
+        finally
+        {
+            await connections.ReleaseAsync(connection);
+        }
+    }
+}

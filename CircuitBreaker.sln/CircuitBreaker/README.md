@@ -3,14 +3,132 @@ Circuit breaker implements a circuit breaker that releafs the de developer from 
 
 It is a flexible implementation using BreakerStrategies and BackoffStrategies to provide multiple choices when implementing a breaker for your circuit.
 
-To use this pattern, consider the following approach:
+## Usage
+Describe the circuit breaker in `appsettings.json`:  
+```json
+  "CircuitBreaker": {
+    "Type": "CircuitBreaker",
+    "Strategy": { "Type": "FailureThresholdStrategy", "Threshold": 5 },
+    "Backoff": { "Type": "FixedBackoff", "Duration": "00:00:05" }
+  }
+```
+Register it, inject it and wrap your code:  
+```csharp
+using FastCSharp.Circuit.Breaker;
 
-1. Create a BreakerStrategy passing a BreakerStrategy with a BackoffStrategy.
-2. Wrap your code within one of the circuit breaker Wrap methods. Any exception thrown by the code will be considered a failure and will count for the breaker strategy. Normal completion of the code will count as a success. Exceptions
-3. Set the OnOpen event listener to be notified when the circuit is open and take action.
-4. Set the OnReset event listener to be notified when the circuit is reset and take action.
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddCircuitBreaker(builder.Configuration);
+builder.Services.AddHttpClient();
+builder.Services.AddSingleton<Catalog>();
 
-## CircuitBreaker in the configuration
+var app = builder.Build();
+app.MapGet("/", (Catalog catalog) => catalog.GetAsync());
+app.Run();
+
+public class Catalog(ICircuitBreaker breaker, HttpClient client)
+{
+    private readonly Func<Task<string>> get = breaker.WrapAsync(() => client.GetStringAsync("https://example.com/catalog"));
+
+    public Task<string> GetAsync() => get();
+}
+```
+Any exception thrown by the wrapped code counts as a failure and is rethrown, and normal completion counts as a success. While the circuit is open, the wrapped code isn't executed and an `OpenCircuitException` is thrown.  
+
+Throw a `CircuitException` when the protected resource fails. Like `OpenCircuitException`, it is a `ResourceUnavailableException`, which tells FastCSharp.RabbitSubscriber that the message isn't to blame.  
+
+A circuit breaker is a singleton: everyone who injects it shares the same circuit. Register one for each resource you want to protect, giving the name of its configuration section, and choose it with that name:  
+```csharp
+builder.Services.AddCircuitBreaker(builder.Configuration, "CatalogBreaker");
+builder.Services.AddCircuitBreaker(builder.Configuration, "PaymentsBreaker");
+
+public class Payments([FromKeyedServices("PaymentsBreaker")] ICircuitBreaker breaker) { }
+```
+
+## Configuration
+`Type` is one of:  
+
+| Type | While the circuit is open |
+|---|---|
+| `CircuitBreaker` (default) | Calls fail immediately. |
+| `BlockingCircuitBreaker` | Calls block until the end of the backoff, and then fail. |
+| `EventDrivenCircuitBreaker` | Calls fail immediately. Inject `IEventDrivenCircuitBreaker` to be notified with `OnOpen` and, at the end of the backoff, with `OnReset`. |
+
+`Strategy` tells when to open the circuit. `FailureThresholdStrategy` tolerates `Threshold` consecutive failures and opens on the next one. With `"OpenImmediately": true` it opens on the first exception that isn't a `CircuitException`.  
+
+To disable a circuit breaker, set `"Enabled": false`. The wrapped code is always executed, no events are raised and your code doesn't change. It may also be set per environment, e.g. with `CircuitBreaker__Enabled=false`.  
+
+`Backoff` tells for how long:  
+
+| Type | Settings |
+|---|---|
+| `FixedBackoff` | `Duration` |
+| `IncrementalBackoff` | `MinBackoff`, `Increment`, `MaxIncrements` (100 by default) |
+| `RandomBackoff` | `MinBackoff`, and `Increment` as the maximum random value to add |
+| `RandomIncrementalBackoff` | `MinBackoff`, `Increment` as the maximum random value to add each time, `MaxIncrements` (100 by default) |
+
+The incremental types keep growing while the resource fails, and return to `MinBackoff` on the first success.  
+
+An incomplete configuration throws an `IncorrectInitializationException` when the circuit breaker is injected.  
+
+## Your own strategies
+Extend `BreakerStrategy` to decide when to open the circuit, or implement `IBackoffStrategy` to decide for how long. Give them a name and choose it in the configuration, with your settings in `Options`:  
+```csharp
+// Opens when too many of the last calls failed.
+public class FailureRateStrategy(int calls, double maxRate, IBackoffStrategy backoff) : BreakerStrategy
+{
+    private readonly Queue<bool> results = new();
+
+    public override void RegisterSucess()
+    {
+        Register(isFailure: false);
+        backoff.Reset();
+        Breaker?.Close();
+    }
+    public override void RegisterFailure()
+    {
+        if (Register(isFailure: true)) Breaker?.Open(backoff.Duration);
+    }
+    public override void RegisterUncontrolledFailure() => RegisterFailure();
+
+    private bool Register(bool isFailure)
+    {
+        lock (results)
+        {
+            results.Enqueue(isFailure);
+            if (results.Count > calls) results.Dequeue();
+            return results.Count == calls && results.Count(failed => failed) > calls * maxRate;
+        }
+    }
+}
+
+builder.Services.AddBreakerStrategy("FailureRate", (services, config, backoff) => 
+    new FailureRateStrategy(config.Options!.GetValue<int>("Calls"), config.Options!.GetValue<double>("MaxRate"), backoff));
+builder.Services.AddCircuitBreaker(builder.Configuration);
+```
+```json
+"Strategy": { "Type": "FailureRate", "Options": { "Calls": 20, "MaxRate": 0.5 } }
+```
+* `AddBackoffStrategy` does the same for a backoff, and `AddCircuitBreakerType` for a circuit breaker, which may extend `CircuitBreaker`, `BlockingCircuitBreaker`, `EventDrivenCircuitBreaker` or `AbstractBreaker`.
+* Return a new instance each time: they have state, and each circuit breaker needs its own.
+* A strategy, and its backoff, is called by one thread at a time and with the circuit locked, so it must be fast.
+* `RegisterSucess` must close the circuit. Otherwise, after a backoff it would never go back to normal.
+
+## After the backoff
+* A single call is allowed, to test the resource: the circuit closes if it succeeds. If the test takes longer than the backoff, another call is allowed and the result of the first one is ignored.
+* Meanwhile, the other calls throw an `OpenCircuitException`. The exception is `WrapAsync` with an `EventDrivenCircuitBreaker`, whose calls wait for the result of the test. This way a subscriber doesn't keep returning messages to the queue.
+* Calls that started before the circuit opened are ignored, whether they succeed or fail.
+
+## Events
+`OnOpen` and `OnReset` accept asynchronous listeners, which return a `Task`:  
+```csharp
+circuit.OnOpen += async _ => await subscriber.UnSubscribeAsync();
+circuit.OnReset += async _ => await subscriber.ResetAsync();
+```
+* They are called in the order of the changes, but the circuit breaker doesn't wait for them to end. A slow one, such as a subscriber waiting for its queue, doesn't delay the others.
+* `OnReset` may be called before the listeners of `OnOpen` end, if they take longer than the backoff. The subscribers of FastCSharp handle it: the last call wins. If yours can't overlap, synchronize them.
+* If one fails, the error is logged, and neither the other listeners nor the circuit are affected.
+* The protected call doesn't wait for them, nor gets their errors.
+* The part of a listener before its first `await` does delay the others, so don't block there.
 
 ## Circuit Breaker Workflows
 
@@ -145,3 +263,10 @@ sequenceDiagram
     Breaker->>Breaker: Close circuit
     Breaker-->>Client: Return result
 ```
+
+## Migrating to 4.0
+* The listeners of `OnOpen` and `OnReset` return a `Task`, instead of `void`. Asynchronous ones don't change. In the others, add `return Task.CompletedTask`.
+* Circuit breakers are only available through dependency injection. `CircuitBreakerFactory` and `CircuitBreakerBuilder` were removed, and the circuit breakers can't be created with `new`. Use `services.AddCircuitBreaker(configuration)` and inject `ICircuitBreaker` or `IEventDrivenCircuitBreaker`.
+* Custom strategies, backoffs and circuit breakers are added to the services. See [Your own strategies](#your-own-strategies). A `BreakerStrategy` now has access to its `Breaker`, without which it could not open the circuit.
+* A missing configuration section used to disable the circuit breaker with a warning. It now throws an exception: use `"Enabled": false` instead.
+* .NET 10 is required.

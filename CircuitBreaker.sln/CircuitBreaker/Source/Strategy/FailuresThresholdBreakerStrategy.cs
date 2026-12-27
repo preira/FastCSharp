@@ -38,6 +38,7 @@ public class FailuresThresholdBreakerStrategy : BreakerStrategy
         if (Breaker == null)
             throw new IncorrectInitializationException(ExceptionMessage);
         ResetCounter();
+        backoff.Reset();
         Breaker.Close();
     }
 

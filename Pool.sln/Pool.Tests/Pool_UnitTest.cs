@@ -383,7 +383,7 @@ public class Pool_UnitTest
                 DefaultWaitTimeout = TimeSpan.FromMilliseconds(1000)
             }
             );
-        DateTime start = DateTime.Now;
+        DateTime start = DateTime.UtcNow;
         Thread[] threads = new Thread[threadCount];
         for (int i = 0; i < threads.Length; i++)
         {
@@ -489,20 +489,21 @@ public class Pool_UnitTest
         }
         Assert.Equal(10, pool.Count);
 
-        // Count = Count - 3(7) [available = 6 (80%); inUse = 1]
+        // Count = Count(10) [available = 9; inUse = 1]
+        // Returning doesn't reduce the pool. See PoolShrink_UnitTest.
         for (int i = 0; i < 4; i++)
         {
             await items.Dequeue().DisposeAsync();
         }
-        Assert.Equal(7, pool.Count);
+        Assert.Equal(10, pool.Count);
 
-        // Count = Count + 1(8) [available = 0; inUse = 8]
+        // Count = Count(10) [available = 2; inUse = 8]
         for (int i = 0; i < 7; i++)
         {
             var item = await pool.BorrowAsync(this, largeTimeout);
             items.Enqueue(item);
         }
-        Assert.Equal(8, pool.Count);
+        Assert.Equal(10, pool.Count);
 
         // Count = Count + 2(10) [available = 0; inUse = 10]
         for (int i = 0; i < 2; i++)
@@ -517,12 +518,13 @@ public class Pool_UnitTest
         // Try to borrow more than available items
         await Assert.ThrowsAsync<TimeoutException>(async () => await pool.BorrowAsync(this, 1));
 
-        // Count = 7 [available = 7; inUse = 0]
+        // Count = 10 [available = 10; inUse = 0]
         foreach (var item in items)
         {
             await item.DisposeAsync();
         }
-        Assert.Equal(7, pool.Count);
+        Assert.Equal(10, pool.Count);
+        Assert.Equal(10, count);
     }
     
     [Fact]
@@ -558,6 +560,246 @@ public class Pool_UnitTest
         Assert.InRange(pool.Count, 1, 10);
     }
 
+    private static AsyncPool<Item, Int> NewPool(int maxSize, Func<Task<Item>>? create = null) => new(
+        () => create?.Invoke() ?? Task.FromResult(new Item(new Int())), TestLoggerFactory, new PoolConfig { MinSize = maxSize, MaxSize = maxSize });
+
+    [Fact]
+    public async Task AWaitingRequestIsWokenWhenAnIndividualIsReturned()
+    {
+        await using var pool = NewPool(1);
+        var item = await pool.BorrowAsync(this);
+        var other = new Owner();
+        var waiting = pool.BorrowAsync(other, 60000);
+        await Task.Delay(100);
+        Assert.False(waiting.IsCompleted);
+
+        await item.DisposeAsync();
+
+        Assert.Same(item, await waiting.WaitAsync(TimeSpan.FromSeconds(5)));
+        // It belongs to the new owner only.
+        Assert.Equal(0, item.Value(other));
+        Assert.Throws<InvalidOperationException>(() => item.Value(this));
+    }
+
+    [Fact]
+    public async Task AllTheWaitingRequestsAreServedWhileThePoolGrows()
+    {
+        await using var pool = NewPool(5, async () => { await Task.Delay(20); return new Item(new Int()); });
+        // None is returned, so each request needs a new individual.
+        var items = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => pool.BorrowAsync(new Owner(), 60000))).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(5, items.Distinct().Count());
+    }
+
+    [Fact]
+    public async Task WaitingRequestsAreWokenWhenThePoolIsDisposed()
+    {
+        var pool = NewPool(1);
+        await using var item = await pool.BorrowAsync(this);
+        var waiting = Enumerable.Range(0, 3).Select(_ => pool.BorrowAsync(new Owner(), 60000)).ToList();
+        await Task.Delay(50);
+
+        await pool.DisposeAsync();
+
+        foreach (var request in waiting) await Assert.ThrowsAsync<ObjectDisposedException>(() => request.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task ACreationSlowerThanTheTimeoutServesTheNextRequest()
+    {
+        var created = 0;
+        var mayCreate = new TaskCompletionSource();
+        await using var pool = NewPool(1, async () => { created++; await mayCreate.Task; return new Item(new Int()); });
+        await Assert.ThrowsAsync<TimeoutException>(() => pool.BorrowAsync(this, 50)).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, pool.Count);
+
+        var next = pool.BorrowAsync(this, 60000);
+        mayCreate.SetResult();
+
+        Assert.NotNull(await next.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(1, created);
+    }
+
+    [Fact]
+    public async Task ACreationThatFailsAfterTheTimeoutGivesItsPlaceToAnother()
+    {
+        var attempts = 0;
+        var mayFail = new TaskCompletionSource();
+        await using var pool = NewPool(1, async () =>
+        {
+            if (Interlocked.Increment(ref attempts) > 1) return new Item(new Int());
+            await mayFail.Task;
+            throw new IOException("broker down");
+        });
+        await Assert.ThrowsAsync<TimeoutException>(() => pool.BorrowAsync(this, 50));
+        var next = pool.BorrowAsync(this, 60000);
+        mayFail.SetResult();
+        // The error belongs to a request that gave up.
+        Assert.NotNull(await next.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(1, pool.Count);
+    }
+
+    [Fact]
+    public async Task ARequestThatIsCreatingGetsTheFirstOneAvailable()
+    {
+        var created = 0;
+        var mayCreate = new TaskCompletionSource();
+        await using var pool = NewPool(2, async () =>
+        {
+            if (Interlocked.Increment(ref created) > 1) await mayCreate.Task;
+            return new Item(new Int());
+        });
+        var item = await pool.BorrowAsync(this);
+        var second = pool.BorrowAsync(this, 60000);
+        await Task.Delay(50);
+        await item.DisposeAsync();
+
+        Assert.Same(item, await second.WaitAsync(TimeSpan.FromSeconds(5)));
+        mayCreate.SetResult();
+        Assert.NotSame(item, await pool.BorrowAsync(this, 5000));
+        Assert.Equal(2, created);
+    }
+
+    [Fact]
+    public async Task NoMoreAreCreatedThanTheRequestsNeed()
+    {
+        for (var round = 0; round < 20; round++)
+        {
+            var created = 0;
+            await using var pool = NewPool(100, async () => { Interlocked.Increment(ref created); await Task.Delay(Random.Shared.Next(1, 20)); return new Item(new Int()); });
+            await Task.WhenAll(Enumerable.Range(0, 20).Select(_ => pool.BorrowAsync(new Owner(), 60000))).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(20, created);
+        }
+    }
+
+    [Fact]
+    public async Task EveryRequestGetsTheErrorOfItsOwnCreation()
+    {
+        var number = 0;
+        await using var pool = NewPool(5, async () =>
+        {
+            var mine = Interlocked.Increment(ref number);
+            await Task.Yield();
+            throw new IOException(mine.ToString());
+        });
+        // More requests than places, so some only create after others fail. None may be left sleeping.
+        var errors = await Task.WhenAll(Enumerable.Range(0, 200).Select(async _ =>
+            (await Assert.ThrowsAsync<IOException>(() => pool.BorrowAsync(new Owner(), 60000))).Message)).WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal(200, errors.Distinct().Count());
+        Assert.Equal(0, pool.Count);
+    }
+
+    [Fact]
+    public async Task IndividualsAreCreatedAtTheSameTime()
+    {
+        var started = 0;
+        var allStarted = new TaskCompletionSource();
+        // None is created until the 5 are being created.
+        await using var pool = NewPool(5, async () =>
+        {
+            if (Interlocked.Increment(ref started) == 5) allStarted.SetResult();
+            await allStarted.Task;
+            return new Item(new Int());
+        });
+        var items = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => pool.BorrowAsync(new Owner(), 60000))).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(5, items.Distinct().Count());
+        // It doesn't grow beyond the maximum.
+        await Assert.ThrowsAsync<TimeoutException>(() => pool.BorrowAsync(this, 1));
+        Assert.Equal(5, started);
+    }
+
+    [Fact]
+    public async Task ACreationErrorIsThrownToTheRequestAndGivesItsPlaceToAnother()
+    {
+        var attempts = 0;
+        var firstMayFail = new TaskCompletionSource();
+        await using var pool = NewPool(1, async () =>
+        {
+            if (Interlocked.Increment(ref attempts) > 1) return new Item(new Int());
+            await firstMayFail.Task;
+            throw new IOException("broker down");
+        });
+        var first = pool.BorrowAsync(this);
+        var second = pool.BorrowAsync(this, 60000);
+        await Task.Delay(50);
+        Assert.False(second.IsCompleted);
+
+        firstMayFail.SetResult();
+
+        Assert.Equal("broker down", (await Assert.ThrowsAsync<IOException>(() => first)).Message);
+        Assert.NotNull(await second.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(2, attempts);
+        Assert.Equal(1, pool.Count);
+    }
+
+    [Fact]
+    public async Task AnIndividualCreatedAfterThePoolIsDisposedIsDisposedToo()
+    {
+        var mayCreate = new TaskCompletionSource();
+        var item = new Item(new Int());
+        var pool = NewPool(1, async () => { await mayCreate.Task; return item; });
+        var request = pool.BorrowAsync(this);
+
+        await pool.DisposeAsync();
+        // The request doesn't wait for the creation.
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => request.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        mayCreate.SetResult();
+        for (var i = 0; i < 100 && !item.IsDisposed; i++) await Task.Delay(50);
+        Assert.True(item.IsDisposed);
+    }
+
+    [Fact]
+    public async Task NoRequestIsForgottenUnderContention()
+    {
+        await using var pool = NewPool(3);
+        ConcurrentDictionary<Item, int> inUse = new();
+        var served = 0;
+        await Task.WhenAll(Enumerable.Range(0, 50).Select(n => Task.Run(async () =>
+        {
+            for (var i = 0; i < 200; i++)
+            {
+                var item = await pool.BorrowAsync(new Owner(), 60000);
+                Assert.True(inUse.TryAdd(item, n), "Two owners have the same individual.");
+                if (i % 10 == 0) await Task.Yield();
+                if (i % 25 == 0) item.SetStalled();
+                inUse.TryRemove(item, out _);
+                await item.DisposeAsync();
+                Interlocked.Increment(ref served);
+            }
+        }))).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(50 * 200, served);
+        Assert.InRange(pool.Count, 0, 3);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DisposeWaitsForTheValuesToCloseOnce(bool asyncDispose)
+    {
+        var closed = 0;
+        var pool = new AsyncPool<SlowItem, Int>(
+            () => Task.FromResult(new SlowItem(async () => { await Task.Delay(100); Interlocked.Increment(ref closed); })),
+            TestLoggerFactory,
+            new PoolConfig { MinSize = 3, MaxSize = 3 });
+        var available = await pool.BorrowAsync(this);
+        var inUse = await pool.BorrowAsync(this);
+        await available.DisposeAsync();
+
+        if (asyncDispose) await pool.DisposeAsync(); else pool.Dispose();
+        await pool.DisposeAsync();
+        Assert.Equal(1, closed);
+
+        await inUse.DisposeAsync();
+        await inUse.DisposeAsync();
+        Assert.Equal(2, closed);
+    }
+
+    private class SlowItem(Func<Task> close) : Individual<Int>(new Int())
+    {
+        protected override async ValueTask CloseValueAsync() => await close();
+    }
+
 }
 
 class Item : Individual<Int>
@@ -578,7 +820,7 @@ class Item : Individual<Int>
 
     public void DisposeValue()
     {
-        DisposeValue(true);
+        DisposeValueAsync().AsTask().Wait();
     }
 }
 class Int : IDisposable

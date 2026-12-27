@@ -1,4 +1,4 @@
-﻿using FastCSharp.RabbitCommon;
+using FastCSharp.RabbitCommon;
 using RabbitMQ.Client;
 using Microsoft.Extensions.Logging;
 using FastCSharp.Pool;
@@ -7,151 +7,117 @@ using System.Text.Json;
 
 namespace FastCSharp.RabbitPublisher.Common;
 
-public class RabbitConnectionPool : IRabbitConnectionPool
+internal sealed class RabbitConnectionPool : IRabbitConnectionPool
 {
-    private readonly string nameToken;
     static private int instanceCount = 0;
-    readonly AsyncPool<RabbitConnection, IConnection> pool;
-    readonly ILogger logger;
+    private readonly RabbitConnections connections;
+    private readonly AsyncPool<RabbitChannel, IChannel> channels;
+    private readonly TimeSpan closeTimeout;
 
-    public IPoolStats? Stats => pool?.Stats;
-    public JsonDocument? FullStatsReport => pool?.FullStatsReport;
+    public IPoolStats? Stats => channels.Stats;
+    public JsonDocument? FullStatsReport => channels.FullStatsReport;
 
-    public RabbitConnectionPool(
-        RabbitPublisherConfig config, 
-        ILoggerFactory loggerFactory)
+    /// <summary>How many connections there are.</summary>
+    internal int Connections => connections.Count;
+    /// <summary>How many channels there are, in all the connections.</summary>
+    internal int Channels => channels.Count;
+
+    public RabbitConnectionPool(string name, RabbitPublisherConfig config, RabbitConnector connector, ILoggerFactory loggerFactory, IServiceProvider services)
+        : this(name, config.Pool ?? new(), () => ConnectAsync(config, connector, loggerFactory), connector.IsRecoverable(config), loggerFactory, 
+            (config.Pool?.Shrink ?? new()).NewStrategy(services))
     {
-        logger = loggerFactory.CreateLogger<RabbitConnectionPool>();
+    }
 
-        nameToken = config.ClientName ?? "FastCSharp.RabbitPublisher";
+    internal RabbitConnectionPool(
+        string name, 
+        RabbitPoolConfig config, 
+        Func<Task<IConnection>> connect, 
+        bool isRecoverable, 
+        ILoggerFactory loggerFactory, 
+        IPoolShrinkStrategy? strategy = null,
+        TimeProvider? timeProvider = null)
+    {
+        var minSize = Math.Max(config.MinSize ?? 1, 0);
+        var maxSize = Math.Max(config.MaxSize ?? 5, minSize);
+        var maxChannels = config.MaxChannels ?? 10;
+        if (maxSize < 1) throw new ArgumentException($"{nameof(config.MaxSize)} must be greater than 0.");
+        if (maxChannels < 1) throw new ArgumentException($"{nameof(config.MaxChannels)} must be greater than 0.");
+        closeTimeout = config.CloseTimeout ?? TimeSpan.FromSeconds(10);
 
-        var poolConfig = PoolConfigOrDefaults(config.Pool);
-
-        pool = new AsyncPool<RabbitConnection, IConnection>(
-            async () => await CreateConnection(config, loggerFactory),
+        var logger = loggerFactory.CreateLogger<RabbitConnectionPool>();
+        connections = new RabbitConnections(connect, isRecoverable, minSize, maxSize, maxChannels, strategy ?? (config.Shrink ?? new()).NewStrategy(), logger);
+        channels = new AsyncPool<RabbitChannel, IChannel>(
+            () => RabbitChannel.CreateAsync(connections, logger),
             loggerFactory,
-            poolConfig
+            new PoolConfig
+            {
+                Name = name,
+                StatsLog = config.StatsLog,
+                // Channels are only closed with their connection, or when they break.
+                MinSize = 0,
+                MaxSize = maxSize * maxChannels,
+                GatherStats = config.GatherStats ?? false,
+                DefaultWaitTimeout = config.DefaultWaitTimeout,
+                Shrink = config.Shrink,
+                CloseTimeout = config.CloseTimeout
+            },
+            timeProvider,
+            connections
         );
+        if (config.Initialize == true) connections.Initialize();
     }
 
-    private string getName(int instanceNumber) => $"{nameToken}-{instanceNumber.ToString("D6")}";
-
-    static private PoolConfig PoolConfigOrDefaults(PoolConfig? fromConfig)
+    private static async Task<IConnection> ConnectAsync(RabbitPublisherConfig config, RabbitConnector connector, ILoggerFactory loggerFactory)
     {
-        var poolConf = new PoolConfig
-        {
-            MinSize = fromConfig?.MinSize ?? 1,
-            MaxSize = fromConfig?.MaxSize ?? 5,
-            Initialize = fromConfig?.Initialize ?? false,
-            GatherStats = fromConfig?.GatherStats ?? false,
-            DefaultWaitTimeout = fromConfig?.DefaultWaitTimeout ?? TimeSpan.FromMilliseconds(100)
-        };
-        return poolConf;
-    }
-
-    private async Task<RabbitConnection> CreateConnection(RabbitPublisherConfig config, ILoggerFactory loggerFactory)
-    {
-        // It needs to create a new connection factory for each connection to avoid issues with connection factory reuse.
-        var factory = new ConnectionFactory();
-
-        if(config.HostName != null)     factory.HostName = config.HostName;
-        if(config.Port != null)         factory.Port = (int) config.Port;
-        if(config.VirtualHost != null)  factory.VirtualHost = config.VirtualHost;
-        if(config.Password != null)     factory.Password = config.Password;
-        if(config.UserName != null)     factory.UserName = config.UserName;
-        if(config.Heartbeat != null)    factory.RequestedHeartbeat = (TimeSpan) config.Heartbeat;
-
-        var endpoints = config.Hosts;
-
-        IConnection? connection;
+        var logger = loggerFactory.CreateLogger<RabbitConnectionPool>();
+        var clientName = $"{config.ClientName ?? "FastCSharp.RabbitPublisher"}-{Interlocked.Increment(ref instanceCount):D6}";
         try
         {
-            int incremented = Interlocked.Increment(ref instanceCount);
-
-            factory.ClientProvidedName = getName(incremented);
-            if (logger.IsEnabled(LogLevel.Information))
-            {
-                logger.LogInformation("Created RabbitConnection #{Incremented} with name '{ClientProvidedName}'", incremented, factory.ClientProvidedName);
-            }
-            
-            if (endpoints == null)
-            {
-                connection = await factory.CreateConnectionAsync();
-            }
-            else
-            {
-                connection = await factory.CreateConnectionAsync(endpoints);
-            }
-
-            return new RabbitConnection(connection, loggerFactory);
-
+            var connection = await connector.ConnectAsync(config, clientName);
+            logger.LogInformation("Created RabbitConnection with name '{ClientProvidedName}'", clientName);
+            return connection;
         }
         catch (Exception ex)
         {
-            string error = BuildCreateConnectionErrorMessage(factory, endpoints);
-
-            throw new InvalidOperationException(error, ex);
+            logger.LogWarning(ex, "Could not connect to '{Connection}', virtual host '{VHost}'. The server may be unreachable, or the credentials may be incorrect.", 
+                config.Connection, config.VHost ?? "/");
+            throw;
         }
     }
 
-    private string BuildCreateConnectionErrorMessage(ConnectionFactory factory, IList<AmqpTcpEndpoint>? endpoints)
+    public async Task<IRabbitChannel> GetChannelAsync(object owner, string exchangeName, string? queue = null, string? routingKey = null)
     {
-        var error = $"\tFactory URI: {factory.Uri}\n";
-        error += $"\tFactory endpoint: {factory.HostName}:{factory.Port}\n";
-
-        if (endpoints != null)
+        var channel = await channels.BorrowAsync(owner);
+        try
         {
-            var i = 0;
-            endpoints.ToList().ForEach(e =>
-                error += $"\tendpoint {++i}: {e}\n"
-            );
+            await channel.SetDestinationAsync(owner, exchangeName, queue, routingKey, channels.DefaultTimeout);
+            return channel;
         }
-        var usr = factory.UserName;
-        string? staredUsr = usr != null ? $"{usr[..1]}******{usr[^2..]}" : null;
-
-        var pw = factory.Password;
-        string? staredPw = pw != null ? $"{pw[..1]}******{pw[^2..]}" : null;
-
-        error += $"\n> This may be due to incorrect authentication, or the server may be unreacheable.";
-        error += $"\n> Please check your user ('{staredUsr}') and password ('{staredPw}').";
-
-        if (endpoints != null)
+        catch
         {
-            error += $"\n> Also check your hostnames:";
-            endpoints.ToList().ForEach(e =>
-                error += $"\n\t'{e?.HostName}':'{e?.Port}'"
-            );
-        }
-        error += "\n";
-
-        if (logger.IsEnabled(LogLevel.Warning))
-        {
-            logger.LogWarning("[CONFIG ERROR] {message}", error);
-        }
-
-        return error;
-    }
-
-    public async Task<IRabbitConnection> GetConnectionAsync(object owner)
-    {
-        return await pool.BorrowAsync(owner);
-    }
-
-    protected virtual void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            pool.Dispose();
+            channel.IsStalled = true;
+            await channel.DisposeAsync();
+            throw;
         }
     }
-    public void Dispose()
+
+    public async Task<bool> IsConnectedAsync()
     {
-        Dispose(true);
-        GC.SuppressFinalize(this);
+        await using var channel = await channels.BorrowAsync(this);
+        return channel.IsConnected;
     }
 
-    public Task<IHealthReport> ReportHealthStatusAsync()
+    public Task<IHealthReport> ReportHealthStatusAsync() => channels.ReportHealthStatusAsync();
+
+    // In another thread, to avoid a deadlock if the caller has a synchronization context.
+    public void Dispose() => Task.Run(async () => await DisposeAsync()).GetAwaiter().GetResult();
+
+    /// <summary>
+    /// Closes the available channels, and waits for the ones in use before closing the connections.
+    /// </summary>
+    public async ValueTask DisposeAsync()
     {
-        return pool.ReportHealthStatusAsync();
+        await channels.DisposeAsync();
+        await connections.CloseAsync(closeTimeout);
     }
 }
