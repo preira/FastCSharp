@@ -24,6 +24,8 @@ As alterações ficam por commitar até serem revistas.
 | Falha do ack | Distinguir a falha do ack, reject ou nack da falha do callback, no log e no tratamento. Implementar na 6.3. |
 | S3925 | Tirar `[Serializable]` das cinco exceções, incluindo as duas do CircuitBreaker (fecha também o tema na 2.1). |
 | `LogUtils` | Removido: medido, custava o mesmo que chamar o log, e escondia avisos do Sonar. Nunca foi publicado no NuGet. |
+| Teste depois do backoff | Se falha, o circuito reabre sempre, mesmo abaixo do limiar. Fica no `AbstractBreaker`, para valer também nas estratégias da aplicação. |
+| Saúde do circuito | Semiaberto passa a `Degraded`, "Circuit is half closed". |
 | S3415 em `RabbitConfig_UnitTest.cs` | Falso positivo: trocar os argumentos faz falhar os 5 casos. Falta marcá-lo no SonarCloud. |
 
 ## Por discutir
@@ -32,7 +34,10 @@ As alterações ficam por commitar até serem revistas.
 | 1.1 | `DateTimeExtensions` já não é usado no repositório, mas está no NuGet: manter ou marcar como obsoleto? |
 | 1.2 | `Summarize` não inclui as descrições, por isso não diz a razão do problema: acrescentar? |
 | 1.2 | `HealthReport` e `HealthStatus` têm os mesmos nomes que no ASP.NET Core, e não há ligação aos health checks dele |
-| 2.1 | Um circuito semiaberto aparece no relatório de saúde como `Healthy` e "Circuit is closed" |
+| 2.1 | Um cancelamento conta como falha e pode abrir o circuito, para todos os que partilham o recurso. Proposta: ignorar os que não sejam timeout. |
+| 2.1 | Um callback que devolve `false` conta como sucesso: documentar? |
+| 2.1 | Com `OpenImmediately` e um backoff incremental, as reaberturas pelo breaker repetem a duração, em vez de a aumentarem, até ao limiar da estratégia |
+| 2.1 | O breaker usa `DateTime.UtcNow`: passar a `TimeProvider`, para não depender do acerto do relógio e para os testes não esperarem (anotado, para mais tarde) |
 | 2.2, 6.3 | Comportamento com o circuito aberto quando ninguém liga `OnOpen` e `OnReset`: a mensagem anda em ciclo até ao fim do backoff (mais de 600 entregas em 3 s). Proposta: a exceção diz quanto falta, e o subscriber para a escuta e retoma sozinho. Nunca pode anular uma pausa pedida pela aplicação. Esperar com a mensagem na mão foi rejeitado, porque prende todas as que já foram entregues. |
 | 3.1 | S3971 e CA1816 em `Individual.cs` |
 | 3.2 | S3776 (`BorrowAsync`) e S2139 em `AsyncPool.cs` |
@@ -45,6 +50,7 @@ As alterações ficam por commitar até serem revistas.
 | 6.2 | `PrefetchCount` sem limite por omissão: pode trazer a fila inteira para memória |
 | 6.2 | S6966 em `RabbitSubscriberImpl.cs` (`Cancel` ou `CancelAsync`) |
 | 6.2 | S6667: três logs de interrupções normais não passam a exceção. Já existiam, mas o `LogUtils` escondia-os do Sonar |
+| 6.2, 6.3 | Desligar ordeiramente: o `Dispose` do subscriber espera até 5 s pelo callback em curso, mas o ack dele perde-se e a mensagem é entregue outra vez. Com `UnSubscribeAsync`, esperar e só depois `Dispose`, o ack é feito. O callback também não recebe nenhum `CancellationToken`. |
 | 6.3 | S6667 no log do circuito aberto; `MessageId` sempre vazio nos logs |
 
 ## Feito
