@@ -74,7 +74,10 @@ internal sealed class RabbitConnectionPool : IRabbitConnectionPool
         try
         {
             var connection = await connector.ConnectAsync(config, clientName);
-            logger.LogInformation("Created RabbitConnection with name '{ClientProvidedName}'", clientName);
+            if (logger.IsEnabled(LogLevel.Information))
+            {
+                logger.LogInformation("Created RabbitConnection with name '{ClientProvidedName}'", clientName);
+            }
             return connection;
         }
         catch (Exception ex)

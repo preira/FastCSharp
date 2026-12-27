@@ -133,7 +133,10 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
             // Even if one failed, none may still be using the channel when it is returned.
             await Task.WhenAll(unconfirmed);
         }
-        logger.LogTrace("Exchange='{Exchange}', {Count} messages confirmed.", Exchange.Config.Name, bodies.Count);
+        if (logger.IsEnabled(LogLevel.Trace))
+        {
+            logger.LogTrace("Exchange='{Exchange}', {Count} messages confirmed.", Exchange.Config.Name, bodies.Count);
+        }
     }
 
     private async Task<bool> PublishAsync(Func<Task> PreProcess, Func<IRabbitChannel, CancellationTokenSource, Task> Send)

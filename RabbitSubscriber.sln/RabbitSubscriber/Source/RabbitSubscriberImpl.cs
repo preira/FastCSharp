@@ -138,7 +138,10 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
                 connection.ConnectionShutdownAsync += ShutdownEventHandler("Connection");
                 connection.RecoverySucceededAsync += (_, _) =>
                 {
-                    logger.LogInformation("The connection was recovered. Consumer '{Tag}', queue '{Queue}'.", ConsumerTag, QConfig.Name);
+                    if (logger.IsEnabled(LogLevel.Information))
+                    {
+                        logger.LogInformation("The connection was recovered. Consumer '{Tag}', queue '{Queue}'.", ConsumerTag, QConfig.Name);
+                    }
                     return Task.CompletedTask;
                 };
 
