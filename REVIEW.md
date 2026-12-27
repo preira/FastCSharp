@@ -9,7 +9,7 @@ As alterações ficam por commitar até serem revistas.
 - [x] Parte 1: issues do SonarCloud sem impacto na lógica
 - [x] 0. Visão geral
 - [x] 1. Base: 1.1 Common, 1.2 Observability
-- [ ] 2. CircuitBreaker: **2.1 estados (em curso)**, 2.2 variantes, 2.3 estratégias, 2.4 configuração
+- [ ] 2. CircuitBreaker: 2.1 estados (feita), **2.2 variantes (em curso)**, 2.3 estratégias, 2.4 configuração
 - [ ] 3. Pool: 3.1 contrato, 3.2 empréstimo, 3.3 devolução e fecho, 3.4 redução, 3.5 estatísticas
 - [ ] 4. RabbitCommon: 4.1 configuração, 4.2 ligação, 4.3 erros
 - [ ] 5. Publicação: 5.1 interface, 5.2 ligações, 5.3 canal, 5.4 publisher, 5.5 injeção
@@ -26,17 +26,18 @@ As alterações ficam por commitar até serem revistas.
 | `LogUtils` | Removido: medido, custava o mesmo que chamar o log, e escondia avisos do Sonar. Nunca foi publicado no NuGet. |
 | Teste depois do backoff | Se falha, o circuito reabre sempre, mesmo abaixo do limiar. Fica no `AbstractBreaker`, para valer também nas estratégias da aplicação. |
 | Saúde do circuito | Semiaberto passa a `Degraded`, "Circuit is half closed". |
+| Cancelamentos no circuito | Não contam como falha nem como sucesso, exceto o timeout do `HttpClient`. Um timeout feito com `CancelAfter` tem de ser convertido em `CircuitException` pela aplicação. |
+| Callback cancelado | O subscriber deve devolver a mensagem com `basic.nack`, que não conta para o limite de entregas, em vez de `basic.reject`. Implementar na 6.3. |
+| Callback que devolve `false` | Continua a contar como sucesso para o circuito; fica documentado. No RabbitMQ é um `basic.reject` com requeue: conta para o limite de entregas e, esgotado o limite, vai para a dead letter ou perde-se. |
+| Backoff incremental com `OpenImmediately` | As reaberturas abaixo do limiar repetem a duração. Aceite: no limite é mais uma tentativa de entrega. |
+| `DateTimeExtensions` | Removido: nenhum pacote o usa. |
 | S3415 em `RabbitConfig_UnitTest.cs` | Falso positivo: trocar os argumentos faz falhar os 5 casos. Falta marcá-lo no SonarCloud. |
 
 ## Por discutir
 | Inspeção | Tema |
 |---|---|
-| 1.1 | `DateTimeExtensions` já não é usado no repositório, mas está no NuGet: manter ou marcar como obsoleto? |
 | 1.2 | `Summarize` não inclui as descrições, por isso não diz a razão do problema: acrescentar? |
 | 1.2 | `HealthReport` e `HealthStatus` têm os mesmos nomes que no ASP.NET Core, e não há ligação aos health checks dele |
-| 2.1 | Um cancelamento conta como falha e pode abrir o circuito, para todos os que partilham o recurso. Proposta: ignorar os que não sejam timeout. |
-| 2.1 | Um callback que devolve `false` conta como sucesso: documentar? |
-| 2.1 | Com `OpenImmediately` e um backoff incremental, as reaberturas pelo breaker repetem a duração, em vez de a aumentarem, até ao limiar da estratégia |
 | 2.1 | O breaker usa `DateTime.UtcNow`: passar a `TimeProvider`, para não depender do acerto do relógio e para os testes não esperarem (anotado, para mais tarde) |
 | 2.2, 6.3 | Comportamento com o circuito aberto quando ninguém liga `OnOpen` e `OnReset`: a mensagem anda em ciclo até ao fim do backoff (mais de 600 entregas em 3 s). Proposta: a exceção diz quanto falta, e o subscriber para a escuta e retoma sozinho. Nunca pode anular uma pausa pedida pela aplicação. Esperar com a mensagem na mão foi rejeitado, porque prende todas as que já foram entregues. |
 | 3.1 | S3971 e CA1816 em `Individual.cs` |
@@ -65,3 +66,6 @@ As alterações ficam por commitar até serem revistas.
 | `8b2eebf` | `LogUtils` removido; o Common deixa de ter dependências |
 | `b781bd5` | `ProjectUrl` dos nove pacotes e README do Common |
 | `890a55a` | Observability: JSON válido, `Summarize` vê a árvore toda, nomes repetidos aceites, nome do assembly corrigido |
+| `561a0dc` | O circuito reabre quando o teste falha; semiaberto aparece como `Degraded` |
+| `348658d` | O circuito ignora as chamadas canceladas; README sobre devolver `false` |
+| `5792e1b` | `DateTimeExtensions` removido |
