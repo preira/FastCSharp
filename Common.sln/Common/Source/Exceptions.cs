@@ -1,6 +1,5 @@
 ﻿namespace FastCSharp.Exceptions;
 
-[Serializable]
 public class IncorrectInitializationException : Exception
 {
     public IncorrectInitializationException() : base()
@@ -21,7 +20,6 @@ public class IncorrectInitializationException : Exception
 /// <summary>
 /// The work couldn't be done because of a resource it needs, and not because of its input: the same input may succeed later.
 /// </summary>
-[Serializable]
 public class ResourceUnavailableException : Exception
 {
     public ResourceUnavailableException() : base()
@@ -41,7 +39,6 @@ public class ResourceUnavailableException : Exception
 /// <summary>
 /// Trying again is useless: it will fail until the configuration, the infrastructure or the input is changed.
 /// </summary>
-[Serializable]
 public class PermanentFailureException : Exception
 {
     public PermanentFailureException() : base()
