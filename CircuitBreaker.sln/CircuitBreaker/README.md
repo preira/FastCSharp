@@ -114,9 +114,10 @@ builder.Services.AddCircuitBreaker(builder.Configuration);
 * `RegisterSucess` must close the circuit. Otherwise, after a backoff it would never go back to normal.
 
 ## After the backoff
-* A single call is allowed, to test the resource: the circuit closes if it succeeds. If the test takes longer than the backoff, another call is allowed and the result of the first one is ignored.
+* A single call is allowed, to test the resource: the circuit closes if it succeeds, and opens again if it fails, whatever the threshold. If the test takes longer than the backoff, another call is allowed and the result of the first one is ignored.
 * Meanwhile, the other calls throw an `OpenCircuitException`. The exception is `WrapAsync` with an `EventDrivenCircuitBreaker`, whose calls wait for the result of the test. This way a subscriber doesn't keep returning messages to the queue.
 * Calls that started before the circuit opened are ignored, whether they succeed or fail.
+* `ReportHealthStatusAsync` reports `Unhealthy` while the circuit is open, `Degraded` after the backoff and until a test succeeds, and `Healthy` when it is closed.
 
 ## Events
 `OnOpen` and `OnReset` accept asynchronous listeners, which return a `Task`:  

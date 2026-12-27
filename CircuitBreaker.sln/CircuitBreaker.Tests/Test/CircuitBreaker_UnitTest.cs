@@ -521,6 +521,52 @@ public class EventDrivenCircuitBreaker_UnitTest
     }
 
     [Fact]
+    public async Task HealthReportTellsThatTheCircuitIsHalfClosed()
+    {
+        var circuit = new EventDrivenCircuitBreaker(new FailuresThresholdBreakerStrategy(2, new FixedBackoff(TimeSpan.FromDays(1))));
+        circuit.Open(TimeSpan.FromDays(1));
+        circuit.CancelBackoff();
+        var halfClosed = await circuit.ReportHealthStatusAsync();
+        circuit.Wrap(() => true)();
+        var closed = await circuit.ReportHealthStatusAsync();
+
+        Assert.Equal((HealthStatus.Degraded, "Circuit is half closed"), (halfClosed.Status, halfClosed.Description));
+        Assert.Equal((HealthStatus.Healthy, "Circuit is closed"), (closed.Status, closed.Description));
+    }
+
+    [Fact]
+    public void FailedTestReopensTheCircuitBelowTheThreshold()
+    {
+        var circuit = new EventDrivenCircuitBreaker(
+            new FailuresThresholdBreakerStrategy(5, new FixedBackoff(TimeSpan.FromDays(1)), isShouldOpenImmediately: true));
+        var opened = 0;
+        circuit.OnOpen += _ => { opened++; return Task.CompletedTask; };
+
+        Util.ExecuteThrowNotImplementedException(circuit, false);
+        Assert.True(circuit.IsOpen);
+
+        circuit.CancelBackoff();
+        Util.ExecuteThrowingCircuitException(circuit, false);
+        Assert.True(circuit.IsOpen);
+        Assert.Equal(2, opened);
+
+        circuit.CancelBackoff();
+        circuit.Wrap(() => true)();
+        Assert.True(circuit.IsClosed);
+    }
+
+    [Fact]
+    public void FailuresBelowTheThresholdDoNotOpenAClosedCircuit()
+    {
+        var circuit = new CircuitBreaker(new FailuresThresholdBreakerStrategy(2, new FixedBackoff(TimeSpan.FromDays(1))));
+        Util.ExecuteThrowingCircuitException(circuit, false);
+        Util.ExecuteThrowingCircuitException(circuit, false);
+        Assert.True(circuit.IsClosed);
+        Util.ExecuteThrowingCircuitException(circuit, false);
+        Assert.True(circuit.IsOpen);
+    }
+
+    [Fact]
     public async Task AttemptRecovery_FailBeforeRecovering_Test()
     {
         // huge timeout to control recovery through CancelBackoff

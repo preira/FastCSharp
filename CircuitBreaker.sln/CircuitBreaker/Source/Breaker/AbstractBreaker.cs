@@ -292,6 +292,9 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
                     if (failure == null) Strategy.RegisterSucess();
                     else if (failure is CircuitException) Strategy.RegisterFailure();
                     else Strategy.RegisterUncontrolledFailure();
+
+                    // The test failed, even if it isn't enough for the strategy to open the circuit.
+                    if (failure != null && call.Probe != null && status == CircuitStatus.HALF_CLOSED) Open(backoff);
                 }
                 finally
                 {
@@ -310,13 +313,15 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     {
         return await Task.Run(() => 
         {
-            // Read once: the backoff may end meanwhile.
-            var isOpen = IsOpen;
-            var report = new HealthReport(GetType().Name, isOpen ? HealthStatus.Unhealthy : HealthStatus.Healthy)
+            HalfCloseIfBackoffIsOver();
+            // Read once: it may change meanwhile.
+            var (health, state) = Status switch
             {
-                Description = $"Circuit is {(isOpen ? "open" : "closed")}"
+                CircuitStatus.OPEN => (HealthStatus.Unhealthy, "open"),
+                CircuitStatus.HALF_CLOSED => (HealthStatus.Degraded, "half closed"),
+                _ => (HealthStatus.Healthy, "closed")
             };
-            return report;
+            return new HealthReport(GetType().Name, health) { Description = $"Circuit is {state}" };
         });
     }
 }
