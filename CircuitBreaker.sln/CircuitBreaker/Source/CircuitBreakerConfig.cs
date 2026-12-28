@@ -57,8 +57,9 @@ public class CircuitBreakerConfig
 
     internal ICircuitBreaker NewCircuitBreaker(IServiceProvider? services = null, string? name = null)
     {
-        RejectRepeated<Func<IServiceProvider, BreakerStrategy, ICircuitBreaker>>(services, Type, nameof(CircuitBreakerServiceExtension.AddCircuitBreakerType),
-            CircuitBreaker.TypeName, BlockingCircuitBreaker.TypeName, EventDrivenCircuitBreaker.TypeName);
+        const string add = nameof(CircuitBreakerServiceExtension.AddCircuitBreakerType);
+        string[] builtIn = [CircuitBreaker.TypeName, BlockingCircuitBreaker.TypeName, EventDrivenCircuitBreaker.TypeName];
+        RejectRepeated<Func<IServiceProvider, BreakerStrategy, ICircuitBreaker>>(services, Type, add, builtIn);
         BreakerStrategy strategy = !Enabled 
             ? new NeverOpenBreakerStrategy() 
             : Required(Strategy, nameof(Strategy)).NewStrategy(Required(Backoff, nameof(Backoff)).NewBackoff(services), services);
@@ -67,7 +68,7 @@ public class CircuitBreakerConfig
             CircuitBreaker.TypeName => new CircuitBreaker(strategy),
             BlockingCircuitBreaker.TypeName => new BlockingCircuitBreaker(strategy),
             EventDrivenCircuitBreaker.TypeName => new EventDrivenCircuitBreaker(strategy),
-            _ => Custom<Func<IServiceProvider, BreakerStrategy, ICircuitBreaker>>(services, Type, "type")(services!, strategy)
+            _ => Custom<Func<IServiceProvider, BreakerStrategy, ICircuitBreaker>>(services, Type, "type", add, builtIn)(services!, strategy)
         };
         if (breaker is AbstractBreaker known)
         {
@@ -80,9 +81,10 @@ public class CircuitBreakerConfig
     /// <summary>
     /// The function that creates a type added by the application.
     /// </summary>
-    internal static T Custom<T>(IServiceProvider? services, string? type, string kind) where T : class =>
+    internal static T Custom<T>(IServiceProvider? services, string? type, string kind, string method, params string[] builtIn) where T : class =>
         (type == null ? null : services?.GetKeyedService<T>(type)) 
-        ?? throw new IncorrectInitializationException($"Circuit breaker {kind} '{type}' not found. If it is yours, add it to the services.");
+        ?? throw new IncorrectInitializationException(
+            $"Circuit breaker {kind} '{type}' not found. Use {string.Join(", ", builtIn)}, with the same capitals, or the name given to {method} if it is yours.");
 
     /// <summary>
     /// A type added by the application with the name of a built-in one would never be used.
@@ -135,13 +137,13 @@ public class BreakerStrategyConfig
 
     internal BreakerStrategy NewStrategy(IBackoffStrategy backoff, IServiceProvider? services = null)
     {
-        CircuitBreakerConfig.RejectRepeated<Func<IServiceProvider, BreakerStrategyConfig, IBackoffStrategy, BreakerStrategy>>(
-            services, Type, nameof(CircuitBreakerServiceExtension.AddBreakerStrategy), FailureThreshold);
+        const string add = nameof(CircuitBreakerServiceExtension.AddBreakerStrategy);
+        CircuitBreakerConfig.RejectRepeated<Func<IServiceProvider, BreakerStrategyConfig, IBackoffStrategy, BreakerStrategy>>(services, Type, add, FailureThreshold);
         return Type switch
         {
             FailureThreshold => new FailuresThresholdBreakerStrategy(
                 CircuitBreakerConfig.NotNegative(Threshold, "Strategy:Threshold"), backoff, OpenImmediately),
-            _ => CircuitBreakerConfig.Custom<Func<IServiceProvider, BreakerStrategyConfig, IBackoffStrategy, BreakerStrategy>>(services, Type, "strategy type")(services!, this, backoff)
+            _ => CircuitBreakerConfig.Custom<Func<IServiceProvider, BreakerStrategyConfig, IBackoffStrategy, BreakerStrategy>>(services, Type, "strategy type", add, FailureThreshold)(services!, this, backoff)
         };
     }
 }
@@ -183,16 +185,16 @@ public class BackoffStrategyConfig
 
     internal IBackoffStrategy NewBackoff(IServiceProvider? services = null)
     {
-        CircuitBreakerConfig.RejectRepeated<Func<IServiceProvider, BackoffStrategyConfig, IBackoffStrategy>>(
-            services, Type, nameof(CircuitBreakerServiceExtension.AddBackoffStrategy),
-            nameof(FixedBackoff), nameof(IncrementalBackoff), nameof(RandomBackoff), nameof(RandomIncrementalBackoff));
+        const string add = nameof(CircuitBreakerServiceExtension.AddBackoffStrategy);
+        string[] builtIn = [nameof(FixedBackoff), nameof(IncrementalBackoff), nameof(RandomBackoff), nameof(RandomIncrementalBackoff)];
+        CircuitBreakerConfig.RejectRepeated<Func<IServiceProvider, BackoffStrategyConfig, IBackoffStrategy>>(services, Type, add, builtIn);
         return Type switch
         {
             nameof(FixedBackoff) => new FixedBackoff(NotNegative(Duration, nameof(Duration))),
             nameof(IncrementalBackoff) => new IncrementalBackoff(Min, Step, Max),
             nameof(RandomBackoff) => new RandomBackoff(Min, Step),
             nameof(RandomIncrementalBackoff) => new RandomIncrementalBackoff(Min, Step, Max),
-            _ => CircuitBreakerConfig.Custom<Func<IServiceProvider, BackoffStrategyConfig, IBackoffStrategy>>(services, Type, "backoff type")(services!, this)
+            _ => CircuitBreakerConfig.Custom<Func<IServiceProvider, BackoffStrategyConfig, IBackoffStrategy>>(services, Type, "backoff type", add, builtIn)(services!, this)
         };
     }
 
