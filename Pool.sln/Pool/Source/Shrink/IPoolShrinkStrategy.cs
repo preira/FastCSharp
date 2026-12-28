@@ -3,7 +3,7 @@ namespace FastCSharp.Pool;
 /// <summary>
 /// How a pool was used during the last period.
 /// </summary>
-/// <param name="MinSize">The minimum size of the pool. It is never reduced below it.</param>
+/// <param name="MinSize">The minimum size of the pool. The strategy never reduces it below that.</param>
 /// <param name="MaxSize">The maximum size of the pool.</param>
 /// <param name="Size">How many individuals there are now.</param>
 /// <param name="PeakInUse">The highest number of individuals in use at the same time, at any moment of the period.</param>
@@ -18,7 +18,8 @@ public interface IPoolShrinkStrategy
     /// Called at the end of each period, while the pool is larger than its minimum size.
     /// </summary>
     /// <returns>
-    /// How many individuals to close, 0 to keep them all. Only the available ones are closed, and never below the minimum size.
+    /// How many individuals to close, 0 to keep them all. Only the available ones are closed, and never below the minimum size 
+    /// nor below how many were in use at the same time since this was called.
     /// </returns>
     int GetExcess(PoolUsage usage);
 }

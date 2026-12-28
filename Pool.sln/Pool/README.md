@@ -81,7 +81,7 @@ Moving to another thread after an `await` is fine, since only one operation at a
 | Setting | |
 |---|---|
 | `Name` | Identifies the pool in the log of the statistics and in the health report |
-| `MinSize`, `MaxSize` | How many individuals to keep, 0 by default, and how many there may be at most, 5 by default or `MinSize` if it is higher |
+| `MinSize`, `MaxSize` | How many individuals to keep when [reducing the pool](#reducing-the-pool), 0 by default, and how many there may be at most, 5 by default or `MinSize` if it is higher |
 | `DefaultWaitTimeout` | How long a request waits for an individual before throwing a `TimeoutException`, 1 second by default |
 | `Shrink` | When to reduce the pool, after growing beyond `MinSize`. See [Reducing the pool](#reducing-the-pool) |
 | `CloseTimeout` | How long an individual may take to close, 10 seconds by default |
@@ -154,7 +154,9 @@ The request ends in one of these ways:
 The creation runs without the context of the request, such as its log scopes, its trace and the values in an `AsyncLocal`, since the individual outlives the request.  
 
 ## Reducing the pool
-A returned individual is always kept, since closing it could mean creating another one in the next request. When the pool is larger than `MinSize`, a strategy is asked at the end of each `Period` how many individuals are in excess. The pool is never reduced below `MinSize`.  
+A returned individual is always kept, since closing it could mean creating another one in the next request. When the pool is larger than `MinSize`, a strategy is asked at the end of each `Period` how many individuals are in excess. They are closed one at a time, starting with the ones that would be lent last and, among equals, the one returned longest ago. If the load rises meanwhile, it stops at the highest number in use at the same time.  
+
+The pool is never reduced below `MinSize`, **but `MinSize` isn't a guarantee**: broken and lost individuals are only replaced when a request needs it. If all of them break, the pool may even be empty, until the next requests create others.  
 
 | `Strategy` | Reduces the pool when | To |
 |---|---|---|
@@ -214,7 +216,7 @@ An individual is created, reduced and closed by the pool, in the background. So 
 * Don't keep the value outside of the individual, nor let the individual give it to the owner: it would be used after being lent to someone else.
 
 ## Broken individuals
-Set `IsStalled`, or override it to calculate it, when an individual stops working. The pool closes it, instead of lending it again, both when it is returned and when it was already available. Whoever returns it doesn't wait for it to close, but its place is only given to another one after that. The available ones are checked when they are about to be lent and at the end of each `Period` of `Shrink`. If your `IsStalled` throws, the error is logged and the individual is closed.  
+Set `IsStalled`, or override it to calculate it, when an individual stops working. The pool closes it, instead of lending it again, both when it is returned and when it was already available. Whoever returns it doesn't wait for it to close, but its place is only given to another one after that. The available ones are checked when they are about to be lent and, while the pool is larger than `MinSize`, at the end of each `Period` of `Shrink`. If your `IsStalled` throws, the error is logged and the individual is closed.  
 
 ## Migrating to 3.0
 * The synchronous `Pool`, `IPool` and `Borrow`, of version 1, no longer exist. Use `AsyncPool`, `IAsyncPool` and `await BorrowAsync`, give the pool a function that creates the individuals asynchronously, and return them with `await using` instead of `using`.

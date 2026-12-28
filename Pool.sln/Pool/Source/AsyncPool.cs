@@ -498,7 +498,8 @@ where K : class, IDisposable
         {
             await _lock.WaitAsync().ConfigureAwait(false);
             Individual<K>? individual = null;
-            if (!disposed && count - closing > MinSize && TryTake(out individual)) closing++;
+            // The load may have risen since the strategy decided, because closing takes time.
+            if (!disposed && count - closing > Math.Max(MinSize, peakInUse) && TryTake(out individual, isToClose: true)) closing++;
             _lock.Release();
 
             if (individual == null) break;
@@ -564,12 +565,12 @@ where K : class, IDisposable
     }
 
     /// <summary>
+    /// Takes the one to be lent first or, to close it, the one that would be lent last. Among equals, always the oldest return.
     /// Calls to this method <b>MUST</b> come with a lock on the pool.
     /// </summary>
-    private bool TryTake([NotNullWhen(true)] out Individual<K>? individual)
+    private bool TryTake([NotNullWhen(true)] out Individual<K>? individual, bool isToClose = false)
     {
-        // The first one with the lowest value.
-        individual = available.MinBy(PriorityOf);
+        individual = isToClose ? available.MaxBy(PriorityOf) : available.MinBy(PriorityOf);
         if (individual == null) return false;
 
         available.Remove(individual);
