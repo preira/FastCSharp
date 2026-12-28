@@ -81,7 +81,12 @@ internal sealed class RabbitChannel : Individual<IChannel>, IRabbitChannel
     public override bool IsStalled
     {
         get => base.IsStalled || connection.IsDraining || connection.IsLost;
-        set => base.IsStalled = value;
+        set
+        {
+            base.IsStalled = value;
+            // It may have failed because a destination was deleted. Not when closing, which is in the background: the next request must check it.
+            if (value) connection.Destinations.Clear();
+        }
     }
 
     /// <summary>
@@ -141,8 +146,6 @@ internal sealed class RabbitChannel : Individual<IChannel>, IRabbitChannel
     /// </summary>
     protected override async ValueTask CloseValueAsync()
     {
-        // It may have failed because a destination was deleted.
-        if (base.IsStalled) connection.Destinations.Clear();
         try
         {
             await value.DisposeAsync().AsTask().WaitAsync(CloseTimeout);

@@ -63,6 +63,15 @@ public class RabbitConnectionPoolTests
         await Task.Delay(100);
     }
 
+    /// <summary>
+    /// A channel is closed in the background after being returned.
+    /// </summary>
+    private static async Task ClosesUntil(RabbitConnectionPool pool, int connections, int channels)
+    {
+        for (var i = 0; i < 500 && (pool.Connections, pool.Channels) != (connections, channels); i++) await Task.Delay(10);
+        Assert.Equal((connections, channels), (pool.Connections, pool.Channels));
+    }
+
     private static void VerifyClosed(Mock<IConnection> connection, Times times) => connection.Verify(c => c.DisposeAsync(), times);
 
     [Fact]
@@ -128,10 +137,10 @@ public class RabbitConnectionPoolTests
         channels[3].Verify(c => c.DisposeAsync(), Times.Never);
 
         await publishing.DisposeAsync();
+        await ClosesUntil(pool, connections: 1, channels: 2);
         channels[3].Verify(c => c.DisposeAsync(), Times.Once);
         VerifyClosed(connections[1], Times.Once());
         VerifyClosed(connections[0], Times.Never());
-        Assert.Equal((1, 2), (pool.Connections, pool.Channels));
     }
 
     [Fact]
@@ -183,9 +192,9 @@ public class RabbitConnectionPoolTests
         VerifyClosed(connections[0], Times.Never());
 
         await used[1].DisposeAsync();
+        await ClosesUntil(pool, connections: 1, channels: 1);
         VerifyClosed(connections[0], Times.Once());
         await other.DisposeAsync();
-        Assert.Equal(1, pool.Connections);
     }
 
     [Fact]
@@ -222,8 +231,24 @@ public class RabbitConnectionPoolTests
         await Assert.ThrowsAsync<IOException>(() => pool.GetChannelAsync(this, "ex"));
         Assert.Equal(["ex", "other", "ex"], checks);
         // The channels that failed were closed, but the connection is good.
-        Assert.Equal((1, 1), (pool.Connections, pool.Channels));
+        await ClosesUntil(pool, connections: 1, channels: 1);
         VerifyClosed(connections[0], Times.Never());
+    }
+
+    [Fact]
+    public async Task TheRequestAfterAFailureChecksTheDestinationAgain()
+    {
+        var checks = 0;
+        checkExchange = _ => { Interlocked.Increment(ref checks); return Task.CompletedTask; };
+        await using var pool = NewPool(max: 1, maxChannels: 3);
+        for (var i = 1; i <= 200; i++)
+        {
+            await Return(await Use(pool, 2));
+            Assert.Equal(i, checks);
+            var channel = await pool.GetChannelAsync(this, "ex");
+            channel.IsStalled = true;
+            await channel.DisposeAsync();
+        }
     }
 
     [Fact]

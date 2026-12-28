@@ -194,16 +194,33 @@ Without dependency injection, pass it to the constructor of `AsyncPool`.
 ### When closing hangs
 An individual keeps its place in the pool until it is closed, so there are never more than `MaxSize`. If it takes longer than `CloseTimeout`, a warning is logged and the place is given to another one. The strategy closes one individual at a time and stops if it hangs, so the others stay available.  
 
+## Disposing the pool
+Dispose the pool when the application stops, preferably with `DisposeAsync`. If it is registered as a singleton, the container does it.  
+* The requests that are waiting get an `ObjectDisposedException`.
+* The available individuals are closed. `DisposeAsync` waits for them, and also for the ones that were already being closed or created, so that none is left open. Each one has up to `CloseTimeout` to close, and so do the creations to end. After that a warning is logged.
+* **It doesn't wait for the ones in use**, which are closed when their owners return them. Stop using the pool before disposing it.
+
+A pool that is forgotten without being disposed is only garbage collected, and its individuals closed, after being reduced to `MinSize`. Its statistics stay in memory, and are still written to the log.  
+
 ## Lost individuals
 Always dispose an individual, preferably with `await using`. If one is garbage collected without being returned, the pool closes it, gives its place to another one and logs a warning. When that happens is up to the garbage collector, and until then it takes a place in the pool.  
 
 Returning an individual that is already available does nothing. **Don't return it again later**: the pool lends the same object to others, so it would be taken from its new owner.  
 
+## What outlives a request
+An individual is created, reduced and closed by the pool, in the background. So it must not use anything that belongs to a request:  
+* The function that creates it, and `CloseValueAsync`, must not use scoped services: the scope may have already ended. In the example of [Usage](#usage), the services come from the application, because the pool is a singleton.
+* The pool doesn't give them the context of the request, such as its log scopes, its trace and the values in an `AsyncLocal`, nor keeps a reference to the owner after the individual is returned.
+* Don't keep the value outside of the individual, nor let the individual give it to the owner: it would be used after being lent to someone else.
+
 ## Broken individuals
-Set `IsStalled`, or override it to calculate it, when an individual stops working. The pool closes it, instead of lending it again, both when it is returned and when it was already available. The available ones are checked when they are about to be lent and at the end of each `Period` of `Shrink`. If your `IsStalled` throws, the error is logged and the individual is closed.  
+Set `IsStalled`, or override it to calculate it, when an individual stops working. The pool closes it, instead of lending it again, both when it is returned and when it was already available. Whoever returns it doesn't wait for it to close, but its place is only given to another one after that. The available ones are checked when they are about to be lent and at the end of each `Period` of `Shrink`. If your `IsStalled` throws, the error is logged and the individual is closed.  
 
 ## Migrating to 3.0
 * The synchronous `Pool`, `IPool` and `Borrow`, of version 1, no longer exist. Use `AsyncPool`, `IAsyncPool` and `await BorrowAsync`, give the pool a function that creates the individuals asynchronously, and return them with `await using` instead of `using`.
+* `AsyncPool` is `sealed`, and its `ReturnAsync` and `PurgeInUse` are no longer public. Return an individual with its `DisposeAsync`. The pool already looks for the lost ones by itself.
+* Returning a stalled individual doesn't wait for it to close.
+* `DisposeAsync` waits for everything that the pool was closing or creating.
 * The requests are served by order of arrival. Before, a new request could overtake the ones that were waiting, which could reach the timeout.
 * With `Initialize`, the pool no longer creates more than `MaxSize` individuals if it is used while starting.
 * The function that creates the individuals no longer has the context of the request, such as the values in an `AsyncLocal`.
