@@ -10,7 +10,7 @@ As alterações ficam por commitar até serem revistas.
 - [x] 0. Visão geral
 - [x] 1. Base: 1.1 Common, 1.2 Observability
 - [x] 2. CircuitBreaker: 2.1 estados, 2.2 variantes, 2.3 estratégias, 2.4 configuração
-- [ ] 3. Pool: 3.1 contrato (feita), 3.2 empréstimo (feita), 3.3 devolução e fecho (feita), **3.4 redução (em curso)**, 3.5 estatísticas
+- [ ] 3. Pool: 3.1 contrato (feita), 3.2 empréstimo (feita), 3.3 devolução e fecho (feita), 3.4 redução (feita), **3.5 estatísticas (em curso)**
 - [ ] 4. RabbitCommon: 4.1 configuração, 4.2 ligação, 4.3 erros
 - [ ] 5. Publicação: 5.1 interface, 5.2 ligações, 5.3 canal, 5.4 publisher, 5.5 injeção
 - [ ] 6. Subscrição: 6.1 interface, 6.2 arranque e pausa, 6.3 ack e nack, 6.4 saúde, 6.5 injeção
@@ -45,6 +45,7 @@ As alterações ficam por commitar até serem revistas.
 | Fecho no Pool | Quem devolve um objeto avariado não espera que feche: fecha em segundo plano e só depois dá o lugar. O `DisposeAsync` espera por tudo o que está a fechar ou a ser criado, cada fase até ao `CloseTimeout`, e uma segunda chamada também espera. Os objetos em uso fecham quando forem devolvidos. |
 | Destinos verificados no publisher | São esquecidos quando o canal é marcado como avariado, e não ao fechar, que agora é em segundo plano: o pedido seguinte volta a verificar se o exchange existe. |
 | Objetos perdidos no Pool | O lugar de um objeto recolhido pelo GC só é dado depois de ele fechar. Antes, um timeout podia dá-lo mais cedo, e havia 6 abertos com máximo de 5. O mesmo para um objeto que se feche a si próprio e seja devolvido antes de acabar. |
+| Redução do Pool | Fecha primeiro os que seriam emprestados em último, e para se a carga subir entretanto. Os avariados disponíveis só são procurados acima do `MinSize`, que é o limite da redução e não uma garantia: se todos avariarem, o pool pode ficar vazio até aos pedidos seguintes. Está no README. |
 | Parte pública do Pool | `ReturnAsync` e `PurgeInUse` deixam de ser públicos: com o primeiro, devolvia-se a um pool um objeto de outro. `AsyncPool` é `sealed`, o que resolve o S3881. |
 | Memória e contexto no Pool | O temporizador das estatísticas também corre sem o contexto de quem criou o pool. `PoolLifetime_UnitTest.cs` verifica que tudo o que é criado é fechado, que o máximo nunca é passado e que não fica nada dos pedidos que terminaram. Um pool esquecido sem `Dispose` só é recolhido, e os seus objetos fechados, depois de reduzido ao mínimo; o temporizador das estatísticas dele fica em memória. Está no README. |
 | S3776 e S2139 em `AsyncPool.cs` | `BorrowAsync` dividido em partes. O erro de criação é registado uma só vez, por quem o trata. |
@@ -97,3 +98,5 @@ As alterações ficam por commitar até serem revistas.
 | `a680237` | Pool: pedidos por ordem de chegada; arranque sem passar do máximo; criação sem o contexto do pedido; mensagem do timeout |
 | `deff23e` | Pool: avariados fecham em segundo plano; `DisposeAsync` espera por tudo; lugares só dados depois de fechar; contexto das estatísticas. Publisher: destino verificado logo após uma avaria |
 | `c944764` | Teste do circuito com mais tempo para máquinas carregadas |
+| `fe355d8` | Pool: a redução fecha primeiro os que seriam emprestados em último e para se a carga subir; erros da estratégia dizem o que corrigir |
+| `7ce4ddd` | Circuito: o erro de um tipo desconhecido diz os nomes válidos |
