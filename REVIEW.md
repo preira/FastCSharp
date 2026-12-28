@@ -9,8 +9,8 @@ As alterações ficam por commitar até serem revistas.
 - [x] Parte 1: issues do SonarCloud sem impacto na lógica
 - [x] 0. Visão geral
 - [x] 1. Base: 1.1 Common, 1.2 Observability
-- [ ] 2. CircuitBreaker: 2.1 estados (feita), 2.2 variantes (feita), 2.3 estratégias (feita), **2.4 configuração (em curso)**
-- [ ] 3. Pool: 3.1 contrato, 3.2 empréstimo, 3.3 devolução e fecho, 3.4 redução, 3.5 estatísticas
+- [x] 2. CircuitBreaker: 2.1 estados, 2.2 variantes, 2.3 estratégias, 2.4 configuração
+- [ ] 3. Pool: **3.1 contrato (em curso)**, 3.2 empréstimo, 3.3 devolução e fecho, 3.4 redução, 3.5 estatísticas
 - [ ] 4. RabbitCommon: 4.1 configuração, 4.2 ligação, 4.3 erros
 - [ ] 5. Publicação: 5.1 interface, 5.2 ligações, 5.3 canal, 5.4 publisher, 5.5 injeção
 - [ ] 6. Subscrição: 6.1 interface, 6.2 arranque e pausa, 6.3 ack e nack, 6.4 saúde, 6.5 injeção
@@ -34,6 +34,9 @@ As alterações ficam por commitar até serem revistas.
 | Backoff incremental com `OpenImmediately` | As reaberturas abaixo do limiar repetem a duração. Aceite: no limite é mais uma tentativa de entrega. |
 | Valores da configuração do circuito | Os negativos são rejeitados; zero é aceite. `"5"` são 5 dias: só se avisa no README. |
 | `OpenImmediately` num subscriber | Uma mensagem defeituosa abre o circuito para todos, a cada entrega. Só se avisa no README, porque está desligado por omissão. |
+| Erros na configuração do circuito | Definições desconhecidas, valores inválidos e tipos da aplicação com o nome de um da biblioteca lançam exceção, com uma mensagem que diz o que corrigir e que também vai para o log. Só se veem quando o circuito é pedido: o README mostra como o pedir no arranque. |
+| Nome do circuito | A saúde e os logs dizem o nome da secção. |
+| Exemplos do README do circuito | O das estratégias próprias está também em `Readme_UnitTest.cs`, que o compila, testa e compara com o README. |
 | `DateTimeExtensions` | Removido: nenhum pacote o usa. |
 | S3415 em `RabbitConfig_UnitTest.cs` | Falso positivo: trocar os argumentos faz falhar os 5 casos. Falta marcá-lo no SonarCloud. |
 
@@ -75,3 +78,4 @@ As alterações ficam por commitar até serem revistas.
 | `5db9a85` | O `WrapAsync` do `BlockingCircuitBreaker` não prende threads e espera pelo teste; diagramas do README corrigidos |
 | `aa7d95f` | Configuração do circuito: negativos rejeitados; `RandomIncrementalBackoff` respeita o máximo; avisos e exemplo do README |
 | `52b4483` | Teste de integração dos canais perdidos espera pela API de gestão |
+| `00c56e5` | Configuração do circuito: erros com mensagens que dizem o que corrigir, também no log; nome da secção na saúde e nos logs; README das estratégias próprias testado |
