@@ -10,7 +10,7 @@ As alterações ficam por commitar até serem revistas.
 - [x] 0. Visão geral
 - [x] 1. Base: 1.1 Common, 1.2 Observability
 - [x] 2. CircuitBreaker: 2.1 estados, 2.2 variantes, 2.3 estratégias, 2.4 configuração
-- [ ] 3. Pool: **3.1 contrato (em curso)**, 3.2 empréstimo, 3.3 devolução e fecho, 3.4 redução, 3.5 estatísticas
+- [ ] 3. Pool: 3.1 contrato (feita), **3.2 empréstimo (em curso)**, 3.3 devolução e fecho, 3.4 redução, 3.5 estatísticas
 - [ ] 4. RabbitCommon: 4.1 configuração, 4.2 ligação, 4.3 erros
 - [ ] 5. Publicação: 5.1 interface, 5.2 ligações, 5.3 canal, 5.4 publisher, 5.5 injeção
 - [ ] 6. Subscrição: 6.1 interface, 6.2 arranque e pausa, 6.3 ack e nack, 6.4 saúde, 6.5 injeção
@@ -38,6 +38,9 @@ As alterações ficam por commitar até serem revistas.
 | Nome do circuito | A saúde e os logs dizem o nome da secção. |
 | Exemplos do README do circuito | O das estratégias próprias está também em `Readme_UnitTest.cs`, que o compila, testa e compara com o README. |
 | `DateTimeExtensions` | Removido: nenhum pacote o usa. |
+| Posse no Pool | O dono é o objeto dado ao `BorrowAsync`, não a thread, e deixa de o ser ao devolver. Devolver outra vez mais tarde continua a tirar o objeto ao novo dono: só se avisa no README, porque resolvê-lo exigia um objeto novo por empréstimo. |
+| Partilha de canais | O RabbitMQ exige que só uma tarefa de cada vez publique num canal. O publisher garante-o, com um canal por chamada. O Pool não impede que um dono partilhe o seu: os padrões a seguir e a evitar estão nos README do Pool e do RabbitPublisher. |
+| CA1816 em `Individual.cs` | Suprimido no código: `DisposeAsync` devolve o objeto ao pool, e sem finalizador não se dava por ele perdido. O S3971 resolveu-se tirando a chamada, que era só uma otimização. |
 | S3415 em `RabbitConfig_UnitTest.cs` | Falso positivo: trocar os argumentos faz falhar os 5 casos. Falta marcá-lo no SonarCloud. |
 
 ## Por discutir
@@ -46,11 +49,11 @@ As alterações ficam por commitar até serem revistas.
 | 1.2 | `Summarize` não inclui as descrições, por isso não diz a razão do problema: acrescentar? |
 | 1.2 | `HealthReport` e `HealthStatus` têm os mesmos nomes que no ASP.NET Core, e não há ligação aos health checks dele |
 | 2.1 | O breaker usa `DateTime.UtcNow`: passar a `TimeProvider`, para não depender do acerto do relógio e para os testes não esperarem (anotado, para mais tarde) |
-| 3.1 | S3971 e CA1816 em `Individual.cs` |
 | 3.2 | S3776 (`BorrowAsync`) e S2139 em `AsyncPool.cs` |
 | 3.3 | S3881 em `AsyncPool.cs` |
 | 3.5 | CA1873 em `PoolStatsLog.cs`: o `Flush` não pode depender do nível do log |
 | 5.1 | `PublishAsync` devolver um resultado com a razão, convertível para `bool`, que diga se a mensagem pode ter sido publicada |
+| 5.1 | `CancellationToken` no `BorrowAsync` e no `PublishAsync`: decidir antes de publicar, porque muda as interfaces |
 | 5.1 | O pacote Publisher referencia o Pool sem o usar |
 | 5.2 | S2139 em `RabbitConnectionPool.cs` |
 | 5.3 | TODO em `RabbitChannel.cs`: a verificação do destino, uma vez por ligação, deve ser configurável? |
@@ -58,6 +61,7 @@ As alterações ficam por commitar até serem revistas.
 | 6.2 | S6966 em `RabbitSubscriberImpl.cs` (`Cancel` ou `CancelAsync`) |
 | 6.2 | S6667: três logs de interrupções normais não passam a exceção. Já existiam, mas o `LogUtils` escondia-os do Sonar |
 | 6.2, 6.3 | Desligar ordeiramente: o `Dispose` do subscriber espera até 5 s pelo callback em curso, mas o ack dele perde-se e a mensagem é entregue outra vez. Com `UnSubscribeAsync`, esperar e só depois `Dispose`, o ack é feito. O callback também não recebe nenhum `CancellationToken`. |
+| 6.2 | O `UnSubscribeAsync` e o `ResetAsync` usam o canal enquanto um callback pode estar a fazer o ack no mesmo canal: confirmar se há exclusão mútua, como o RabbitMQ pede |
 | 6.3 | S6667 no log do circuito aberto; `MessageId` sempre vazio nos logs |
 
 ## Feito
@@ -79,3 +83,5 @@ As alterações ficam por commitar até serem revistas.
 | `aa7d95f` | Configuração do circuito: negativos rejeitados; `RandomIncrementalBackoff` respeita o máximo; avisos e exemplo do README |
 | `52b4483` | Teste de integração dos canais perdidos espera pela API de gestão |
 | `00c56e5` | Configuração do circuito: erros com mensagens que dizem o que corrigir, também no log; nome da secção na saúde e nos logs; README das estratégias próprias testado |
+| `aa57ed9` | Pool: quem devolve deixa de ser dono; nome na saúde; README com exemplo testado e com os padrões de partilha, também no do RabbitPublisher |
+| `1925e95` | Autor dos pacotes |
