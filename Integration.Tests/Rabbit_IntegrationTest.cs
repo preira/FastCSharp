@@ -199,8 +199,6 @@ public class Rabbit_IntegrationTest
         await using var services = Services(Broker.Configuration("lost"));
         var pool = services.GetRequiredKeyedService<IRabbitConnectionPool>("SALES");
         await Task.Run(() => Lose(pool));
-        await Broker.Eventually(async () => (await Broker.ConnectionsAsync("lost-pub")).Length == 1, "the connection is listed");
-        Assert.Equal(2, await Broker.ChannelsAsync("lost-pub"));
 
         await Broker.Eventually(async () =>
         {
@@ -213,7 +211,12 @@ public class Rabbit_IntegrationTest
         [MethodImpl(MethodImplOptions.NoInlining)]
         static async Task Lose(IRabbitConnectionPool pool)
         {
-            for (var i = 0; i < 2; i++) Assert.NotNull(await pool.GetChannelAsync(new object(), "lost.ex"));
+            var channels = new List<object>();
+            for (var i = 0; i < 2; i++) channels.Add(await pool.GetChannelAsync(new object(), "lost.ex"));
+            // The broker may list the connection some seconds before it counts the channels.
+            await Broker.Eventually(async () => await Broker.ChannelsAsync("lost-pub") == 2, "both channels are listed");
+            Assert.Single(await Broker.ConnectionsAsync("lost-pub"));
+            GC.KeepAlive(channels);
         }
     }
 
