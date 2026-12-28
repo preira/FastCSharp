@@ -1,12 +1,86 @@
 # Pool
 Object Pool composed by individuals that can be used and reused. When disposed, individuals are returned to the pool making this an easy to use, Thread safe object pool.
 
+## Usage
+Extend `Individual` with what can be done with the value, and create a pool that knows how to create it:  
+```csharp
+// Lends a connection. Never gives the value to the caller, who could use it after returning it.
+public class Connection(TcpClient client) : Individual<TcpClient>(client)
+{
+    public async Task SendAsync(object owner, byte[] data)
+    {
+        try
+        {
+            await GetValue(owner).GetStream().WriteAsync(data);
+        }
+        catch (IOException)
+        {
+            // The pool closes it, instead of lending it again.
+            IsStalled = true;
+            throw;
+        }
+    }
+}
+
+public class Printer(IAsyncPool<Connection> pool)
+{
+    public async Task PrintAsync(byte[] data)
+    {
+        // Returned to the pool at the end of the method.
+        await using var connection = await pool.BorrowAsync(this);
+        await connection.SendAsync(this, data);
+    }
+}
+
+builder.Services.AddSingleton<Printer>();
+builder.Services.AddSingleton<IAsyncPool<Connection>>(services => new AsyncPool<Connection, TcpClient>(
+    async () =>
+    {
+        var client = new TcpClient();
+        await client.ConnectAsync(builder.Configuration["Printer:Host"]!, builder.Configuration.GetValue<int>("Printer:Port"));
+        return new Connection(client);
+    },
+    services.GetRequiredService<ILoggerFactory>(),
+    builder.Configuration.GetSection("Printer:Pool").Get<PoolConfig>()));
+```
+```json
+{
+  "Printer": {
+    "Host": "192.168.1.20",
+    "Port": 9100,
+    "Pool": { "Name": "Printer", "MinSize": 1, "MaxSize": 10, "DefaultWaitTimeout": "00:00:02" }
+  }
+}
+```
+The pool is shared, so register it as a singleton. When the application stops, it closes the values.  
+
+### Who owns an individual
+The owner is the object given to `BorrowAsync`, usually `this`, until it returns the individual. It isn't the thread: after an `await`, the code may go on in another thread and still is the owner.  
+* Any other object that tries to use it gets an `InvalidOperationException`, and so does the owner after returning it.
+* The pool gives an individual to one request at a time. If an owner makes several requests, each one gets a different individual, but the pool can't tell apart who uses which: they all have the same owner. Keep each individual in a local variable, as in the example.
+
+**The ownership doesn't make the value thread safe.** The pool doesn't prevent an owner from using the same individual in several tasks at the same time, nor notices it. Many values don't support it, such as a channel of RabbitMQ.  
+
+### Patterns to follow and to avoid
+
+| Do | Avoid | Because |
+|---|---|---|
+| Borrow one individual for each operation, in a local variable, with `await using` | Keeping an individual in a field, or in a singleton | Several requests would use it at the same time, and it would never be returned |
+| Share the pool, or the object that borrows from it, among tasks | Sharing an individual among tasks, e.g. with `Task.WhenAll` or `Parallel.ForEachAsync` | Most values can only do one operation at a time |
+| `await` everything that uses the individual before returning it | Starting an operation without `await` (`_ = connection.SendAsync(...)`) | It would go on after the individual was lent to someone else |
+| Return what you have before borrowing again | Borrowing a second individual while holding the first | With the pool full, each task waits for what the others hold, until the timeout |
+| Return it once, and forget it | Calling `DisposeAsync` again later | It would be taken from its new owner. See [Lost individuals](#lost-individuals) |
+| Hold it only while using it | Holding it during slow work that doesn't need it, such as calling another service | The others wait for it |
+| Set `IsStalled` when the value fails | Returning a broken value | It would be lent again |
+
+Moving to another thread after an `await` is fine, since only one operation at a time uses the individual.  
+
 ## Configuration
 `PoolConfig` has the following settings:  
 
 | Setting | |
 |---|---|
-| `Name` | Identifies the pool in the log |
+| `Name` | Identifies the pool in the log of the statistics and in the health report |
 | `MinSize`, `MaxSize` | How many individuals to keep, 0 by default, and how many there may be at most, 5 by default or `MinSize` if it is higher |
 | `DefaultWaitTimeout` | How long a request waits for an individual before throwing a `TimeoutException`, 1 second by default |
 | `Shrink` | When to reduce the pool, after growing beyond `MinSize`. See [Reducing the pool](#reducing-the-pool) |
@@ -14,6 +88,8 @@ Object Pool composed by individuals that can be used and reused. When disposed, 
 | `Initialize` | Whether to create `MinSize` individuals at once, instead of when needed |
 | `GatherStats` | Whether to gather statistics, `true` by default |
 | `StatsLog` | When to write the statistics to the log |
+
+Write the durations as `hh:mm:ss`, or `d.hh:mm:ss`: `"00:00:30"` is 30 seconds, but `"30"` is **30 days**.  
 
 ## Statistics
 `Stats` has the totals since the pool was created. `FullStatsReport` is a JSON document with the total and the history of the last 60 seconds, 60 minutes, 24 hours, 31 days, 12 months and every year:  
@@ -121,6 +197,9 @@ Returning an individual that is already available does nothing. **Don't return i
 Set `IsStalled`, or override it to calculate it, when an individual stops working. The pool closes it, instead of lending it again, both when it is returned and when it was already available. The available ones are checked when they are about to be lent and at the end of each `Period` of `Shrink`. If your `IsStalled` throws, the error is logged and the individual is closed.  
 
 ## Migrating to 3.0
+* The synchronous `Pool`, `IPool` and `Borrow`, of version 1, no longer exist. Use `AsyncPool`, `IAsyncPool` and `await BorrowAsync`, give the pool a function that creates the individuals asynchronously, and return them with `await using` instead of `using`.
+* After returning an individual, its owner gets an `InvalidOperationException` when trying to use it. It used to work until it was lent to another one.
+* The health report has the `Name` of the pool, if it is configured, instead of the name of the class.
 * `PoolConfig.MinSize` and `MaxSize` are now `int?`. What is missing in the configuration has the default value, instead of 0.
 * Returning an individual twice no longer closes it while it is available.
 * A returned individual is no longer closed when more than 80% of `MinSize` are available. See [Reducing the pool](#reducing-the-pool).

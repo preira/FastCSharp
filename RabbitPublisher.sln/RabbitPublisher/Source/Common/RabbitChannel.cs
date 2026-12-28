@@ -5,6 +5,11 @@ using RabbitMQ.Client;
 
 namespace FastCSharp.RabbitPublisher.Common;
 
+/// <summary>
+/// A channel lent by <see cref="IRabbitConnectionPool"/>. It must not be shared: RabbitMQ requires that only one task uses it at a time, 
+/// and the pool can't notice when several do, if they have the same owner. Borrow one for each task, and wait for everything 
+/// that was published before returning it.
+/// </summary>
 public interface IRabbitChannel : IAsyncDisposable
 {
     /// <summary>

@@ -3,7 +3,7 @@ namespace FastCSharp.Pool;
 public class PoolConfig
 {
     /// <summary>
-    /// Identifies the pool in the log.
+    /// Identifies the pool in the log of the statistics and in the health report.
     /// </summary>
     public string? Name { get; set; }
     /// <summary>

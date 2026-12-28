@@ -56,13 +56,37 @@ await publisher.ForExchange("ORDERS").PublishAsync(order);
 await publisher.ForExchange("ORDERS").ForRouting("order.new").PublishAsync(order);
 await publisher.ForExchange("INVOICES").ForQueue("INVOICES_QUEUE").PublishAsync(invoice);
 ```
-`ForExchange`, `ForRouting` and `ForQueue` don't change the publisher: they return another one, always for the same destination. Use the one that is returned. You may keep it and share it, even among threads.  
+`ForExchange`, `ForRouting` and `ForQueue` don't change the publisher: they return another one, always for the same destination. Use the one that is returned. You may keep it and share it, even among threads, during its scope. See [Sharing among threads](#sharing-among-threads).  
 
 Each entry in `Publishers` has its own connections, and may also set `Timeout` (10 seconds by default), `ClientName` and `Pool`. See [Connections and channels](#connections-and-channels).  
 
 Set `"GatherStats": true` in the `Pool` to gather statistics of the channels and write them to the log every day. Read them at any time by injecting the pool with the key of an exchange: `[FromKeyedServices("ORDERS")] IRabbitConnectionPool pool`. See [FastCSharp.Pool](https://github.com/preira/FastCSharp/blob/main/Pool.sln/Pool/README.md#statistics).  
 
 See [FastCSharp.RabbitCommon](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md) for the whole configuration: several clusters, several virtual hosts and other kinds of credentials, such as OAuth 2 tokens.  
+
+## Sharing among threads
+**Share the publisher, never a channel.** RabbitMQ [requires](https://www.rabbitmq.com/client-libraries/dotnet-api-guide#concurrency-channel-sharing) that a channel isn't used by several threads to publish at the same time. The publisher guarantees it: each call to `PublishAsync` uses a channel that no other call is using.  
+```csharp
+// Each message uses its own channel. The ones that find no channel available wait for one.
+await Task.WhenAll(orders.Select(order => publisher.PublishAsync(order)));
+
+// Better for many messages: a single channel, in order, and faster.
+await publisher.PublishAsync(orders);
+```
+With many simultaneous calls, some may wait longer than the `DefaultWaitTimeout` of the pool, and return `false`. Use a batch, limit how many run at the same time, or increase the pool.  
+
+You only have to care about channels if you borrow them yourself, with `IRabbitConnectionPool.GetChannelAsync`:  
+
+| Do | Avoid |
+|---|---|
+| Borrow a channel for each task: `await using var channel = await pool.GetChannelAsync(...)` | Using the same channel in several tasks, even if they have the same `owner`: **the pool doesn't notice it** |
+| Keep it in a local variable | Keeping it in a field or in a singleton |
+| `await` all that was published before returning it | Returning it with messages waiting for the confirmation: the next owner gets a channel that is still in use |
+| Return it before borrowing another one | Borrowing a second channel while holding the first: with the pool full, both tasks wait until the timeout |
+
+* It isn't about which thread it is: the code may go on in another one after an `await`. What matters is that only one flow of code uses the channel at a time.
+* That flow may publish several messages before waiting for their confirmations, one call after the other, as the publisher does with a batch.
+* Sharing a channel may seem to work, because the current version of the client sends one message at a time when the confirmations are enabled, as they are here. That isn't documented, so don't rely on it.
 
 ## Connections and channels
 A connection is shared by several channels. Each channel publishes one message, or one batch, at a time, to any exchange of the same entry in `Publishers`. All the settings are optional:  

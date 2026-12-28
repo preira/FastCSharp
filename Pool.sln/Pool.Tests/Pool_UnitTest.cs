@@ -795,6 +795,43 @@ public class Pool_UnitTest
         Assert.Equal(2, closed);
     }
 
+    private static AsyncPool<Item, Int> NewPool(int maxSize) => 
+        new(() => Task.FromResult(new Item(new Int())), TestLoggerFactory, new PoolConfig { MaxSize = maxSize });
+
+    [Fact]
+    public async Task TheOwnerCanNotUseWhatItReturned()
+    {
+        await using var pool = NewPool(1);
+        var item = await pool.BorrowAsync(this);
+        item.Value(this);
+        await item.DisposeAsync();
+        Assert.Throws<InvalidOperationException>(() => item.Value(this));
+        Assert.Throws<InvalidOperationException>(() => item.Value(null!));
+
+        Assert.Same(item, await pool.BorrowAsync(this));
+        item.Value(this);
+    }
+
+    [Fact]
+    public async Task TheOwnerIsAnObjectAndNotAThread()
+    {
+        await using var pool = NewPool(1);
+        var item = await pool.BorrowAsync(this);
+        var threads = new List<int>();
+        for (var i = 0; i < 3; i++)
+        {
+            // New threads, so that they are certainly different.
+            var thread = new Thread(() => { item.Value(this); lock (threads) threads.Add(Environment.CurrentManagedThreadId); });
+            thread.Start();
+            thread.Join();
+        }
+        Assert.Equal(3, threads.Count);
+
+        // Returned by another thread as well.
+        await Task.Factory.StartNew(() => item.DisposeAsync().AsTask(), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+        Assert.Same(item, await pool.BorrowAsync(new Owner()));
+    }
+
     private class SlowItem(Func<Task> close) : Individual<Int>(new Int())
     {
         protected override async ValueTask CloseValueAsync() => await close();

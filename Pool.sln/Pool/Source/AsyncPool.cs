@@ -29,6 +29,7 @@ where K : class, IDisposable
     private readonly List<Individual<K>> available;
     private readonly ConcurrentDictionary<int, WeakReference<Individual<K>>> inUse;
     private readonly ILogger logger;
+    private readonly string name;
 
     private bool disposed;
     private readonly PoolStats? stats;
@@ -79,6 +80,7 @@ where K : class, IDisposable
         IPoolShrinkStrategy? shrinkStrategy = null)
     {
         logger = loggerFactory.CreateLogger<AsyncPool<T, K>>();
+        name = poolConfig?.Name ?? GetType().Name;
 
         ArgumentNullException.ThrowIfNull(createIndividualAsync);
         IndividualFactoryAsync = createIndividualAsync;
@@ -358,6 +360,8 @@ where K : class, IDisposable
             isFromPool = !disposed && inUse.Remove(individual.Id, out _);
             // It was already returned: it may be available, or closing.
             if (!isFromPool && !disposed && !individual.IsLost) return true;
+            // From now on, whoever returned it can't use it.
+            individual.Owner = null;
 
             // To reduce the pool is up to the strategy: closing here would mean to create it again in the next request.
             isKept = isFromPool && !individual.IsLost && IsWorking(individual);
@@ -665,7 +669,6 @@ where K : class, IDisposable
 
                 int currentlyAvailable = available.Count;
                 int currentlyInUse = inUse.Count;
-                string name = GetType().Name;
                 HealthStatus status = HealthStatus.Healthy;
 
                 if (currentlyInUse >= MaxSize)
