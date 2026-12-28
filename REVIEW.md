@@ -10,7 +10,7 @@ As alterações ficam por commitar até serem revistas.
 - [x] 0. Visão geral
 - [x] 1. Base: 1.1 Common, 1.2 Observability
 - [x] 2. CircuitBreaker: 2.1 estados, 2.2 variantes, 2.3 estratégias, 2.4 configuração
-- [ ] 3. Pool: 3.1 contrato (feita), 3.2 empréstimo (feita), **3.3 devolução e fecho (em curso)**, 3.4 redução, 3.5 estatísticas
+- [ ] 3. Pool: 3.1 contrato (feita), 3.2 empréstimo (feita), 3.3 devolução e fecho (feita), **3.4 redução (em curso)**, 3.5 estatísticas
 - [ ] 4. RabbitCommon: 4.1 configuração, 4.2 ligação, 4.3 erros
 - [ ] 5. Publicação: 5.1 interface, 5.2 ligações, 5.3 canal, 5.4 publisher, 5.5 injeção
 - [ ] 6. Subscrição: 6.1 interface, 6.2 arranque e pausa, 6.3 ack e nack, 6.4 saúde, 6.5 injeção
@@ -42,6 +42,11 @@ As alterações ficam por commitar até serem revistas.
 | Ordem dos pedidos no Pool | Por ordem de chegada. Antes, quem devolvia e voltava a pedir passava à frente: com 50 tarefas e 5 objetos, 5 a 28 pedidos em cerca de 1350 esgotavam 1 s, e agora nenhum, com 160 ms de espera máxima. |
 | Criação presa no Pool | Os pedidos seguintes esperam por ela, em vez de começarem outra, para não sobrecarregar um recurso lento. A criação deve ter o seu próprio limite. Está no README. |
 | Contexto no Pool | A criação e o temporizador da redução correm sem o contexto do pedido que os iniciou. |
+| Fecho no Pool | Quem devolve um objeto avariado não espera que feche: fecha em segundo plano e só depois dá o lugar. O `DisposeAsync` espera por tudo o que está a fechar ou a ser criado, cada fase até ao `CloseTimeout`, e uma segunda chamada também espera. Os objetos em uso fecham quando forem devolvidos. |
+| Destinos verificados no publisher | São esquecidos quando o canal é marcado como avariado, e não ao fechar, que agora é em segundo plano: o pedido seguinte volta a verificar se o exchange existe. |
+| Objetos perdidos no Pool | O lugar de um objeto recolhido pelo GC só é dado depois de ele fechar. Antes, um timeout podia dá-lo mais cedo, e havia 6 abertos com máximo de 5. O mesmo para um objeto que se feche a si próprio e seja devolvido antes de acabar. |
+| Parte pública do Pool | `ReturnAsync` e `PurgeInUse` deixam de ser públicos: com o primeiro, devolvia-se a um pool um objeto de outro. `AsyncPool` é `sealed`, o que resolve o S3881. |
+| Memória e contexto no Pool | O temporizador das estatísticas também corre sem o contexto de quem criou o pool. `PoolLifetime_UnitTest.cs` verifica que tudo o que é criado é fechado, que o máximo nunca é passado e que não fica nada dos pedidos que terminaram. Um pool esquecido sem `Dispose` só é recolhido, e os seus objetos fechados, depois de reduzido ao mínimo; o temporizador das estatísticas dele fica em memória. Está no README. |
 | S3776 e S2139 em `AsyncPool.cs` | `BorrowAsync` dividido em partes. O erro de criação é registado uma só vez, por quem o trata. |
 | Pool de terceiros | Mantém-se o nosso. O da Microsoft não limita o número de objetos, e os outros com espera e limite são projetos pequenos. Nenhum junta o equilíbrio entre ligações e a redução que temos. |
 | Partilha de canais | O RabbitMQ exige que só uma tarefa de cada vez publique num canal. O publisher garante-o, com um canal por chamada. O Pool não impede que um dono partilhe o seu: os padrões a seguir e a evitar estão nos README do Pool e do RabbitPublisher. |
@@ -54,7 +59,6 @@ As alterações ficam por commitar até serem revistas.
 | 1.2 | `Summarize` não inclui as descrições, por isso não diz a razão do problema: acrescentar? |
 | 1.2 | `HealthReport` e `HealthStatus` têm os mesmos nomes que no ASP.NET Core, e não há ligação aos health checks dele |
 | 2.1 | O breaker usa `DateTime.UtcNow`: passar a `TimeProvider`, para não depender do acerto do relógio e para os testes não esperarem (anotado, para mais tarde) |
-| 3.3 | S3881 em `AsyncPool.cs` |
 | 3.5 | CA1873 em `PoolStatsLog.cs`: o `Flush` não pode depender do nível do log |
 | 3.5 | Métricas do .NET (`System.Diagnostics.Metrics`), para o OpenTelemetry: adiadas antes da revisão, a discutir com as estatísticas. O `IHealthCheck` ficou adiado na mesma altura. |
 | 5.1 | `PublishAsync` devolver um resultado com a razão, convertível para `bool`, que diga se a mensagem pode ter sido publicada |
@@ -91,3 +95,5 @@ As alterações ficam por commitar até serem revistas.
 | `aa57ed9` | Pool: quem devolve deixa de ser dono; nome na saúde; README com exemplo testado e com os padrões de partilha, também no do RabbitPublisher |
 | `1925e95` | Autor dos pacotes |
 | `a680237` | Pool: pedidos por ordem de chegada; arranque sem passar do máximo; criação sem o contexto do pedido; mensagem do timeout |
+| `deff23e` | Pool: avariados fecham em segundo plano; `DisposeAsync` espera por tudo; lugares só dados depois de fechar; contexto das estatísticas. Publisher: destino verificado logo após uma avaria |
+| `c944764` | Teste do circuito com mais tempo para máquinas carregadas |
