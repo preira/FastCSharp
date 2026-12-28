@@ -11,7 +11,7 @@ As alterações ficam por commitar até serem revistas.
 - [x] 1. Base: 1.1 Common, 1.2 Observability
 - [x] 2. CircuitBreaker: 2.1 estados, 2.2 variantes, 2.3 estratégias, 2.4 configuração
 - [x] 3. Pool: 3.1 contrato, 3.2 empréstimo, 3.3 devolução e fecho, 3.4 redução, 3.5 estatísticas
-- [ ] 4. RabbitCommon: 4.1 configuração, 4.2 ligação, 4.3 erros
+- [ ] 4. RabbitCommon: 4.1 configuração (feita), **4.2 ligação (em curso)**, 4.3 erros
 - [ ] 5. Publicação: 5.1 interface, 5.2 ligações, 5.3 canal, 5.4 publisher, 5.5 injeção
 - [ ] 6. Subscrição: 6.1 interface, 6.2 arranque e pausa, 6.3 ack e nack, 6.4 saúde, 6.5 injeção
 - [ ] 7. Testes de integração e balanço
@@ -54,6 +54,10 @@ As alterações ficam por commitar até serem revistas.
 | Partilha de canais | O RabbitMQ exige que só uma tarefa de cada vez publique num canal. O publisher garante-o, com um canal por chamada. O Pool não impede que um dono partilhe o seu: os padrões a seguir e a evitar estão nos README do Pool e do RabbitPublisher. |
 | CA1816 em `Individual.cs` | Suprimido no código: `DisposeAsync` devolve o objeto ao pool, e sem finalizador não se dava por ele perdido. O S3971 resolveu-se tirando a chamada, que era só uma otimização. |
 | S3415 em `RabbitConfig_UnitTest.cs` | Falso positivo: trocar os argumentos faz falhar os 5 casos. Falta marcá-lo no SonarCloud. |
+| Configuração do RabbitMQ | Definições desconhecidas, valores inválidos e dados em falta lançam uma exceção que diz o que corrigir. Antes, um valor inválido apagava a entrada inteira, sem aviso. O conteúdo de `Options` é livre. |
+| TLS | `Ssl` na ligação, com a porta 5671 e o nome do servidor por omissão. Antes, com `HostName`, era ignorado e a ligação não era cifrada. |
+| `Type` do exchange | Obsoleto, mas aceite. Desde outubro de 2023 (`4d0dc2a`) que nenhum código o usa: o tipo é da topologia. |
+| `PrefetchSize` | Removido: o RabbitMQ não o suporta. |
 
 ## Por discutir
 | Inspeção | Tema |
@@ -72,6 +76,7 @@ As alterações ficam por commitar até serem revistas.
 | 6.2, 6.3 | Desligar ordeiramente: o `Dispose` do subscriber espera até 5 s pelo callback em curso, mas o ack dele perde-se e a mensagem é entregue outra vez. Com `UnSubscribeAsync`, esperar e só depois `Dispose`, o ack é feito. O callback também não recebe nenhum `CancellationToken`. |
 | 6.2 | O `UnSubscribeAsync` e o `ResetAsync` usam o canal enquanto um callback pode estar a fazer o ack no mesmo canal: confirmar se há exclusão mútua, como o RabbitMQ pede |
 | 6.3 | S6667 no log do circuito aberto; `MessageId` sempre vazio nos logs |
+| 7 | Teste de integração com uma ligação TLS completa: o broker de testes não tem certificado. Os unitários só confirmam a porta, o nome do servidor e que a ligação começa cifrada |
 
 ## Depois da revisão
 | Tema | O quê |
@@ -106,3 +111,4 @@ As alterações ficam por commitar até serem revistas.
 | `fe355d8` | Pool: a redução fecha primeiro os que seriam emprestados em último e para se a carga subir; erros da estratégia dizem o que corrigir |
 | `7ce4ddd` | Circuito: o erro de um tipo desconhecido diz os nomes válidos |
 | `6c18633` | Pool: estatísticas guardadas com o log desligado, perdidos contados um a um, tamanho certo após uma criação falhada; saúde com o que está em uso, livre, a ser criado e a fechar |
+| `db34c66` | RabbitMQ: TLS; a configuração errada é rejeitada com o que corrigir; `PrefetchSize` removido e `Type` obsoleto |
