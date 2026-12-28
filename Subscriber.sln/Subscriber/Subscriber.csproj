@@ -7,7 +7,7 @@
     <PackageId>FastCSharp.Subscriber</PackageId>
     <version>4.0.0</version>
 
-    <Author>João Pereira</Author>
+    <Authors>João Pereira</Authors>
     <AssemblyName>FastCSharp.Subscriber</AssemblyName>
 
     <Description>Package containing Message Queue Subscriber SDK.</Description>

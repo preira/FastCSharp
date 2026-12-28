@@ -7,7 +7,7 @@
     <PackageId>FastCSharp.RabbitSubscriber</PackageId>
     <version>4.0.0</version>
 
-    <Author>João Pereira</Author>
+    <Authors>João Pereira</Authors>
     <AssemblyName>FastCSharp.RabbitSubscriber</AssemblyName>
 
     <Description>Package containing RabbitMQ simplified Subscriber.</Description>

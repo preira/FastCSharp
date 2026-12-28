@@ -7,7 +7,7 @@
     <PackageId>FastCSharp.RabbitCommon</PackageId>
     <version>3.0.0</version>
 
-    <Author>João Pereira</Author>
+    <Authors>João Pereira</Authors>
     <AssemblyName>FastCSharp.RabbitCommon</AssemblyName>
 
     <Description>Package shared assets for RabbitPublisher and RabbitSubscriber.</Description>

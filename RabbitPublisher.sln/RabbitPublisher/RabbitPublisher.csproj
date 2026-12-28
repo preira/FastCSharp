@@ -7,7 +7,7 @@
     <PackageId>FastCSharp.RabbitPublisher</PackageId>
     <version>3.0.0</version>
 
-    <Author>João Pereira</Author>
+    <Authors>João Pereira</Authors>
     <AssemblyName>FastCSharp.RabbitPublisher</AssemblyName>
 
     <Description>Package containing RabbitMQ simplified Publisher.</Description>
