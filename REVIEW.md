@@ -10,7 +10,7 @@ As alterações ficam por commitar até serem revistas.
 - [x] 0. Visão geral
 - [x] 1. Base: 1.1 Common, 1.2 Observability
 - [x] 2. CircuitBreaker: 2.1 estados, 2.2 variantes, 2.3 estratégias, 2.4 configuração
-- [ ] 3. Pool: 3.1 contrato (feita), 3.2 empréstimo (feita), 3.3 devolução e fecho (feita), 3.4 redução (feita), **3.5 estatísticas (em curso)**
+- [x] 3. Pool: 3.1 contrato, 3.2 empréstimo, 3.3 devolução e fecho, 3.4 redução, 3.5 estatísticas
 - [ ] 4. RabbitCommon: 4.1 configuração, 4.2 ligação, 4.3 erros
 - [ ] 5. Publicação: 5.1 interface, 5.2 ligações, 5.3 canal, 5.4 publisher, 5.5 injeção
 - [ ] 6. Subscrição: 6.1 interface, 6.2 arranque e pausa, 6.3 ack e nack, 6.4 saúde, 6.5 injeção
@@ -46,6 +46,7 @@ As alterações ficam por commitar até serem revistas.
 | Destinos verificados no publisher | São esquecidos quando o canal é marcado como avariado, e não ao fechar, que agora é em segundo plano: o pedido seguinte volta a verificar se o exchange existe. |
 | Objetos perdidos no Pool | O lugar de um objeto recolhido pelo GC só é dado depois de ele fechar. Antes, um timeout podia dá-lo mais cedo, e havia 6 abertos com máximo de 5. O mesmo para um objeto que se feche a si próprio e seja devolvido antes de acabar. |
 | Redução do Pool | Fecha primeiro os que seriam emprestados em último, e para se a carga subir entretanto. Os avariados disponíveis só são procurados acima do `MinSize`, que é o limite da redução e não uma garantia: se todos avariarem, o pool pode ficar vazio até aos pedidos seguintes. Está no README. |
+| Estatísticas do Pool | Com o nível do log desligado não se escreve nem se limpa: a linha seguinte traz tudo, o que também resolve o CA1873. Os perdidos contam-se um a um, e uma criação falhada acerta o tamanho. A saúde diz quantos estão em uso, livres, a ser criados e a fechar. |
 | Parte pública do Pool | `ReturnAsync` e `PurgeInUse` deixam de ser públicos: com o primeiro, devolvia-se a um pool um objeto de outro. `AsyncPool` é `sealed`, o que resolve o S3881. |
 | Memória e contexto no Pool | O temporizador das estatísticas também corre sem o contexto de quem criou o pool. `PoolLifetime_UnitTest.cs` verifica que tudo o que é criado é fechado, que o máximo nunca é passado e que não fica nada dos pedidos que terminaram. Um pool esquecido sem `Dispose` só é recolhido, e os seus objetos fechados, depois de reduzido ao mínimo; o temporizador das estatísticas dele fica em memória. Está no README. |
 | S3776 e S2139 em `AsyncPool.cs` | `BorrowAsync` dividido em partes. O erro de criação é registado uma só vez, por quem o trata. |
@@ -60,8 +61,6 @@ As alterações ficam por commitar até serem revistas.
 | 1.2 | `Summarize` não inclui as descrições, por isso não diz a razão do problema: acrescentar? |
 | 1.2 | `HealthReport` e `HealthStatus` têm os mesmos nomes que no ASP.NET Core, e não há ligação aos health checks dele |
 | 2.1 | O breaker usa `DateTime.UtcNow`: passar a `TimeProvider`, para não depender do acerto do relógio e para os testes não esperarem (anotado, para mais tarde) |
-| 3.5 | CA1873 em `PoolStatsLog.cs`: o `Flush` não pode depender do nível do log |
-| 3.5 | Métricas do .NET (`System.Diagnostics.Metrics`), para o OpenTelemetry: adiadas antes da revisão, a discutir com as estatísticas. O `IHealthCheck` ficou adiado na mesma altura. |
 | 5.1 | `PublishAsync` devolver um resultado com a razão, convertível para `bool`, que diga se a mensagem pode ter sido publicada |
 | 5.1 | `CancellationToken` no `BorrowAsync` e no `PublishAsync`: decidir antes de publicar, porque muda as interfaces |
 | 5.1 | O pacote Publisher referencia o Pool sem o usar |
@@ -73,6 +72,12 @@ As alterações ficam por commitar até serem revistas.
 | 6.2, 6.3 | Desligar ordeiramente: o `Dispose` do subscriber espera até 5 s pelo callback em curso, mas o ack dele perde-se e a mensagem é entregue outra vez. Com `UnSubscribeAsync`, esperar e só depois `Dispose`, o ack é feito. O callback também não recebe nenhum `CancellationToken`. |
 | 6.2 | O `UnSubscribeAsync` e o `ResetAsync` usam o canal enquanto um callback pode estar a fazer o ack no mesmo canal: confirmar se há exclusão mútua, como o RabbitMQ pede |
 | 6.3 | S6667 no log do circuito aberto; `MessageId` sempre vazio nos logs |
+
+## Depois da revisão
+| Tema | O quê |
+|---|---|
+| Métricas (`System.Diagnostics.Metrics`), para o OpenTelemetry | Num trabalho próprio, só a acrescentar, com nomes coerentes entre o Pool, o publisher e o subscriber, e que sirvam para o Kafka. No Pool: em uso, livres e máximo; pedidos à espera; tempos de espera, de criação e de uso; timeouts, erros de criação e perdidos. As estatísticas atuais mantêm-se. |
+| `IHealthCheck` do ASP.NET Core | Adiado antes da revisão, na mesma altura que as métricas. |
 
 ## Feito
 | Commit | O quê |
@@ -100,3 +105,4 @@ As alterações ficam por commitar até serem revistas.
 | `c944764` | Teste do circuito com mais tempo para máquinas carregadas |
 | `fe355d8` | Pool: a redução fecha primeiro os que seriam emprestados em último e para se a carga subir; erros da estratégia dizem o que corrigir |
 | `7ce4ddd` | Circuito: o erro de um tipo desconhecido diz os nomes válidos |
+| `6c18633` | Pool: estatísticas guardadas com o log desligado, perdidos contados um a um, tamanho certo após uma criação falhada; saúde com o que está em uso, livre, a ser criado e a fechar |
