@@ -21,7 +21,7 @@ public class RabbitConfigTests
           "CLOUD": { "Hosts": [ { "HostName": "node-1" }, { "HostName": "node-2" } ], "Credential": "cloud-token" }
         },
         "Publishers": [
-          { "Connection": "MAIN", "VHost": "sales", "Pool": { "MaxChannels": 7 }, "Exchanges": { "ORDERS": { "Name": "orders", "RoutingKeys": [ "new" ] } } },
+          { "Connection": "MAIN", "VHost": "sales", "Exchanges": { "ORDERS": { "Name": "orders", "RoutingKeys": [ "new" ] } } },
           { "Connection": "MAIN", "VHost": "billing", "Pool": { "MaxChannels": 3 }, "Timeout": "00:00:03", "Exchanges": { "INVOICES": { "Name": "invoices" } } }
         ],
         "Subscribers": [
@@ -55,6 +55,8 @@ public class RabbitConfigTests
         Assert.Equal(("main-host", 5673, "sales", "user", "pass"), (sales.HostName, sales.Port, sales.VirtualHost, sales.UserName, sales.Password));
         Assert.Equal(("main-host", "billing"), (billing.HostName, billing.VirtualHost));
         Assert.Equal(7, sales.RequestedChannelMax);
+        Assert.Equal(7, connector.ChannelMax(config.Publishers[0]));
+        Assert.Null(connector.ChannelMax(config.Subscribers[0]));
         Assert.True(sales.AutomaticRecoveryEnabled);
         Assert.Equal(TimeSpan.FromSeconds(10), config.Publishers[0].Timeout);
         Assert.Equal(TimeSpan.FromSeconds(3), config.Publishers[1].Timeout);
@@ -106,8 +108,10 @@ public class RabbitConfigTests
     [InlineData("\"00:00:03\"", "\"00:00:00\"", "INVOICES")]
     [InlineData("\"00:00:03\"", "\"-00:00:03\"", "INVOICES")]
     [InlineData("\"00:00:03\"", "\"30\"", "hh:mm:ss")]
-    [InlineData("\"MaxChannels\": 7", "\"MaxChannels\": 8", "ChannelMax of 'MAIN' is 7")]
-    [InlineData("\"MaxChannels\": 7", "", "may open 10 channels")]
+    [InlineData("\"ChannelMax\": 7", "\"Heartbeat\": \"-00:00:10\"", "Heartbeat")]
+    [InlineData("\"ChannelMax\": 7", "\"Heartbeat\": \"60\"", "hh:mm:ss")]
+    [InlineData("\"ChannelMax\": 7", "\"NetworkRecoveryInterval\": \"5\"", "hh:mm:ss")]
+    [InlineData("\"ChannelMax\": 7", "\"NetworkRecoveryInterval\": \"00:00:00\"", "NetworkRecoveryInterval")]
     public void InconsistentConfigurationThrows(string valid, string invalid, string message)
     {
         Assert.Contains(valid, Json);
@@ -184,6 +188,40 @@ public class RabbitConfigTests
         connection.Verify(c => c.UpdateSecretAsync("token-1", It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
         connection.Verify(c => c.UpdateSecretAsync("token-2", It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
 
+        await connection.RaiseAsync(c => c.ConnectionShutdownAsync += null, connection.Object, new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "closed"));
+        await renewal.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task AFailedRenewalIsTriedAgainBeforeTheCredentialsExpire()
+    {
+        var count = 0;
+        var provider = new Mock<ICredentialsProvider>();
+        provider.Setup(p => p.GetCredentialsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => ++count == 2 ? throw new IOException("identity provider down") : new Credentials("token", "", $"token-{count}", TimeSpan.FromSeconds(6)));
+        var renewed = new TaskCompletionSource();
+        var connection = new Mock<IConnection>();
+        connection.Setup(c => c.UpdateSecretAsync("token-3", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback(() => renewed.TrySetResult()).Returns(Task.CompletedTask);
+
+        using var services = Services(Json, provider.Object);
+        _ = services.GetRequiredService<RabbitConnector>().RenewCredentialsAsync(connection.Object, provider.Object, automaticRecovery: false);
+        await renewed.Task.WaitAsync(TimeSpan.FromSeconds(5.9));
+        await connection.RaiseAsync(c => c.ConnectionShutdownAsync += null, connection.Object, new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "closed"));
+    }
+
+    [Fact]
+    public async Task CredentialsWithALongValidityDoNotFail()
+    {
+        var provider = new Mock<ICredentialsProvider>();
+        provider.Setup(p => p.GetCredentialsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new Credentials("token", "", "token", TimeSpan.FromDays(365)));
+        provider.Setup(p => p.Name).Throws(new InvalidOperationException("Only used to log an error"));
+        var connection = new Mock<IConnection>();
+
+        using var services = Services(Json, provider.Object);
+        var renewal = services.GetRequiredService<RabbitConnector>().RenewCredentialsAsync(connection.Object, provider.Object, automaticRecovery: false);
+        await Task.Delay(200);
+        Assert.False(renewal.IsCompleted);
         await connection.RaiseAsync(c => c.ConnectionShutdownAsync += null, connection.Object, new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "closed"));
         await renewal.WaitAsync(TimeSpan.FromSeconds(10));
     }

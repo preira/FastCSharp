@@ -7,6 +7,13 @@ using System.Text.Json;
 
 namespace FastCSharp.RabbitPublisher.Common;
 
+/// <summary>
+/// How to open the connections, and what they are capable of.
+/// </summary>
+/// <param name="IsRecoverable">Whether they recover by themselves when they are lost.</param>
+/// <param name="ChannelMax">How many channels each one may have, according to its configuration. Null if there is no limit.</param>
+internal sealed record RabbitConnectionSource(Func<Task<IConnection>> ConnectAsync, bool IsRecoverable, int? ChannelMax = null);
+
 internal sealed class RabbitConnectionPool : IRabbitConnectionPool
 {
     static private int instanceCount = 0;
@@ -23,16 +30,16 @@ internal sealed class RabbitConnectionPool : IRabbitConnectionPool
     internal int Channels => channels.Count;
 
     public RabbitConnectionPool(string name, RabbitPublisherConfig config, RabbitConnector connector, ILoggerFactory loggerFactory, IServiceProvider services)
-        : this(name, config.Pool ?? new(), () => ConnectAsync(config, connector, loggerFactory), connector.IsRecoverable(config), loggerFactory, 
-            (config.Pool?.Shrink ?? new()).NewStrategy(services))
+        : this(name, config.Pool ?? new(), 
+            new(() => ConnectAsync(config, connector, loggerFactory), connector.IsRecoverable(config), connector.ChannelMax(config)), 
+            loggerFactory, (config.Pool?.Shrink ?? new()).NewStrategy(services))
     {
     }
 
     internal RabbitConnectionPool(
         string name, 
         RabbitPoolConfig config, 
-        Func<Task<IConnection>> connect, 
-        bool isRecoverable, 
+        RabbitConnectionSource source, 
         ILoggerFactory loggerFactory, 
         IPoolShrinkStrategy? strategy = null,
         TimeProvider? timeProvider = null)
@@ -45,7 +52,13 @@ internal sealed class RabbitConnectionPool : IRabbitConnectionPool
         closeTimeout = config.CloseTimeout ?? TimeSpan.FromSeconds(10);
 
         var logger = loggerFactory.CreateLogger<RabbitConnectionPool>();
-        connections = new RabbitConnections(connect, isRecoverable, minSize, maxSize, maxChannels, strategy ?? (config.Shrink ?? new()).NewStrategy(), logger);
+        if (maxChannels > source.ChannelMax)
+        {
+            logger.LogWarning("The connections of '{Name}' will have up to {ChannelMax} channels, which is the ChannelMax of the connection, instead of the {MaxChannels} of MaxChannels.", 
+                name, source.ChannelMax, maxChannels);
+            maxChannels = (int)source.ChannelMax;
+        }
+        connections = new RabbitConnections(source.ConnectAsync, source.IsRecoverable, minSize, maxSize, maxChannels, strategy ?? (config.Shrink ?? new()).NewStrategy(), logger);
         channels = new AsyncPool<RabbitChannel, IChannel>(
             () => RabbitChannel.CreateAsync(connections, logger),
             loggerFactory,

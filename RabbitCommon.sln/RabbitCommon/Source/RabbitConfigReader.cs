@@ -24,7 +24,7 @@ internal static class RabbitConfigReader
             // The outer ones don't tell which value it is.
             Exception cause = e;
             while (cause.InnerException is InvalidOperationException inner) cause = inner;
-            throw Error($"{cause.Message} Write the durations as hh:mm:ss, e.g. 00:00:05 for 5 seconds.", e);
+            throw Error($"{cause.Message} {RabbitConfig.DurationFormat}", e);
         }
         foreach (var (name, connection) in config.Connections) ReadHosts(connection, section.GetSection($"{nameof(RabbitConfig.Connections)}:{name}"));
         return config.Validate();

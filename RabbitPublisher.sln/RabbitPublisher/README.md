@@ -96,7 +96,7 @@ A connection is shared by several channels. Each channel publishes one message, 
 | Setting | |
 |---|---|
 | `MinSize`, `MaxSize` | How many connections to keep, 1 by default, and how many there may be at most, 5 by default |
-| `MaxChannels` | How many channels each connection may have, 10 by default. It must not be higher than the `channel_max` of the broker |
+| `MaxChannels` | How many channels each connection may have, 10 by default. If the `ChannelMax` of the connection is lower, it applies instead and a warning is logged. It must not be higher than the `channel_max` of the broker |
 | `DefaultWaitTimeout`, `CloseTimeout`, `Initialize`, `Shrink`, `GatherStats`, `StatsLog` | See [FastCSharp.Pool](https://github.com/preira/FastCSharp/blob/main/Pool.sln/Pool/README.md#configuration) |
 
 So by default up to 50 messages, or batches, are published at the same time.  

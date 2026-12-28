@@ -38,11 +38,11 @@ public class RabbitConnectionPoolTests
         async Task<IConnection> Wait() { await connecting(); return connection.Object; }
     }
 
-    private RabbitConnectionPool NewPool(int max, int maxChannels, int min = 1, bool isRecoverable = true, PoolShrinkConfig? shrink = null, TimeSpan? closeTimeout = null, bool isEager = false) => new(
+    private RabbitConnectionPool NewPool(int max, int maxChannels, int min = 1, bool isRecoverable = true, PoolShrinkConfig? shrink = null, TimeSpan? closeTimeout = null, bool isEager = false, int? channelMax = null) => new(
         "test", new RabbitPoolConfig { Initialize = isEager, MinSize = min, MaxSize = max, MaxChannels = maxChannels, Shrink = shrink ?? new() { Strategy = "Unused" }, CloseTimeout = closeTimeout,
             // The first mocks take long to create in a busy machine.
             DefaultWaitTimeout = TimeSpan.FromSeconds(10) }, 
-        Connect, isRecoverable, NullLoggerFactory.Instance, timeProvider: time);
+        new(Connect, isRecoverable, channelMax), NullLoggerFactory.Instance, timeProvider: time);
 
     private static async Task<List<IRabbitChannel>> Use(RabbitConnectionPool pool, int count)
     {
@@ -73,6 +73,18 @@ public class RabbitConnectionPoolTests
     }
 
     private static void VerifyClosed(Mock<IConnection> connection, Times times) => connection.Verify(c => c.DisposeAsync(), times);
+
+    [Theory]
+    [InlineData(2, 2)]
+    [InlineData(10, 1)]
+    [InlineData(null, 1)]
+    public async Task TheChannelMaxOfTheConnectionLimitsTheChannels(int? channelMax, int expectedConnections)
+    {
+        await using var pool = NewPool(max: 3, maxChannels: 4, channelMax: channelMax);
+        var used = await Use(pool, 4);
+        Assert.Equal((expectedConnections, 4), (pool.Connections, pool.Channels));
+        await Return(used);
+    }
 
     [Fact]
     public async Task AConnectionIsOnlyOpenedWhenTheOthersAreFull()
@@ -276,14 +288,14 @@ public class RabbitConnectionPoolTests
     [Fact]
     public async Task TheCheckOfADestinationHasATimeout()
     {
-        await using var pool = new RabbitConnectionPool("test", new() { DefaultWaitTimeout = TimeSpan.FromMilliseconds(100) }, async () =>
+        await using var pool = new RabbitConnectionPool("test", new() { DefaultWaitTimeout = TimeSpan.FromMilliseconds(100) }, new(async () =>
         {
             var connection = Mock.Get(await Connect());
             var channel = new Mock<IChannel>();
             channel.Setup(c => c.ExchangeDeclarePassiveAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).Returns((string _, CancellationToken token) => Task.Delay(-1, token));
             connection.Setup(c => c.CreateChannelAsync(It.IsAny<CreateChannelOptions>(), It.IsAny<CancellationToken>())).ReturnsAsync(channel.Object);
             return connection.Object;
-        }, true, NullLoggerFactory.Instance);
+        }, true), NullLoggerFactory.Instance);
         await Assert.ThrowsAsync<TimeoutException>(() => pool.GetChannelAsync(this, "ex")).WaitAsync(Limit);
     }
 
@@ -328,7 +340,7 @@ public class RabbitConnectionPoolTests
     [Fact]
     public async Task InitializeOpensTheMinimum()
     {
-        await using var pool = new RabbitConnectionPool("test", new() { MinSize = 3, Initialize = true }, Connect, true, NullLoggerFactory.Instance);
+        await using var pool = new RabbitConnectionPool("test", new() { MinSize = 3, Initialize = true }, new(Connect, true), NullLoggerFactory.Instance);
         for (var i = 0; i < 50 && connections.Count < 3; i++) await Task.Delay(20);
         Assert.Equal(3, connections.Count);
         await Return(await Use(pool, 1));
@@ -414,7 +426,7 @@ public class RabbitConnectionPoolTests
     [InlineData(0, 0)]
     [InlineData(1, 0)]
     public void InvalidLimitsThrow(int max, int maxChannels) =>
-        Assert.Throws<ArgumentException>(() => new RabbitConnectionPool("test", new() { MinSize = 0, MaxSize = max, MaxChannels = maxChannels }, Connect, true, NullLoggerFactory.Instance));
+        Assert.Throws<ArgumentException>(() => new RabbitConnectionPool("test", new() { MinSize = 0, MaxSize = max, MaxChannels = maxChannels }, new(Connect, true), NullLoggerFactory.Instance));
 
     [Fact]
     public async Task NoChannelIsInterruptedWhileThePoolGrowsAndShrinks()

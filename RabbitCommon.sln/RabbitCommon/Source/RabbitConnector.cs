@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using FastCSharp.Exceptions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -12,6 +13,8 @@ namespace FastCSharp.RabbitCommon;
 public sealed class RabbitConnector
 {
     private static readonly TimeSpan RenewalRetryInterval = TimeSpan.FromSeconds(30);
+    // A delay has a limit, and renewing sooner does no harm.
+    private static readonly TimeSpan MaxRenewalInterval = TimeSpan.FromDays(1);
     private readonly RabbitConfig config;
     private readonly Dictionary<string, ICredentialsProvider> credentials = new();
     private readonly ILogger logger;
@@ -27,7 +30,16 @@ public sealed class RabbitConnector
         }
     }
 
-    public async Task<IConnection> ConnectAsync(RabbitClientConfig client, string clientName)
+    /// <summary>
+    /// The connection may outlive whoever opens it, so it doesn't keep their context: the scope of the log, the trace and everything else in an AsyncLocal.
+    /// </summary>
+    public Task<IConnection> ConnectAsync(RabbitClientConfig client, string clientName)
+    {
+        if (ExecutionContext.IsFlowSuppressed()) return Task.Run(() => OpenAsync(client, clientName));
+        using (ExecutionContext.SuppressFlow()) return Task.Run(() => OpenAsync(client, clientName));
+    }
+
+    private async Task<IConnection> OpenAsync(RabbitClientConfig client, string clientName)
     {
         var factory = NewConnectionFactory(client, clientName);
         var connection = await factory.CreateConnectionAsync();
@@ -42,6 +54,11 @@ public sealed class RabbitConnector
     /// Whether the connections of this client recover by themselves when they are lost.
     /// </summary>
     public bool IsRecoverable(RabbitClientConfig client) => config.Connections[client.Connection!].AutomaticRecoveryEnabled;
+
+    /// <summary>
+    /// How many channels each connection of this client may have, according to its configuration. Null if there is no limit.
+    /// </summary>
+    public int? ChannelMax(RabbitClientConfig client) => config.Connections[client.Connection!].ChannelMax is > 0 and var max ? max : null;
 
     internal ConnectionFactory NewConnectionFactory(RabbitClientConfig client, string clientName)
     {
@@ -82,6 +99,8 @@ public sealed class RabbitConnector
         };
 
         TimeSpan? wait = null;
+        long received = 0;
+        TimeSpan? validity = null;
         while (true)
         {
             try
@@ -91,7 +110,8 @@ public sealed class RabbitConnector
                 // The first credentials were already used for opening the connection.
                 if (wait != null) await connection.UpdateSecretAsync(current.Password, "Credentials renewed", closed.Token);
                 if (current.ValidUntil == null) return;
-                wait = current.ValidUntil * 2 / 3;
+                (validity, received) = (current.ValidUntil, Stopwatch.GetTimestamp());
+                wait = Min((TimeSpan)validity * 2 / 3, MaxRenewalInterval);
             }
             catch (Exception e) when (e is ObjectDisposedException || closed.IsCancellationRequested)
             {
@@ -99,11 +119,20 @@ public sealed class RabbitConnector
             }
             catch (Exception e)
             {
-                logger.LogError(e, "Could not renew the credentials '{Name}'. Retrying in {Interval}.", provider.Name, RenewalRetryInterval);
-                wait = RenewalRetryInterval;
+                wait = RetryInterval(validity - Stopwatch.GetElapsedTime(received));
+                logger.LogError(e, "Could not renew the credentials '{Name}'. Retrying in {Interval}.", provider.Name, wait);
             }
         }
     }
+
+    /// <summary>
+    /// There must be time for several attempts before the credentials expire. After that the connection was already lost, so there is no hurry.
+    /// </summary>
+    private static TimeSpan RetryInterval(TimeSpan? remaining) => 
+        remaining > TimeSpan.Zero ? Min(RenewalRetryInterval, Max((TimeSpan)remaining / 4, TimeSpan.FromSeconds(1))) : RenewalRetryInterval;
+
+    private static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
+    private static TimeSpan Max(TimeSpan a, TimeSpan b) => a > b ? a : b;
 
     private static void Cancel(CancellationTokenSource source)
     {

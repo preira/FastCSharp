@@ -11,6 +11,9 @@ namespace FastCSharp.RabbitCommon;
 /// </summary>
 public class RabbitConfig
 {
+    internal const string DurationFormat = "Write the durations as hh:mm:ss, e.g. 00:00:05 for 5 seconds.";
+    private static readonly TimeSpan MaxInterval = TimeSpan.FromHours(1);
+
     public Dictionary<string, RabbitConnectionConfig> Connections { get; set; } = new();
     public List<RabbitPublisherConfig> Publishers { get; set; } = new();
     public List<RabbitSubscriberConfig> Subscribers { get; set; } = new();
@@ -27,6 +30,10 @@ public class RabbitConfig
                 $"Connection '{name}' must have either a Credential or a UserName and Password, not both.");
             Ensure((connection.UserName == null) == (connection.Password == null), 
                 $"Connection '{name}' must have both a UserName and a Password. If the password comes from another source, such as an environment variable, it is missing there.");
+            Ensure(connection.Heartbeat == null || (connection.Heartbeat >= TimeSpan.Zero && connection.Heartbeat <= MaxInterval),
+                $"The Heartbeat '{connection.Heartbeat}' of the connection '{name}' must be from 0, which leaves it up to the broker, to 1 hour. {DurationFormat}");
+            Ensure(connection.NetworkRecoveryInterval == null || (connection.NetworkRecoveryInterval > TimeSpan.Zero && connection.NetworkRecoveryInterval <= MaxInterval),
+                $"The NetworkRecoveryInterval '{connection.NetworkRecoveryInterval}' of the connection '{name}' must be positive and up to 1 hour. {DurationFormat}");
         }
 
         foreach (var connection in Publishers.Concat<RabbitClientConfig>(Subscribers).Select(client => client.Connection))
@@ -35,24 +42,15 @@ public class RabbitConfig
                 $"There is a publisher or subscriber using the connection '{connection}', which is not in Connections.");
         }
 
-        foreach (var publisher in Publishers) Validate(publisher);
+        foreach (var publisher in Publishers)
+        {
+            Ensure(publisher.Timeout > TimeSpan.Zero && publisher.Timeout.TotalMilliseconds < int.MaxValue,
+                $"The Timeout '{publisher.Timeout}' of the publisher of '{string.Join(", ", publisher.Exchanges.Keys)}' must be positive and less than 24 days. {DurationFormat}");
+        }
 
         ValidateNames("Exchange", Publishers.SelectMany(p => p.Exchanges).Select(e => (e.Key, e.Value?.Name)));
         ValidateNames("Queue", Subscribers.SelectMany(s => s.Queues).Select(q => (q.Key, q.Value?.Name)));
         return this;
-    }
-
-    private void Validate(RabbitPublisherConfig publisher)
-    {
-        var exchanges = string.Join(", ", publisher.Exchanges.Keys);
-        Ensure(publisher.Timeout > TimeSpan.Zero && publisher.Timeout.TotalMilliseconds < int.MaxValue,
-            $"The Timeout '{publisher.Timeout}' of the publisher of '{exchanges}' must be positive and less than 24 days. Write it as hh:mm:ss, e.g. 00:00:10 for 10 seconds.");
-
-        var maxChannels = publisher.Pool?.MaxChannels ?? RabbitPoolConfig.DefaultMaxChannels;
-        // 0 means that there is no limit.
-        var channelMax = Connections[publisher.Connection!].ChannelMax ?? 0;
-        Ensure(channelMax == 0 || maxChannels <= channelMax,
-            $"The publisher of '{exchanges}' may open {maxChannels} channels in each connection, but the ChannelMax of '{publisher.Connection}' is {channelMax}. Set MaxChannels, in its Pool, up to that value.");
     }
 
     private static void ValidateNames(string kind, IEnumerable<(string Key, string? Name)> items)
@@ -100,13 +98,23 @@ public class RabbitConnectionConfig
     /// </summary>
     public string? Credential { get; set; }
 
+    /// <summary>
+    /// How long without news from the broker until the connection is considered lost, 60 seconds by default. 
+    /// The lowest between this and the one of the broker applies. With 0, it is the one of the broker.
+    /// </summary>
     /// <seealso href="https://www.rabbitmq.com/heartbeats.html"/>
     public TimeSpan? Heartbeat { get; set; }
+    /// <summary>
+    /// How long to wait between attempts to recover a lost connection, 5 seconds by default.
+    /// </summary>
     public TimeSpan? NetworkRecoveryInterval { get; set; }
     /// <summary>
     /// Whether publishers and subscribers recover by themselves when the connection is lost. Enabled by default.
     /// </summary>
     public bool AutomaticRecoveryEnabled { get; set; } = true;
+    /// <summary>
+    /// The maximum number of channels in each connection, 0 if unlimited. It also limits the MaxChannels of the publishers.
+    /// </summary>
     /// <seealso href="https://www.rabbitmq.com/channels.html"/>
     public ushort? ChannelMax { get; set; }
 }

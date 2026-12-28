@@ -69,10 +69,12 @@ using RabbitMQ.Client.OAuth2;
 var client = await new OAuth2ClientBuilder("client-id", "client-secret", new Uri("https://idp.example.com/token")).BuildAsync();
 builder.Services.AddKeyedSingleton<ICredentialsProvider>("cloud-token", new OAuth2ClientCredentialsProvider("cloud-token", client));
 ```
-Credentials with an expiration are renewed while the connection is open.  
+Credentials with an expiration are renewed while the connection is open, after two thirds of their validity and at least once a day. If that fails, the error is logged and it is tried again several times before they expire.  
 
 ## Connection loss
 Publishers and subscribers recover by themselves when the connection is lost. Set `"AutomaticRecoveryEnabled": false` in the connection to disable it (then publishers replace a lost connection with a new one, and subscribers need a call to `ResetAsync()`), and `NetworkRecoveryInterval` to change the time between attempts (5 seconds by default).  
+
+A connection that fails without being closed, as when a cable is unplugged, is noticed when there is no news from the broker for the time of `Heartbeat`: 60 seconds by default, or the value of the broker if it is lower. Both are durations, up to 1 hour: `"Heartbeat": "00:00:20"`.  
 
 ## Topology
 These packages publish to and consume from a topology that already exists: they check that exchanges and queues exist, but don't declare nor change them. Keeping the topology healthy is up to whoever manages the broker.  
@@ -110,7 +112,8 @@ FastCSharp.RabbitSubscriber uses this difference:
 See the RabbitMQ documentation on [quorum queues](https://www.rabbitmq.com/docs/quorum-queues), [dead lettering](https://www.rabbitmq.com/docs/dlx) and [alternate exchanges](https://www.rabbitmq.com/docs/ae).  
 
 ## Migrating to 3.0
-* A configuration that was accepted may now throw when starting: with unknown settings, invalid values, a `UserName` without `Password` or the opposite, a host without `HostName`, a `Timeout` that isn't positive, or a `MaxChannels` (10 by default) higher than `ChannelMax`. Before, they were ignored and caused other failures later.
-* `PrefetchSize` was removed. RabbitMQ doesn't support it, and a subscriber that set it couldn't start.
+* A configuration that was accepted may now throw when starting: with unknown settings, invalid values, a `UserName` without `Password` or the opposite, a host without `HostName`, a `Timeout` or a `NetworkRecoveryInterval` that isn't positive, or a negative `Heartbeat`. Before, they were ignored and caused other failures later.
+* `PrefetchSize` was removed, because as far as we know RabbitMQ never supported it. It exists in the AMQP 0-9-1 protocol, and so in the client, but the broker refuses any value other than 0 with the error `NOT_IMPLEMENTED - prefetch_size!=0`. That [was already so in 2010](https://lists.rabbitmq.com/pipermail/rabbitmq-discuss/2010-March/006757.html) and [still is](https://www.rabbitmq.com/docs/specification). Here, a subscriber that set it never started. Use `PrefetchCount`.
+* `HeartbeatTimeout`, which was still in the examples of the README, is called `Heartbeat`. The old name was already being ignored, and now throws.
 * The `Type` of an exchange isn't used, and is obsolete. It may be removed from the configuration.
 * `Ssl` in a connection with `HostName` is no longer ignored.
