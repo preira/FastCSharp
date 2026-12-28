@@ -62,7 +62,7 @@ public class EventDrivenCircuitBreaker : AbstractBreaker, IEventDrivenCircuitBre
         }
     }
 
-    private async Task CallAsync(Func<object, Task> listener, string name)
+    private async Task CallAsync(Func<object, Task> listener, string eventName)
     {
         try
         {
@@ -70,7 +70,7 @@ public class EventDrivenCircuitBreaker : AbstractBreaker, IEventDrivenCircuitBre
         }
         catch (Exception e)
         {
-            Logger.LogError(e, "A listener of {Event} failed.", name);
+            Logger.LogError(e, "A listener of {Event} of the circuit {CircuitBreaker} failed.", eventName, Name);
         }
     }
 

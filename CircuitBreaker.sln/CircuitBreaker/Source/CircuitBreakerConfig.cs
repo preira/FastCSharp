@@ -24,8 +24,41 @@ public class CircuitBreakerConfig
     public BreakerStrategyConfig? Strategy { get; set; }
     public BackoffStrategyConfig? Backoff { get; set; }
 
-    internal ICircuitBreaker NewCircuitBreaker(IServiceProvider? services = null)
+    /// <summary>
+    /// Reads the configuration, which must not have settings that would be ignored, such as a misspelled one.
+    /// </summary>
+    internal static CircuitBreakerConfig From(IConfiguration configuration, string sectionName)
     {
+        var section = configuration.GetSection(sectionName);
+        RejectUnknownSettings<CircuitBreakerConfig>(section);
+        RejectUnknownSettings<BreakerStrategyConfig>(section.GetSection(nameof(Strategy)));
+        RejectUnknownSettings<BackoffStrategyConfig>(section.GetSection(nameof(Backoff)));
+        try
+        {
+            return section.Get<CircuitBreakerConfig>() 
+                ?? throw new IncorrectInitializationException($"Could not find the circuit breaker section '{sectionName}'. Please check your configuration.");
+        }
+        catch (InvalidOperationException e)
+        {
+            throw new IncorrectInitializationException(
+                $"A setting of the circuit breaker '{sectionName}' has an invalid value. {e.Message} Write the durations as hh:mm:ss, e.g. 00:00:05 for 5 seconds.", e);
+        }
+    }
+
+    private static void RejectUnknownSettings<T>(IConfigurationSection section)
+    {
+        var known = typeof(T).GetProperties().Select(p => p.Name).ToList();
+        var unknown = section.GetChildren().Where(s => !known.Contains(s.Key, StringComparer.OrdinalIgnoreCase)).Select(s => $"'{s.Path}'").ToList();
+        if (unknown.Count == 0) return;
+        throw new IncorrectInitializationException(
+            $"Unknown circuit breaker setting {string.Join(", ", unknown)}. Check the spelling: the settings of '{section.Path}' are {string.Join(", ", known)}."
+            + (known.Contains("Options") ? " The ones of your own types go inside Options." : ""));
+    }
+
+    internal ICircuitBreaker NewCircuitBreaker(IServiceProvider? services = null, string? name = null)
+    {
+        RejectRepeated<Func<IServiceProvider, BreakerStrategy, ICircuitBreaker>>(services, Type, nameof(CircuitBreakerServiceExtension.AddCircuitBreakerType),
+            CircuitBreaker.TypeName, BlockingCircuitBreaker.TypeName, EventDrivenCircuitBreaker.TypeName);
         BreakerStrategy strategy = !Enabled 
             ? new NeverOpenBreakerStrategy() 
             : Required(Strategy, nameof(Strategy)).NewStrategy(Required(Backoff, nameof(Backoff)).NewBackoff(services), services);
@@ -36,7 +69,11 @@ public class CircuitBreakerConfig
             EventDrivenCircuitBreaker.TypeName => new EventDrivenCircuitBreaker(strategy),
             _ => Custom<Func<IServiceProvider, BreakerStrategy, ICircuitBreaker>>(services, Type, "type")(services!, strategy)
         };
-        if (breaker is AbstractBreaker known && services?.GetService<ILoggerFactory>() is { } loggers) known.Logger = loggers.CreateLogger(breaker.GetType());
+        if (breaker is AbstractBreaker known)
+        {
+            if (name != null) known.Name = name;
+            if (services?.GetService<ILoggerFactory>() is { } loggers) known.Logger = loggers.CreateLogger(breaker.GetType());
+        }
         return breaker;
     }
 
@@ -46,6 +83,17 @@ public class CircuitBreakerConfig
     internal static T Custom<T>(IServiceProvider? services, string? type, string kind) where T : class =>
         (type == null ? null : services?.GetKeyedService<T>(type)) 
         ?? throw new IncorrectInitializationException($"Circuit breaker {kind} '{type}' not found. If it is yours, add it to the services.");
+
+    /// <summary>
+    /// A type added by the application with the name of a built-in one would never be used.
+    /// </summary>
+    internal static void RejectRepeated<T>(IServiceProvider? services, string? type, string method, params string[] builtIn) where T : class
+    {
+        if (!builtIn.Contains(type) || services?.GetKeyedService<T>(type) == null) return;
+        throw new IncorrectInitializationException(
+            $"'{type}' was added with {method}, but it is the name of a built-in type, which would be used instead of yours. " 
+            + "Give yours another name, and use that name as the Type in the configuration.");
+    }
 
     internal static T Required<T>(T? value, string name) => 
         value ?? throw new IncorrectInitializationException($"Circuit breaker configuration is missing the setting '{name}'.");
@@ -85,12 +133,17 @@ public class BreakerStrategyConfig
     /// </summary>
     public IConfigurationSection? Options { get; set; }
 
-    internal BreakerStrategy NewStrategy(IBackoffStrategy backoff, IServiceProvider? services = null) => Type switch
+    internal BreakerStrategy NewStrategy(IBackoffStrategy backoff, IServiceProvider? services = null)
     {
-        FailureThreshold => new FailuresThresholdBreakerStrategy(
-            CircuitBreakerConfig.NotNegative(Threshold, "Strategy:Threshold"), backoff, OpenImmediately),
-        _ => CircuitBreakerConfig.Custom<Func<IServiceProvider, BreakerStrategyConfig, IBackoffStrategy, BreakerStrategy>>(services, Type, "strategy type")(services!, this, backoff)
-    };
+        CircuitBreakerConfig.RejectRepeated<Func<IServiceProvider, BreakerStrategyConfig, IBackoffStrategy, BreakerStrategy>>(
+            services, Type, nameof(CircuitBreakerServiceExtension.AddBreakerStrategy), FailureThreshold);
+        return Type switch
+        {
+            FailureThreshold => new FailuresThresholdBreakerStrategy(
+                CircuitBreakerConfig.NotNegative(Threshold, "Strategy:Threshold"), backoff, OpenImmediately),
+            _ => CircuitBreakerConfig.Custom<Func<IServiceProvider, BreakerStrategyConfig, IBackoffStrategy, BreakerStrategy>>(services, Type, "strategy type")(services!, this, backoff)
+        };
+    }
 }
 
 /// <summary>
@@ -128,14 +181,20 @@ public class BackoffStrategyConfig
     /// </summary>
     public IConfigurationSection? Options { get; set; }
 
-    internal IBackoffStrategy NewBackoff(IServiceProvider? services = null) => Type switch
+    internal IBackoffStrategy NewBackoff(IServiceProvider? services = null)
     {
-        nameof(FixedBackoff) => new FixedBackoff(NotNegative(Duration, nameof(Duration))),
-        nameof(IncrementalBackoff) => new IncrementalBackoff(Min, Step, Max),
-        nameof(RandomBackoff) => new RandomBackoff(Min, Step),
-        nameof(RandomIncrementalBackoff) => new RandomIncrementalBackoff(Min, Step, Max),
-        _ => CircuitBreakerConfig.Custom<Func<IServiceProvider, BackoffStrategyConfig, IBackoffStrategy>>(services, Type, "backoff type")(services!, this)
-    };
+        CircuitBreakerConfig.RejectRepeated<Func<IServiceProvider, BackoffStrategyConfig, IBackoffStrategy>>(
+            services, Type, nameof(CircuitBreakerServiceExtension.AddBackoffStrategy),
+            nameof(FixedBackoff), nameof(IncrementalBackoff), nameof(RandomBackoff), nameof(RandomIncrementalBackoff));
+        return Type switch
+        {
+            nameof(FixedBackoff) => new FixedBackoff(NotNegative(Duration, nameof(Duration))),
+            nameof(IncrementalBackoff) => new IncrementalBackoff(Min, Step, Max),
+            nameof(RandomBackoff) => new RandomBackoff(Min, Step),
+            nameof(RandomIncrementalBackoff) => new RandomIncrementalBackoff(Min, Step, Max),
+            _ => CircuitBreakerConfig.Custom<Func<IServiceProvider, BackoffStrategyConfig, IBackoffStrategy>>(services, Type, "backoff type")(services!, this)
+        };
+    }
 
     private TimeSpan Min => NotNegative(MinBackoff, nameof(MinBackoff));
     private TimeSpan Step => NotNegative(Increment, nameof(Increment));

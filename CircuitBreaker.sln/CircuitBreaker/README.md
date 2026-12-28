@@ -76,25 +76,49 @@ Write the durations as `hh:mm:ss`, or `d.hh:mm:ss`: `"00:00:05"` is 5 seconds, b
 
 The incremental types keep growing while the resource fails, and return to `MinBackoff` on the first success.  
 
-An incomplete configuration, or one with negative values, throws an `IncorrectInitializationException` when the circuit breaker is injected.  
+The section name identifies the circuit breaker in the logs and in the health report.  
+
+### Configuration errors
+A wrong configuration throws an `IncorrectInitializationException`, whose message tells what to correct and is also logged as an error. That is the case of missing, negative or invalid values, and of unknown settings, such as `OpenImmediatly`, which would otherwise be ignored.  
+
+The configuration is only read when the circuit breaker is injected for the first time. To find the errors when the application starts, instead of in the first request, ask for it before running:  
+```csharp
+var app = builder.Build();
+app.Services.GetRequiredService<ICircuitBreaker>();
+// Or, if there are several:
+app.Services.GetRequiredKeyedService<ICircuitBreaker>("PaymentsBreaker");
+app.Run();
+```
 
 ## Your own strategies
-Extend `BreakerStrategy` to decide when to open the circuit, or implement `IBackoffStrategy` to decide for how long. Give them a name and choose it in the configuration, with your settings in `Options`:  
+Give your type a name, which can't be the one of a built-in type, and choose it in the configuration:  
+
+| To decide | Create | Add it with | Choose it in |
+|---|---|---|---|
+| When to open the circuit | A class that extends `BreakerStrategy` | `AddBreakerStrategy` | `Strategy:Type` |
+| For how long | A class that implements `IBackoffStrategy` | `AddBackoffStrategy` | `Backoff:Type` |
+| What to do with the calls that aren't allowed | A class that extends `CircuitBreaker`, `BlockingCircuitBreaker`, `EventDrivenCircuitBreaker` or `AbstractBreaker` | `AddCircuitBreakerType` | `Type` |
+
+The settings of a strategy or of a backoff go in its `Options`. This example has the three:  
 ```csharp
 // Opens when too many of the last calls failed.
 public class FailureRateStrategy(int calls, double maxRate, IBackoffStrategy backoff) : BreakerStrategy
 {
     private readonly Queue<bool> results = new();
+    private bool isRecovering;
 
     public override void RegisterSucess()
     {
+        isRecovering = false;
         Register(isFailure: false);
         backoff.Reset();
         Breaker?.Close();
     }
     public override void RegisterFailure()
     {
-        if (!Register(isFailure: true)) return;
+        // While recovering, it is the test after the backoff that failed.
+        if (!Register(isFailure: true) && !isRecovering) return;
+        isRecovering = true;
         // Otherwise a single failure would open it again after the recovery.
         results.Clear();
         Breaker?.Open(backoff.Duration);
@@ -109,14 +133,57 @@ public class FailureRateStrategy(int calls, double maxRate, IBackoffStrategy bac
     }
 }
 
+// Doubles each time, up to a maximum.
+public class DoublingBackoff(TimeSpan min, TimeSpan max) : IBackoffStrategy
+{
+    private int times;
+
+    // Read once each time the circuit opens.
+    public TimeSpan Duration
+    {
+        get
+        {
+            var duration = min * Math.Pow(2, times);
+            if (duration >= max) return max;
+            times++;
+            return duration;
+        }
+    }
+    public void Reset() => times = 0;
+}
+
+// Counts the calls that weren't allowed.
+public class CountingBreaker(BreakerStrategy strategy) : CircuitBreaker(strategy)
+{
+    private int rejected;
+    public int Rejected => rejected;
+
+    protected override void OnRejected() => Interlocked.Increment(ref rejected);
+}
+
 builder.Services.AddBreakerStrategy("FailureRate", (services, config, backoff) => 
     new FailureRateStrategy(config.Options!.GetValue<int>("Calls"), config.Options!.GetValue<double>("MaxRate"), backoff));
+builder.Services.AddBackoffStrategy("Doubling", (services, config) => 
+    new DoublingBackoff(config.MinBackoff!.Value, config.Options!.GetValue<TimeSpan>("Max")));
+builder.Services.AddCircuitBreakerType("Counting", (services, strategy) => new CountingBreaker(strategy));
 builder.Services.AddCircuitBreaker(builder.Configuration);
 ```
 ```json
-"Strategy": { "Type": "FailureRate", "Options": { "Calls": 20, "MaxRate": 0.5 } }
+{
+  "CircuitBreaker": {
+    "Type": "Counting",
+    "Strategy": { "Type": "FailureRate", "Options": { "Calls": 20, "MaxRate": 0.5 } },
+    "Backoff": { "Type": "Doubling", "MinBackoff": "00:00:05", "Options": { "Max": "00:01:00" } }
+  }
+}
 ```
-* `AddBackoffStrategy` does the same for a backoff, and `AddCircuitBreakerType` for a circuit breaker, which may extend `CircuitBreaker`, `BlockingCircuitBreaker`, `EventDrivenCircuitBreaker` or `AbstractBreaker`. To do something with the calls that aren't allowed, override `OnRejected` and, if it waits, `OnRejectedAsync` too.
+* `RegisterFailure` is called when a call throws a `CircuitException`, `RegisterUncontrolledFailure` when it throws any other exception, and `RegisterSucess` when it ends normally. None is called for cancelled calls, nor for those that started before the circuit opened.
+* `Breaker` is only available after the constructor of the strategy.
+* It is the strategy that calls `Reset` on its backoff, usually on a success.
+* When the test after the backoff fails, the circuit opens again even if the strategy doesn't open it, but for the same time as before. For the backoff to grow, open it with a new `Duration`, as in the example.
+* `OnRejected` is called without locks, by several threads at a time. If yours waits, override `OnRejectedAsync` too, so that `WrapAsync` doesn't block a thread.
+* To inject `IEventDrivenCircuitBreaker`, extend `EventDrivenCircuitBreaker`.
+* With `"Enabled": false`, your strategy and backoff aren't created, but your type of circuit breaker is.
 * Return a new instance each time: they have state, and each circuit breaker needs its own.
 * A strategy, and its backoff, is called by one thread at a time and with the circuit locked, so it must be fast and needs no locks of its own.
 * `RegisterSucess` must close the circuit. Otherwise, after a backoff it would never go back to normal.
@@ -283,6 +350,9 @@ sequenceDiagram
 
 ## Migrating to 4.0
 * `WrapAsync` of a `BlockingCircuitBreaker` no longer blocks the thread while the circuit is open, so it returns at once: await its result. It also waits while the resource is being tested, instead of failing.
+* Unknown settings in the configuration throw an exception, including any comment written as a setting. They used to be ignored.
+* An unknown `Type` of circuit breaker throws an exception. It used to be replaced by a `CircuitBreaker`.
+* The health report has the name of the configuration section, instead of the name of the class.
 * Negative values in the configuration throw an exception. They used to be accepted, and with a negative duration the circuit didn't stay open.
 * Cancelled calls no longer count as failures. See [Usage](#usage) if you make your own timeouts with `CancelAfter`.
 * The listeners of `OnOpen` and `OnReset` return a `Task`, instead of `void`. Asynchronous ones don't change. In the others, add `return Task.CompletedTask`.

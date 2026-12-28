@@ -1,8 +1,10 @@
+using System.Collections.Concurrent;
 using System.Text;
 using FastCSharp.Circuit.Breaker;
 using FastCSharp.Exceptions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace Circuit_Breaker.Tests;
@@ -197,10 +199,78 @@ public class Injection_UnitTest
     [InlineData("""{ "Strategy": { "Threshold": 1 }, "Backoff": { "Type": "RandomBackoff", "MinBackoff": "-00:00:01", "Increment": "00:00:01" } }""", "MinBackoff")]
     [InlineData("""{ "Strategy": { "Threshold": 1 }, "Backoff": { "Type": "RandomBackoff", "MinBackoff": "00:00:01", "Increment": "-00:00:01" } }""", "Increment")]
     [InlineData("""{ "Strategy": { "Threshold": 1 }, "Backoff": { "Type": "IncrementalBackoff", "MinBackoff": "00:00:01", "Increment": "00:00:01", "MaxIncrements": -1 } }""", "MaxIncrements")]
+    [InlineData("""{ "Enable": false, "Strategy": { "Threshold": 1 }, "Backoff": { "Type": "FixedBackoff", "Duration": "00:00:01" } }""", "'CB:Enable'")]
+    [InlineData("""{ "Strategy": { "Threshold": 1, "OpenImmediatly": true }, "Backoff": { "Type": "FixedBackoff", "Duration": "00:00:01" } }""", "'CB:Strategy:OpenImmediatly'")]
+    [InlineData("""{ "Strategy": { "Threshold": 1 }, "Backoff": { "Type": "FixedBackoff", "Duration": "00:00:01", "MaxIncrement": 1 } }""", "'CB:Backoff:MaxIncrement'")]
+    [InlineData("""{ "Strategy": { "Threshold": "abc" }, "Backoff": { "Type": "FixedBackoff", "Duration": "00:00:01" } }""", "'CB:Strategy:Threshold'")]
+    [InlineData("""{ "Strategy": { "Threshold": 1 }, "Backoff": { "Type": "FixedBackoff", "Duration": "5s" } }""", "hh:mm:ss")]
     public void InconsistentConfigurationThrows(string breaker, string message)
     {
         using var services = Services(breaker);
         var error = Assert.Throws<IncorrectInitializationException>(() => services.GetRequiredService<ICircuitBreaker>());
         Assert.Contains(message, error.Message);
+    }
+
+    [Fact]
+    public void SettingsIgnoreTheCase()
+    {
+        using var services = Services("""{ "strategy": { "threshold": 1 }, "BACKOFF": { "type": "FixedBackoff", "duration": "00:00:01" } }""");
+        Assert.NotNull(services.GetRequiredService<ICircuitBreaker>());
+    }
+
+    [Theory]
+    [InlineData("AddCircuitBreakerType")]
+    [InlineData("AddBreakerStrategy")]
+    [InlineData("AddBackoffStrategy")]
+    public void TypesWithTheNameOfABuiltInOneThrowAndAreLogged(string method)
+    {
+        var logs = new Logs();
+        var services = new ServiceCollection();
+        services.AddSingleton<ILoggerFactory>(logs);
+        if (method == "AddCircuitBreakerType") services.AddCircuitBreakerType("CircuitBreaker", (_, strategy) => new CountingBreaker(strategy));
+        if (method == "AddBreakerStrategy") services.AddBreakerStrategy("FailureThresholdStrategy", (_, _, backoff) => new AnyFailureStrategy(1, backoff));
+        if (method == "AddBackoffStrategy") services.AddBackoffStrategy("FixedBackoff", (_, _) => new FixedBackoff(TimeSpan.Zero));
+        services.AddCircuitBreaker(Configuration($$"""{ "CB": {{Breaker("CircuitBreaker")}} }"""), "CB");
+        using var provider = services.BuildServiceProvider();
+
+        var error = Assert.Throws<IncorrectInitializationException>(() => provider.GetRequiredService<ICircuitBreaker>());
+        Assert.Contains(method, error.Message);
+        var log = Assert.Single(logs.Messages);
+        Assert.Contains("CB", log);
+        Assert.Contains(error.Message, log);
+    }
+
+    [Fact]
+    public async Task HealthAndLogsTellWhichCircuitBreakerItIs()
+    {
+        var logs = new Logs();
+        var services = new ServiceCollection();
+        services.AddSingleton<ILoggerFactory>(logs);
+        var configuration = Configuration($$"""{ "A": {{Breaker("EventDrivenCircuitBreaker")}}, "B": {{Breaker("EventDrivenCircuitBreaker")}} }""");
+        services.AddCircuitBreaker(configuration, "A");
+        services.AddCircuitBreaker(configuration, "B");
+        using var provider = services.BuildServiceProvider();
+        var breaker = provider.GetRequiredKeyedService<IEventDrivenCircuitBreaker>("B");
+        breaker.OnOpen += _ => throw new NotImplementedException();
+        Fail(breaker);
+
+        Assert.Equal("B", (await breaker.ReportHealthStatusAsync()).Name);
+        Assert.Equal("A", (await provider.GetRequiredKeyedService<ICircuitBreaker>("A").ReportHealthStatusAsync()).Name);
+        Assert.Contains("circuit B failed", Assert.Single(logs.Messages));
+    }
+
+    private static IConfiguration Configuration(string json) =>
+        new ConfigurationBuilder().AddJsonStream(new MemoryStream(Encoding.UTF8.GetBytes(json))).Build();
+
+    private sealed class Logs : ILoggerFactory, ILogger
+    {
+        public ConcurrentQueue<string> Messages { get; } = new();
+        public ILogger CreateLogger(string categoryName) => this;
+        public void AddProvider(ILoggerProvider provider) { /* not needed */ }
+        public void Dispose() { /* nothing to dispose */ }
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) => 
+            Messages.Enqueue(formatter(state, exception));
     }
 }

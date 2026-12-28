@@ -2,6 +2,7 @@ using FastCSharp.Circuit.Breaker;
 using FastCSharp.Exceptions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 
 namespace Microsoft.Extensions.DependencyInjection;
 
@@ -48,7 +49,7 @@ public static class CircuitBreakerServiceExtension
     /// <summary>
     /// Adds a backoff strategy, to be chosen with the setting Backoff:Type.
     /// </summary>
-    /// <param name="type">The name to use in the configuration.</param>
+    /// <param name="type">The name to use in the configuration. Can't be the name of a built-in one.</param>
     /// <param name="create">Called once per circuit breaker. Must return a new instance each time.</param>
     public static void AddBackoffStrategy(
         this IServiceCollection services, string type, Func<IServiceProvider, BackoffStrategyConfig, IBackoffStrategy> create) =>
@@ -57,7 +58,7 @@ public static class CircuitBreakerServiceExtension
     /// <summary>
     /// Adds a breaker strategy, to be chosen with the setting Strategy:Type.
     /// </summary>
-    /// <param name="type">The name to use in the configuration.</param>
+    /// <param name="type">The name to use in the configuration. Can't be the name of a built-in one.</param>
     /// <param name="create">Called once per circuit breaker, with its backoff. Must return a new instance each time.</param>
     public static void AddBreakerStrategy(
         this IServiceCollection services, string type, Func<IServiceProvider, BreakerStrategyConfig, IBackoffStrategy, BreakerStrategy> create) =>
@@ -66,7 +67,7 @@ public static class CircuitBreakerServiceExtension
     /// <summary>
     /// Adds a type of circuit breaker, to be chosen with the setting Type. It must use the given strategy.
     /// </summary>
-    /// <param name="type">The name to use in the configuration.</param>
+    /// <param name="type">The name to use in the configuration. Can't be the name of a built-in one.</param>
     /// <param name="create">Called once per circuit breaker. Must return a new instance each time.</param>
     public static void AddCircuitBreakerType(
         this IServiceCollection services, string type, Func<IServiceProvider, BreakerStrategy, ICircuitBreaker> create) =>
@@ -74,9 +75,17 @@ public static class CircuitBreakerServiceExtension
 
     private static ICircuitBreaker NewCircuitBreaker(IServiceProvider services, IConfiguration configuration, string sectionName)
     {
-        var config = configuration.GetSection(sectionName).Get<CircuitBreakerConfig>() 
-            ?? throw new IncorrectInitializationException($"Could not find the circuit breaker section '{sectionName}'. Please check your configuration.");
-        return config.NewCircuitBreaker(services);
+        try
+        {
+            return CircuitBreakerConfig.From(configuration, sectionName).NewCircuitBreaker(services, sectionName);
+        }
+        catch (IncorrectInitializationException e)
+        {
+            // Whoever injects it may hide the exception, and the message tells the developer what to correct.
+            services.GetService<ILoggerFactory>()?.CreateLogger<CircuitBreakerConfig>()
+                .LogError(e, "The circuit breaker {CircuitBreaker} could not be created. {Reason}", sectionName, e.Message);
+            throw;
+        }
     }
 
     private static InvalidOperationException Ambiguous() => 

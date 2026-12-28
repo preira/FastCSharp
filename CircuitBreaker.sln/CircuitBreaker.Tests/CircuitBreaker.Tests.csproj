@@ -27,4 +27,9 @@
     <ProjectReference Include="..\CircuitBreaker\CircuitBreaker.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="..\CircuitBreaker\README.md" Link="README.md" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Test\Readme_UnitTest.cs" Link="Readme_UnitTest.cs" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

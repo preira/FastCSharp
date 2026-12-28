@@ -31,6 +31,12 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
 
     protected internal ILogger Logger { get; internal set; } = NullLogger.Instance;
 
+    /// <summary>
+    /// The configuration section of this circuit breaker, which tells it apart from the others in the logs and in the health report.
+    /// </summary>
+    protected internal string Name { get => name ?? GetType().Name; internal set => name = value; }
+    private string? name;
+
     public override bool Open(TimeSpan duration)
     {
         lock (stateLock)
@@ -111,7 +117,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
             }
             catch (Exception e)
             {
-                Logger.LogError(e, "Failed to handle the change of the circuit to {Status}.", change);
+                Logger.LogError(e, "Failed to handle the change of the circuit {CircuitBreaker} to {Status}.", Name, change);
             }
         }
     }
@@ -350,7 +356,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
                 CircuitStatus.HALF_CLOSED => (HealthStatus.Degraded, "half closed"),
                 _ => (HealthStatus.Healthy, "closed")
             };
-            return new HealthReport(GetType().Name, health) { Description = $"Circuit is {state}" };
+            return new HealthReport(Name, health) { Description = $"Circuit is {state}" };
         });
     }
 }
