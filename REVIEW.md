@@ -11,7 +11,7 @@ As alterações ficam por commitar até serem revistas.
 - [x] 1. Base: 1.1 Common, 1.2 Observability
 - [x] 2. CircuitBreaker: 2.1 estados, 2.2 variantes, 2.3 estratégias, 2.4 configuração
 - [x] 3. Pool: 3.1 contrato, 3.2 empréstimo, 3.3 devolução e fecho, 3.4 redução, 3.5 estatísticas
-- [ ] 4. RabbitCommon: 4.1 configuração (feita), **4.2 ligação (em curso)**, 4.3 erros
+- [ ] 4. RabbitCommon: 4.1 configuração (feita), 4.2 ligação (feita), **4.3 erros (em curso)**
 - [ ] 5. Publicação: 5.1 interface, 5.2 ligações, 5.3 canal, 5.4 publisher, 5.5 injeção
 - [ ] 6. Subscrição: 6.1 interface, 6.2 arranque e pausa, 6.3 ack e nack, 6.4 saúde, 6.5 injeção
 - [ ] 7. Testes de integração e balanço
@@ -57,7 +57,10 @@ As alterações ficam por commitar até serem revistas.
 | Configuração do RabbitMQ | Definições desconhecidas, valores inválidos e dados em falta lançam uma exceção que diz o que corrigir. Antes, um valor inválido apagava a entrada inteira, sem aviso. O conteúdo de `Options` é livre. |
 | TLS | `Ssl` na ligação, com a porta 5671 e o nome do servidor por omissão. Antes, com `HostName`, era ignorado e a ligação não era cifrada. |
 | `Type` do exchange | Obsoleto, mas aceite. Desde outubro de 2023 (`4d0dc2a`) que nenhum código o usa: o tipo é da topologia. |
-| `PrefetchSize` | Removido: o RabbitMQ não o suporta. |
+| `PrefetchSize` | Removido. Existe no protocolo AMQP 0-9-1, e por isso no cliente, mas, que se saiba, o RabbitMQ nunca o suportou: recusa qualquer valor diferente de 0 com `NOT_IMPLEMENTED - prefetch_size!=0`. [Já era assim em 2010](https://lists.rabbitmq.com/pipermail/rabbitmq-discuss/2010-March/006757.html) e [continua a ser](https://www.rabbitmq.com/docs/specification). Estava na biblioteca desde abril de 2023 (`86e7188`) e só funcionava com 0. |
+| `ChannelMax` e `MaxChannels` | Vale o menor dos dois, com um aviso no log, em vez de um erro: só se perde capacidade. Falta fazer o mesmo com o limite que vem do broker (5.2). |
+| Renovação de tokens | Se falhar, repete várias vezes antes de o token expirar, e nunca espera mais de um dia. A ligação não guarda o contexto de quem a abriu. |
+| `Heartbeat` e `NetworkRecoveryInterval` | Até 1 hora. O segundo tem de ser positivo. |
 
 ## Por discutir
 | Inspeção | Tema |
@@ -69,6 +72,7 @@ As alterações ficam por commitar até serem revistas.
 | 5.1 | `CancellationToken` no `BorrowAsync` e no `PublishAsync`: decidir antes de publicar, porque muda as interfaces |
 | 5.1 | O pacote Publisher referencia o Pool sem o usar |
 | 5.2 | S2139 em `RabbitConnectionPool.cs` |
+| 5.2 | Um `MaxChannels` maior do que o `channel_max` do broker: usar o menor, com um aviso, como com o `ChannelMax` da configuração |
 | 5.3 | TODO em `RabbitChannel.cs`: a verificação do destino, uma vez por ligação, deve ser configurável? |
 | 6.2 | `PrefetchCount` sem limite por omissão: pode trazer a fila inteira para memória |
 | 6.2 | S6966 em `RabbitSubscriberImpl.cs` (`Cancel` ou `CancelAsync`) |
@@ -77,6 +81,7 @@ As alterações ficam por commitar até serem revistas.
 | 6.2 | O `UnSubscribeAsync` e o `ResetAsync` usam o canal enquanto um callback pode estar a fazer o ack no mesmo canal: confirmar se há exclusão mútua, como o RabbitMQ pede |
 | 6.3 | S6667 no log do circuito aberto; `MessageId` sempre vazio nos logs |
 | 7 | Teste de integração com uma ligação TLS completa: o broker de testes não tem certificado. Os unitários só confirmam a porta, o nome do servidor e que a ligação começa cifrada |
+| 7 | `TokensAreRenewedWhileTheConnectionIsOpen` falha às vezes com a máquina carregada, também com o código anterior à 4.2. Causa por confirmar: a próxima falha já mostra o log |
 
 ## Depois da revisão
 | Tema | O quê |
@@ -112,3 +117,5 @@ As alterações ficam por commitar até serem revistas.
 | `7ce4ddd` | Circuito: o erro de um tipo desconhecido diz os nomes válidos |
 | `6c18633` | Pool: estatísticas guardadas com o log desligado, perdidos contados um a um, tamanho certo após uma criação falhada; saúde com o que está em uso, livre, a ser criado e a fechar |
 | `db34c66` | RabbitMQ: TLS; a configuração errada é rejeitada com o que corrigir; `PrefetchSize` removido e `Type` obsoleto |
+| `f152df9` | RabbitMQ: a renovação de tokens repete antes de expirarem; a ligação não guarda o contexto de quem a abriu; `Heartbeat` e `NetworkRecoveryInterval` validados; vale o menor entre `MaxChannels` e `ChannelMax`; S107 no `RabbitConnectionPool` |
+| `cfaa51d` | Testes de integração: contexto da ligação, e log quando a renovação de tokens falha |
