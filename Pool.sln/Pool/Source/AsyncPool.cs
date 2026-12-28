@@ -277,6 +277,8 @@ where K : class, IDisposable
             if (error != null)
             {
                 Interlocked.Decrement(ref count);
+                // Another one may have ended meanwhile, and counted this place.
+                stats?.UpdateSize(Count);
                 EndIfIdle();
             }
             else if (disposed)
@@ -633,7 +635,7 @@ where K : class, IDisposable
 
     private void ReportLost(int count)
     {
-        stats?.Add(PoolEvent.Purge);
+        stats?.Add(PoolEvent.Purge, count);
         logger.LogWarning("{Count} {Type} were not returned to the pool and will be replaced. Make sure that they are always disposed.", count, typeof(T).Name);
     }
 
@@ -703,20 +705,18 @@ where K : class, IDisposable
         Task.Run(async () => await DisposeAsync()).GetAwaiter().GetResult();
     }
 
-    public Task<IHealthReport> ReportHealthStatusAsync()
+    public async Task<IHealthReport> ReportHealthStatusAsync()
     {
-        return Task.Run(
-            () => {
-
-                int currentlyAvailable = available.Count;
-                int currentlyInUse = inUse.Count;
-                HealthStatus status = HealthStatus.Healthy;
-
-                if (currentlyInUse >= MaxSize)
-                {
-                    status = HealthStatus.Saturated;
-                }
-                return (IHealthReport) new HealthReport(name, status, $"Pool size is {Count} and has {currentlyAvailable} available individuals and can grow by {MaxSize - currentlyInUse} individuals.");
-            });
+        await _lock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var status = inUse.Count >= MaxSize ? HealthStatus.Saturated : HealthStatus.Healthy;
+            return new HealthReport(name, status, $"There are {count} individuals of a maximum of {MaxSize}: {inUse.Count} in use, {available.Count} available, " +
+                $"{creating} being created and {closing} being closed.");
+        }
+        finally
+        {
+            _lock.Release();
+        }
     }
 }

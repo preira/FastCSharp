@@ -68,6 +68,8 @@ internal sealed class PoolStatsLog : IDisposable
     {
         try
         {
+            // Otherwise they would be lost. They go in the next line that is written.
+            if (!logger.IsEnabled(LogLevel.Information)) return;
             logger.LogInformation("{PoolStats}", stats.Flush(poolName));
         }
         catch (Exception)

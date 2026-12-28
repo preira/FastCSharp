@@ -713,9 +713,14 @@ public class Pool_UnitTest
     {
         var attempts = 0;
         var firstMayFail = new TaskCompletionSource();
+        var othersMayCreate = new TaskCompletionSource();
         await using var pool = NewPool(1, async () =>
         {
-            if (Interlocked.Increment(ref attempts) > 1) return new Item(new Int());
+            if (Interlocked.Increment(ref attempts) > 1)
+            {
+                await othersMayCreate.Task;
+                return new Item(new Int());
+            }
             await firstMayFail.Task;
             throw new IOException("broker down");
         });
@@ -727,6 +732,8 @@ public class Pool_UnitTest
         firstMayFail.SetResult();
 
         Assert.Equal("broker down", (await Assert.ThrowsAsync<IOException>(() => first)).Message);
+        // Before that, the first request would get it instead of the error, since it is the oldest.
+        othersMayCreate.SetResult();
         Assert.NotNull(await second.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal(2, attempts);
         Assert.Equal(1, pool.Count);

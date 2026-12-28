@@ -34,14 +34,14 @@ internal sealed class PoolStats
 
     private DateTime Now => timeProvider.GetUtcNow().UtcDateTime;
 
-    public void Add(PoolEvent poolEvent)
+    public void Add(PoolEvent poolEvent, int count = 1)
     {
         lock (_lock)
         {
             var now = Now;
-            total.Add(poolEvent, size, now);
-            sinceFlush.Add(poolEvent, size, now);
-            foreach (var window in windows) window.Current(now, size).Add(poolEvent, size, now);
+            total.Add(poolEvent, count, size, now);
+            sinceFlush.Add(poolEvent, count, size, now);
+            foreach (var window in windows) window.Current(now, size).Add(poolEvent, count, size, now);
         }
     }
 

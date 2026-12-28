@@ -116,7 +116,7 @@ While gathering statistics, the pool also writes them to the log every day at 02
   "StatsLog": { "Enabled": true, "Schedule": "0 2 * * *" }
 }
 ```
-Each pool writes one line of JSON with the level `Information` and the category `FastCSharp.Pool.Stats`, which you can send to its own file or silence in the configuration of the log. It has the `total` since the previous line and the counts by hour. Nothing is cleared from `FullStatsReport`.  
+Each pool writes one line of JSON with the level `Information` and the category `FastCSharp.Pool.Stats`, which you can send to its own file or silence in the configuration of the log. It has the `total` since the previous line and the counts by hour. While that level is disabled nothing is written, and the next line includes what happened meanwhile. Nothing is cleared from `FullStatsReport`.  
 
 Keep in mind that:  
 * The schedule has 5 fields and is in the local time of the server, which in containers is usually UTC.
@@ -143,7 +143,7 @@ The request ends in one of these ways:
 | What happens | The request |
 |---|---|
 | An individual is available within the timeout | Gets it |
-| The creation it started fails within the timeout | Throws the error of the creation |
+| The creation it started fails within the timeout, and there is no other individual available for it | Throws the error of the creation |
 | The timeout is reached | Throws a `TimeoutException`, whose message tells how many are in use, being created and being closed, and how many requests are waiting |
 | The pool is disposed | Throws an `ObjectDisposedException` |
 
@@ -227,7 +227,7 @@ Set `IsStalled`, or override it to calculate it, when an individual stops workin
 * With `Initialize`, the pool no longer creates more than `MaxSize` individuals if it is used while starting.
 * The function that creates the individuals no longer has the context of the request, such as the values in an `AsyncLocal`.
 * After returning an individual, its owner gets an `InvalidOperationException` when trying to use it. It used to work until it was lent to another one.
-* The health report has the `Name` of the pool, if it is configured, instead of the name of the class.
+* The health report has the `Name` of the pool, if it is configured, instead of the name of the class. Its description tells how many individuals are in use, available, being created and being closed.
 * `PoolConfig.MinSize` and `MaxSize` are now `int?`. What is missing in the configuration has the default value, instead of 0.
 * Returning an individual twice no longer closes it while it is available.
 * A returned individual is no longer closed when more than 80% of `MinSize` are available. See [Reducing the pool](#reducing-the-pool).

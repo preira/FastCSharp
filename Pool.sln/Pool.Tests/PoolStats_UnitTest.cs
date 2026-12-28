@@ -149,6 +149,56 @@ public class PoolStats_UnitTest
     }
 
     [Fact]
+    public async Task WhatHappensWhileTheLevelOfTheLogIsDisabledGoesInTheNextLine()
+    {
+        LogCollector logs = new() { IsOn = false };
+        FakeTimeProvider time = new();
+        await using var pool = NewPool(new(), time, logs);
+        for (var i = 0; i < 10; i++) await Use(pool, this);
+        time.Advance(TimeSpan.FromDays(1));
+        Assert.Empty(logs.Stats);
+
+        logs.IsOn = true;
+        for (var i = 0; i < 3; i++) await Use(pool, this);
+        time.Advance(TimeSpan.FromDays(1));
+        var line = JsonDocument.Parse(Assert.Single(logs.Stats)).RootElement;
+        Assert.Equal(13, line.GetProperty("total").GetProperty("requests").GetInt64());
+    }
+
+    [Fact]
+    public async Task EachLostIndividualIsCounted()
+    {
+        await using var pool = NewPool(new() { MaxSize = 3 });
+        for (var i = 0; i < 3; i++) await (await pool.BorrowAsync(this)).DisposeValueAsync();
+        await pool.PurgeInUse();
+        Assert.Equal(1, pool.Stats!.PurgeRatio);
+        Assert.Equal(0, pool.Count);
+    }
+
+    [Fact]
+    public async Task ACreationThatFailsIsNotCountedInTheSize()
+    {
+        FakeTimeProvider time = new();
+        var creations = new Queue<Task<Item>>();
+        var failing = new TaskCompletionSource<Item>();
+        creations.Enqueue(failing.Task);
+        creations.Enqueue(Task.FromResult(new Item(new Int())));
+        await using var pool = new AsyncPool<Item, Int>(() => { lock (creations) return creations.TryDequeue(out var creation) ? creation : throw new IOException(); }, NullLoggerFactory.Instance, null, time);
+        // The first request gets the one that is created, whoever started it. The other may still try a third one, which also fails.
+        var requests = new[] { pool.BorrowAsync(this, 5000), pool.BorrowAsync(this, 5000) };
+        await await Task.WhenAny(requests);
+        var report = await pool.ReportHealthStatusAsync();
+        Assert.Contains("There are 2 individuals of a maximum of 5: 1 in use, 0 available, 1 being created and 0 being closed.", report.Description);
+
+        failing.SetException(new IOException());
+        await Assert.ThrowsAsync<IOException>(() => Task.WhenAll(requests));
+        time.Advance(TimeSpan.FromMinutes(1));
+        await (await requests.Single(r => r.IsCompletedSuccessfully)).DisposeAsync();
+        var minute = pool.FullStatsReport!.RootElement.GetProperty("minutes").EnumerateArray().Last();
+        Assert.Equal((1, 1), (minute.GetProperty("minSize").GetInt32(), minute.GetProperty("maxSize").GetInt32()));
+    }
+
+    [Fact]
     public async Task AStalledIndividualIsReplacedAfterThePoolWasFull()
     {
         await using var pool = NewPool(new() { MinSize = 1, MaxSize = 1 });
@@ -187,7 +237,8 @@ public class PoolStats_UnitTest
         public ILogger CreateLogger(string categoryName) => categoryName == "FastCSharp.Pool.Stats" ? this : NullLogger.Instance;
         public void AddProvider(ILoggerProvider provider) { /* not used */ }
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-        public bool IsEnabled(LogLevel logLevel) => true;
+        public bool IsEnabled(LogLevel logLevel) => IsOn;
+        public bool IsOn { get; set; } = true;
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) => 
             Stats.Enqueue(formatter(state, exception));
         public void Dispose() { /* nothing to dispose */ }
