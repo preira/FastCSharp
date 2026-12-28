@@ -126,6 +126,8 @@ Keep in mind that:
 * If the process is killed, what happened since the last line is lost.
 
 ## Getting an individual
+The requests are served by order of arrival: whoever returns an individual and borrows again waits behind the ones that were already waiting.  
+
 A request gets one that is available. If there is none, it sleeps, without using a thread, until there is:  
 * **Below `MaxSize`**, the request starts the creation of a new individual. Several can be created at the same time, so the pool grows as fast as needed. The request gets the first one available, whether it is the new one or one that was returned meanwhile.
 * **At `MaxSize`**, the request waits until an individual is returned or there is room for a new one.
@@ -142,10 +144,14 @@ The request ends in one of these ways:
 |---|---|
 | An individual is available within the timeout | Gets it |
 | The creation it started fails within the timeout | Throws the error of the creation |
-| The timeout is reached | Throws a `TimeoutException` |
+| The timeout is reached | Throws a `TimeoutException`, whose message tells how many are in use, being created and being closed, and how many requests are waiting |
 | The pool is disposed | Throws an `ObjectDisposedException` |
 
 **The timeout limits the request, not the creation**, which goes on. The individual stays in the pool for the next requests, so a slow creation isn't wasted. If it fails after the timeout, the error is only logged. The creation should have its own timeout, because it takes a place in the pool until it ends.  
+
+**The next requests wait for a creation that is still going on**, instead of starting another one. When the resource is just slow, this avoids overloading it with more creations. But if a creation hangs and the requests come one at a time, they all reach the timeout until it ends, even if there is room in the pool: one more reason for the creation to have its own timeout.  
+
+The creation runs without the context of the request, such as its log scopes, its trace and the values in an `AsyncLocal`, since the individual outlives the request.  
 
 ## Reducing the pool
 A returned individual is always kept, since closing it could mean creating another one in the next request. When the pool is larger than `MinSize`, a strategy is asked at the end of each `Period` how many individuals are in excess. The pool is never reduced below `MinSize`.  
@@ -198,6 +204,9 @@ Set `IsStalled`, or override it to calculate it, when an individual stops workin
 
 ## Migrating to 3.0
 * The synchronous `Pool`, `IPool` and `Borrow`, of version 1, no longer exist. Use `AsyncPool`, `IAsyncPool` and `await BorrowAsync`, give the pool a function that creates the individuals asynchronously, and return them with `await using` instead of `using`.
+* The requests are served by order of arrival. Before, a new request could overtake the ones that were waiting, which could reach the timeout.
+* With `Initialize`, the pool no longer creates more than `MaxSize` individuals if it is used while starting.
+* The function that creates the individuals no longer has the context of the request, such as the values in an `AsyncLocal`.
 * After returning an individual, its owner gets an `InvalidOperationException` when trying to use it. It used to work until it was lent to another one.
 * The health report has the `Name` of the pool, if it is configured, instead of the name of the class.
 * `PoolConfig.MinSize` and `MaxSize` are now `int?`. What is missing in the configuration has the default value, instead of 0.

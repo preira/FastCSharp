@@ -1,5 +1,6 @@
 ﻿using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging;
+using Moq;
 using Xunit;
 
 namespace FastCSharp.Pool.Tests;
@@ -797,6 +798,84 @@ public class Pool_UnitTest
 
     private static AsyncPool<Item, Int> NewPool(int maxSize) => 
         new(() => Task.FromResult(new Item(new Int())), TestLoggerFactory, new PoolConfig { MaxSize = maxSize });
+
+    [Fact]
+    public async Task RequestsAreServedByOrderOfArrival()
+    {
+        await using var pool = NewPool(1);
+        var item = await pool.BorrowAsync(this);
+        var waiting = Enumerable.Range(0, 10).Select(_ => pool.BorrowAsync(this, 60000)).ToList();
+        for (var served = 0; waiting.Count > 0; served++)
+        {
+            await item.DisposeAsync();
+            // Whoever arrives later must not overtake the ones that are waiting, even if they didn't wake up yet.
+            if (served == 5) waiting.Add(pool.BorrowAsync(this, 60000));
+            item = await waiting[0].WaitAsync(TimeSpan.FromSeconds(5));
+            waiting.RemoveAt(0);
+            await Task.Delay(5);
+            Assert.DoesNotContain(waiting, w => w.IsCompleted);
+        }
+    }
+
+    [Fact]
+    public async Task ARequestThatGivesUpGivesItsTurn()
+    {
+        await using var pool = NewPool(1);
+        var item = await pool.BorrowAsync(this);
+        var first = pool.BorrowAsync(this, 50);
+        var second = pool.BorrowAsync(this, 60000);
+        var error = await Assert.ThrowsAsync<TimeoutException>(() => first);
+        Assert.Contains("Of 1, 1 are in use, 0 being created and 0 being closed. There are 1 other requests waiting.", error.Message);
+        await item.DisposeAsync();
+        Assert.Same(item, await second.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task InitializationNeverExceedsTheMaximum()
+    {
+        var created = 0;
+        await using var pool = new AsyncPool<Item, Int>(
+            async () => { Interlocked.Increment(ref created); await Task.Delay(100); return new Item(new Int()); },
+            TestLoggerFactory, new PoolConfig { MinSize = 5, MaxSize = 5, Initialize = true });
+        await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => pool.BorrowAsync(this, 60000))).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(5, created);
+        Assert.Equal(5, pool.Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AFailedCreationIsLoggedOnceAndGivesItsPlace(bool initialize)
+    {
+        var logs = new Mock<ILogger>();
+        logs.Setup(l => l.IsEnabled(It.IsAny<LogLevel>())).Returns(true);
+        var factory = new Mock<ILoggerFactory>();
+        factory.Setup(f => f.CreateLogger(It.IsAny<string>())).Returns(logs.Object);
+        await using var pool = new AsyncPool<Item, Int>(() => throw new IOException(), factory.Object, new PoolConfig { MinSize = 1, Initialize = initialize });
+        if (!initialize) await Assert.ThrowsAsync<IOException>(() => pool.BorrowAsync(this));
+        for (var i = 0; i < 100 && pool.Count > 0; i++) await Task.Delay(20);
+
+        Assert.Equal(0, pool.Count);
+        Assert.Equal(initialize ? LogLevel.Critical : LogLevel.Warning, Assert.Single(logs.Invocations, i => i.Method.Name == "Log").Arguments[0]);
+    }
+
+    [Fact]
+    public async Task WhatOutlivesARequestDoesNotKeepItsContext()
+    {
+        var context = new AsyncLocal<string?>();
+        var seen = new ConcurrentQueue<string?>();
+        var strategy = new Mock<IPoolShrinkStrategy>();
+        strategy.Setup(s => s.GetExcess(It.IsAny<PoolUsage>())).Returns(() => { seen.Enqueue(context.Value); return 0; });
+        await using var pool = new AsyncPool<Item, Int>(
+            () => { seen.Enqueue(context.Value); return Task.FromResult(new Item(new Int())); },
+            TestLoggerFactory, new PoolConfig { Shrink = new() { Period = TimeSpan.FromMilliseconds(50) } }, null, strategy.Object);
+        context.Value = "request";
+        await (await pool.BorrowAsync(this)).DisposeAsync();
+        for (var i = 0; i < 100 && seen.Count < 2; i++) await Task.Delay(20);
+
+        Assert.InRange(seen.Count, 2, int.MaxValue);
+        Assert.All(seen, Assert.Null);
+    }
 
     [Fact]
     public async Task TheOwnerCanNotUseWhatItReturned()
