@@ -9,7 +9,7 @@ As alterações ficam por commitar até serem revistas.
 - [x] Parte 1: issues do SonarCloud sem impacto na lógica
 - [x] 0. Visão geral
 - [x] 1. Base: 1.1 Common, 1.2 Observability
-- [ ] 2. CircuitBreaker: 2.1 estados (feita), **2.2 variantes (em curso)**, 2.3 estratégias, 2.4 configuração
+- [ ] 2. CircuitBreaker: 2.1 estados (feita), 2.2 variantes (feita), 2.3 estratégias (feita), **2.4 configuração (em curso)**
 - [ ] 3. Pool: 3.1 contrato, 3.2 empréstimo, 3.3 devolução e fecho, 3.4 redução, 3.5 estatísticas
 - [ ] 4. RabbitCommon: 4.1 configuração, 4.2 ligação, 4.3 erros
 - [ ] 5. Publicação: 5.1 interface, 5.2 ligações, 5.3 canal, 5.4 publisher, 5.5 injeção
@@ -27,9 +27,13 @@ As alterações ficam por commitar até serem revistas.
 | Teste depois do backoff | Se falha, o circuito reabre sempre, mesmo abaixo do limiar. Fica no `AbstractBreaker`, para valer também nas estratégias da aplicação. |
 | Saúde do circuito | Semiaberto passa a `Degraded`, "Circuit is half closed". |
 | Cancelamentos no circuito | Não contam como falha nem como sucesso, exceto o timeout do `HttpClient`. Um timeout feito com `CancelAfter` tem de ser convertido em `CircuitException` pela aplicação. |
+| `BlockingCircuitBreaker` | No `WrapAsync` espera sem prender a thread, e espera também pelo resultado do teste. O `Wrap` síncrono continua a bloquear. |
+| Pausa automática do subscriber | A `ResourceUnavailableException` ganha um `RetryAfter` opcional, que a `OpenCircuitException` preenche com o que falta do backoff. Ao recebê-lo, o subscriber para de consumir, devolve a mensagem com `basic.nack` e retoma sozinho. `UnSubscribeAsync` ganha sempre, `ResetAsync` retoma logo, e a saúde diz a razão da pausa. Sem opção de configuração. Medido num protótipo: 64 entregas em vez de 5022. Implementar tudo na 6.3, e rever a documentação: README do subscriber, do breaker e do Common, e a do `ISubscriber`. |
 | Callback cancelado | O subscriber deve devolver a mensagem com `basic.nack`, que não conta para o limite de entregas, em vez de `basic.reject`. Implementar na 6.3. |
 | Callback que devolve `false` | Continua a contar como sucesso para o circuito; fica documentado. No RabbitMQ é um `basic.reject` com requeue: conta para o limite de entregas e, esgotado o limite, vai para a dead letter ou perde-se. |
 | Backoff incremental com `OpenImmediately` | As reaberturas abaixo do limiar repetem a duração. Aceite: no limite é mais uma tentativa de entrega. |
+| Valores da configuração do circuito | Os negativos são rejeitados; zero é aceite. `"5"` são 5 dias: só se avisa no README. |
+| `OpenImmediately` num subscriber | Uma mensagem defeituosa abre o circuito para todos, a cada entrega. Só se avisa no README, porque está desligado por omissão. |
 | `DateTimeExtensions` | Removido: nenhum pacote o usa. |
 | S3415 em `RabbitConfig_UnitTest.cs` | Falso positivo: trocar os argumentos faz falhar os 5 casos. Falta marcá-lo no SonarCloud. |
 
@@ -39,7 +43,6 @@ As alterações ficam por commitar até serem revistas.
 | 1.2 | `Summarize` não inclui as descrições, por isso não diz a razão do problema: acrescentar? |
 | 1.2 | `HealthReport` e `HealthStatus` têm os mesmos nomes que no ASP.NET Core, e não há ligação aos health checks dele |
 | 2.1 | O breaker usa `DateTime.UtcNow`: passar a `TimeProvider`, para não depender do acerto do relógio e para os testes não esperarem (anotado, para mais tarde) |
-| 2.2, 6.3 | Comportamento com o circuito aberto quando ninguém liga `OnOpen` e `OnReset`: a mensagem anda em ciclo até ao fim do backoff (mais de 600 entregas em 3 s). Proposta: a exceção diz quanto falta, e o subscriber para a escuta e retoma sozinho. Nunca pode anular uma pausa pedida pela aplicação. Esperar com a mensagem na mão foi rejeitado, porque prende todas as que já foram entregues. |
 | 3.1 | S3971 e CA1816 em `Individual.cs` |
 | 3.2 | S3776 (`BorrowAsync`) e S2139 em `AsyncPool.cs` |
 | 3.3 | S3881 em `AsyncPool.cs` |
@@ -69,3 +72,6 @@ As alterações ficam por commitar até serem revistas.
 | `561a0dc` | O circuito reabre quando o teste falha; semiaberto aparece como `Degraded` |
 | `348658d` | O circuito ignora as chamadas canceladas; README sobre devolver `false` |
 | `5792e1b` | `DateTimeExtensions` removido |
+| `5db9a85` | O `WrapAsync` do `BlockingCircuitBreaker` não prende threads e espera pelo teste; diagramas do README corrigidos |
+| `aa7d95f` | Configuração do circuito: negativos rejeitados; `RandomIncrementalBackoff` respeita o máximo; avisos e exemplo do README |
+| `52b4483` | Teste de integração dos canais perdidos espera pela API de gestão |
