@@ -2,7 +2,7 @@ namespace FastCSharp.Circuit.Breaker;
 
 /// <summary>
 /// BreakerStrategy implements the strategy for a given circuit breaker: it decides when to open and close it.
-/// Each circuit breaker has its own instance, whose methods may be called by several threads at the same time.
+/// Each circuit breaker has its own instance, whose methods are called by one thread at a time and with the circuit locked.
 /// </summary>
 public abstract class BreakerStrategy
 {

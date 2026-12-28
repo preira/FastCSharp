@@ -128,6 +128,13 @@ public class Injection_UnitTest
     }
 
     [Fact]
+    public void ZeroIsAccepted()
+    {
+        using var services = Services(Breaker("CircuitBreaker", threshold: 0, """{ "Type": "IncrementalBackoff", "MinBackoff": "00:00:00", "Increment": "00:00:00", "MaxIncrements": 0 }"""));
+        Assert.NotNull(services.GetRequiredService<ICircuitBreaker>());
+    }
+
+    [Fact]
     public void CustomTypesAreChosenInTheConfiguration()
     {
         var json = """
@@ -185,6 +192,11 @@ public class Injection_UnitTest
     [InlineData("""{ "Strategy": { "OpenImmediately": true }, "Backoff": { "Type": "FixedBackoff", "Duration": "00:00:01" } }""", "Threshold")]
     [InlineData("""{ "Strategy": { "Threshold": 1 }, "Backoff": { "Type": "Nope" } }""", "Nope")]
     [InlineData("""{ "Strategy": { "Threshold": 1 }, "Backoff": { "Type": "IncrementalBackoff", "MinBackoff": "00:00:01" } }""", "Increment")]
+    [InlineData("""{ "Strategy": { "Threshold": -1 }, "Backoff": { "Type": "FixedBackoff", "Duration": "00:00:01" } }""", "Threshold")]
+    [InlineData("""{ "Strategy": { "Threshold": 1 }, "Backoff": { "Type": "FixedBackoff", "Duration": "-00:00:01" } }""", "Duration")]
+    [InlineData("""{ "Strategy": { "Threshold": 1 }, "Backoff": { "Type": "RandomBackoff", "MinBackoff": "-00:00:01", "Increment": "00:00:01" } }""", "MinBackoff")]
+    [InlineData("""{ "Strategy": { "Threshold": 1 }, "Backoff": { "Type": "RandomBackoff", "MinBackoff": "00:00:01", "Increment": "-00:00:01" } }""", "Increment")]
+    [InlineData("""{ "Strategy": { "Threshold": 1 }, "Backoff": { "Type": "IncrementalBackoff", "MinBackoff": "00:00:01", "Increment": "00:00:01", "MaxIncrements": -1 } }""", "MaxIncrements")]
     public void InconsistentConfigurationThrows(string breaker, string message)
     {
         using var services = Services(breaker);

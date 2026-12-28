@@ -34,7 +34,7 @@ public class RandomIncrementalBackoff : IBackoffStrategy
             Interlocked.Increment(ref counter);
             var currentCounter = Volatile.Read(ref counter);
             var currentBackoff = backoff;
-            if (currentCounter == 1)
+            if (currentCounter == 1 || maxIncrements <= 0)
             {
                 return currentBackoff;
             }

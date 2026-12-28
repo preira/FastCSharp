@@ -162,6 +162,20 @@ public class RandomIncrementalBackoff_UnitTest
         }
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void RandomIncrementalBackoff_NeverExceedsTheMaximum(long maxIncrements)
+    {
+        var second = TimeSpan.FromSeconds(1);
+        for (var i = 0; i < 100; i++)
+        {
+            var backoff = new RandomIncrementalBackoff(second, second, maxIncrements);
+            Assert.All(Enumerable.Range(0, 10).Select(_ => backoff.Duration), current => Assert.InRange(current, second, second + maxIncrements * second));
+        }
+    }
+
     [Fact]
     public void RandomIncrementalBackoff_ResetDurationsIncrements()
     {
@@ -261,7 +275,8 @@ public class RandomIncrementalBackoff_UnitTest
         TimeSpan increment = new TimeSpan(0, 0, 5);
         RandomIncrementalBackoff backoff = new RandomIncrementalBackoff(duration, increment);
         Assert.Equal<TimeSpan>(duration, backoff.Duration);
-        Assert.NotEqual<TimeSpan>(duration, backoff.Duration);
+        // Each increment may be zero, but not all of them.
+        Assert.Contains(Enumerable.Range(0, 5).Select(_ => backoff.Duration), current => current > duration);
         backoff.Reset();
         Assert.Equal<TimeSpan>(duration, backoff.Duration);
     }
@@ -272,11 +287,9 @@ public class RandomIncrementalBackoff_UnitTest
         TimeSpan duration = new TimeSpan(0, 0, 5);
         TimeSpan increment = new TimeSpan(0, 0, 5);
         RandomBackoff backoff = new RandomBackoff(duration, increment);
-        Assert.True(duration < backoff.Duration, $"Duration should add increment. duration < backoff.Duration : {duration} <= {backoff.Duration}");
-        Assert.True(duration + increment > backoff.Duration, $"Duration should add increment. duration > backoff.Duration : {duration} >= {backoff.Duration}");
+        Assert.InRange(backoff.Duration, duration, duration + increment);
         backoff.Reset();
-        Assert.True(duration < backoff.Duration, $"Duration should add increment. duration < backoff.Duration : {duration} <= {backoff.Duration}");
-        Assert.True(duration + increment > backoff.Duration, $"Duration should add increment. duration > backoff.Duration : {duration} >= {backoff.Duration}");
+        Assert.InRange(backoff.Duration, duration, duration + increment);
     }
 }
 

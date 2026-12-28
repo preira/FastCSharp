@@ -49,6 +49,13 @@ public class CircuitBreakerConfig
 
     internal static T Required<T>(T? value, string name) => 
         value ?? throw new IncorrectInitializationException($"Circuit breaker configuration is missing the setting '{name}'.");
+
+    internal static T NotNegative<T>(T? value, string name) where T : struct, IComparable<T>
+    {
+        var given = Required(value, name)!.Value;
+        if (given.CompareTo(default) < 0) throw new IncorrectInitializationException($"Circuit breaker setting '{name}' can't be negative: {given}.");
+        return given;
+    }
 }
 
 /// <summary>
@@ -81,7 +88,7 @@ public class BreakerStrategyConfig
     internal BreakerStrategy NewStrategy(IBackoffStrategy backoff, IServiceProvider? services = null) => Type switch
     {
         FailureThreshold => new FailuresThresholdBreakerStrategy(
-            (int)CircuitBreakerConfig.Required(Threshold, "Strategy:Threshold")!, backoff, OpenImmediately),
+            CircuitBreakerConfig.NotNegative(Threshold, "Strategy:Threshold"), backoff, OpenImmediately),
         _ => CircuitBreakerConfig.Custom<Func<IServiceProvider, BreakerStrategyConfig, IBackoffStrategy, BreakerStrategy>>(services, Type, "strategy type")(services!, this, backoff)
     };
 }
@@ -123,14 +130,16 @@ public class BackoffStrategyConfig
 
     internal IBackoffStrategy NewBackoff(IServiceProvider? services = null) => Type switch
     {
-        nameof(FixedBackoff) => new FixedBackoff(Required(Duration, nameof(Duration))),
-        nameof(IncrementalBackoff) => new IncrementalBackoff(Min, Step, MaxIncrements),
+        nameof(FixedBackoff) => new FixedBackoff(NotNegative(Duration, nameof(Duration))),
+        nameof(IncrementalBackoff) => new IncrementalBackoff(Min, Step, Max),
         nameof(RandomBackoff) => new RandomBackoff(Min, Step),
-        nameof(RandomIncrementalBackoff) => new RandomIncrementalBackoff(Min, Step, MaxIncrements),
+        nameof(RandomIncrementalBackoff) => new RandomIncrementalBackoff(Min, Step, Max),
         _ => CircuitBreakerConfig.Custom<Func<IServiceProvider, BackoffStrategyConfig, IBackoffStrategy>>(services, Type, "backoff type")(services!, this)
     };
 
-    private TimeSpan Min => Required(MinBackoff, nameof(MinBackoff));
-    private TimeSpan Step => Required(Increment, nameof(Increment));
-    private static TimeSpan Required(TimeSpan? value, string name) => (TimeSpan)CircuitBreakerConfig.Required(value, $"Backoff:{name}")!;
+    private TimeSpan Min => NotNegative(MinBackoff, nameof(MinBackoff));
+    private TimeSpan Step => NotNegative(Increment, nameof(Increment));
+    private long Max => NotNegative<long>(MaxIncrements, nameof(MaxIncrements));
+    private static T NotNegative<T>(T? value, string name) where T : struct, IComparable<T> => 
+        CircuitBreakerConfig.NotNegative(value, $"Backoff:{name}");
 }

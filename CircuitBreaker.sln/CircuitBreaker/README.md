@@ -59,6 +59,8 @@ public class Payments([FromKeyedServices("PaymentsBreaker")] ICircuitBreaker bre
 
 `Strategy` tells when to open the circuit. `FailureThresholdStrategy` tolerates `Threshold` consecutive failures and opens on the next one. With `"OpenImmediately": true` it opens on the first exception that isn't a `CircuitException`.  
 
+Be careful with `OpenImmediately` in a subscriber: a message that causes an unexpected exception in your code, such as a `NullReferenceException`, opens the circuit for everyone, and again each time it is delivered until its delivery limit is exceeded.  
+
 To disable a circuit breaker, set `"Enabled": false`. The wrapped code is always executed, no events are raised and your code doesn't change. It may also be set per environment, e.g. with `CircuitBreaker__Enabled=false`.  
 
 `Backoff` tells for how long:  
@@ -70,9 +72,11 @@ To disable a circuit breaker, set `"Enabled": false`. The wrapped code is always
 | `RandomBackoff` | `MinBackoff`, and `Increment` as the maximum random value to add |
 | `RandomIncrementalBackoff` | `MinBackoff`, `Increment` as the maximum random value to add each time, `MaxIncrements` (100 by default) |
 
+Write the durations as `hh:mm:ss`, or `d.hh:mm:ss`: `"00:00:05"` is 5 seconds, but `"5"` is **5 days**.  
+
 The incremental types keep growing while the resource fails, and return to `MinBackoff` on the first success.  
 
-An incomplete configuration throws an `IncorrectInitializationException` when the circuit breaker is injected.  
+An incomplete configuration, or one with negative values, throws an `IncorrectInitializationException` when the circuit breaker is injected.  
 
 ## Your own strategies
 Extend `BreakerStrategy` to decide when to open the circuit, or implement `IBackoffStrategy` to decide for how long. Give them a name and choose it in the configuration, with your settings in `Options`:  
@@ -90,18 +94,18 @@ public class FailureRateStrategy(int calls, double maxRate, IBackoffStrategy bac
     }
     public override void RegisterFailure()
     {
-        if (Register(isFailure: true)) Breaker?.Open(backoff.Duration);
+        if (!Register(isFailure: true)) return;
+        // Otherwise a single failure would open it again after the recovery.
+        results.Clear();
+        Breaker?.Open(backoff.Duration);
     }
     public override void RegisterUncontrolledFailure() => RegisterFailure();
 
     private bool Register(bool isFailure)
     {
-        lock (results)
-        {
-            results.Enqueue(isFailure);
-            if (results.Count > calls) results.Dequeue();
-            return results.Count == calls && results.Count(failed => failed) > calls * maxRate;
-        }
+        results.Enqueue(isFailure);
+        if (results.Count > calls) results.Dequeue();
+        return results.Count == calls && results.Count(failed => failed) > calls * maxRate;
     }
 }
 
@@ -114,7 +118,7 @@ builder.Services.AddCircuitBreaker(builder.Configuration);
 ```
 * `AddBackoffStrategy` does the same for a backoff, and `AddCircuitBreakerType` for a circuit breaker, which may extend `CircuitBreaker`, `BlockingCircuitBreaker`, `EventDrivenCircuitBreaker` or `AbstractBreaker`. To do something with the calls that aren't allowed, override `OnRejected` and, if it waits, `OnRejectedAsync` too.
 * Return a new instance each time: they have state, and each circuit breaker needs its own.
-* A strategy, and its backoff, is called by one thread at a time and with the circuit locked, so it must be fast.
+* A strategy, and its backoff, is called by one thread at a time and with the circuit locked, so it must be fast and needs no locks of its own.
 * `RegisterSucess` must close the circuit. Otherwise, after a backoff it would never go back to normal.
 
 ## After the backoff
@@ -279,6 +283,7 @@ sequenceDiagram
 
 ## Migrating to 4.0
 * `WrapAsync` of a `BlockingCircuitBreaker` no longer blocks the thread while the circuit is open, so it returns at once: await its result. It also waits while the resource is being tested, instead of failing.
+* Negative values in the configuration throw an exception. They used to be accepted, and with a negative duration the circuit didn't stay open.
 * Cancelled calls no longer count as failures. See [Usage](#usage) if you make your own timeouts with `CancelAfter`.
 * The listeners of `OnOpen` and `OnReset` return a `Task`, instead of `void`. Asynchronous ones don't change. In the others, add `return Task.CompletedTask`.
 * Circuit breakers are only available through dependency injection. `CircuitBreakerFactory` and `CircuitBreakerBuilder` were removed, and the circuit breakers can't be created with `new`. Use `services.AddCircuitBreaker(configuration)` and inject `ICircuitBreaker` or `IEventDrivenCircuitBreaker`.

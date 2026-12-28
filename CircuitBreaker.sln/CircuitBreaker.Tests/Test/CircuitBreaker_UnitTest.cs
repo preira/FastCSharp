@@ -426,7 +426,6 @@ public class BlockingCircuitBreaker_Tests
     }
 
     [Fact]
-    // TODO: Fix this test
     public async Task UnControlledFailureRecovery()
     {
         TimeSpan timeout = Util._half_sec_backoff;
