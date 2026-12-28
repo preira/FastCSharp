@@ -251,7 +251,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
             await channel!.QueueDeclarePassiveAsync(queue: QConfig.Name!, CancellationToken.None);
 
             // BasicQos configuration setting from config read.
-            await channel.BasicQosAsync(QConfig.PrefetchSize ?? 0, QConfig.PrefetchCount ?? 0, global: false, CancellationToken.None);
+            await channel.BasicQosAsync(prefetchSize: 0, QConfig.PrefetchCount ?? 0, global: false, CancellationToken.None);
 
             // It may have been paused meanwhile.
             cancellation.ThrowIfCancellationRequested();

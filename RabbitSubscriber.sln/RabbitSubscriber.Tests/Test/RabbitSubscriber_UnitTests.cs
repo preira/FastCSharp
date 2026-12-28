@@ -38,7 +38,6 @@ public class RabbitSubscriber_UnitTest
         {
             Name = "queue.name",
             PrefetchCount = 1,
-            PrefetchSize = 0,
         };
         var connection = new Mock<IConnection>();
 
@@ -56,7 +55,6 @@ public class RabbitSubscriber_UnitTest
         {
             Name = "queue.name",
             PrefetchCount = 1,
-            PrefetchSize = 0,
         };
         var connection = new Mock<IConnection>();
         connectionFactory.Setup(factory => factory.CreateConnectionAsync(CancellationToken.None)).ReturnsAsync(connection.Object);
@@ -73,7 +71,7 @@ public class RabbitSubscriber_UnitTest
             await subscriber.RegisterAsync(async (msg) => await new Task<bool>(() => true));
 
             channel.Verify(channel => channel.QueueDeclarePassiveAsync(queue.Name, It.IsAny<CancellationToken>()), Times.Once);
-            channel.Verify(channel => channel.BasicQosAsync((uint)queue.PrefetchSize, (ushort)queue.PrefetchCount, false, It.IsAny<CancellationToken>()), Times.Once);
+            channel.Verify(channel => channel.BasicQosAsync(0, (ushort)queue.PrefetchCount, false, It.IsAny<CancellationToken>()), Times.Once);
 
             Assert.False(subscriber.IsHealthy);
 
@@ -91,7 +89,6 @@ public class RabbitSubscriber_UnitTest
         {
             Name = "queue.name",
             PrefetchCount = 1,
-            PrefetchSize = 0,
         };
         var connection = new Mock<IConnection>();
         connectionFactory.Setup(factory => factory.CreateConnectionAsync(CancellationToken.None)).ReturnsAsync(connection.Object);
@@ -149,7 +146,6 @@ public class RabbitSubscriber_UnitTest
         {
             Name = "queue.name",
             PrefetchCount = 1,
-            PrefetchSize = 0,
         };
         var connection = new Mock<IConnection>();
         connectionFactory.Setup(factory => factory.CreateConnectionAsync(CancellationToken.None)).ReturnsAsync(connection.Object);
@@ -196,7 +192,6 @@ public class RabbitSubscriber_UnitTest
         {
             Name = "queue.name",
             PrefetchCount = 1,
-            PrefetchSize = 0,
         };
         var connection = new Mock<IConnection>();
         connectionFactory.Setup(factory => factory.CreateConnectionAsync(CancellationToken.None)).ReturnsAsync(connection.Object);
@@ -276,7 +271,6 @@ public class RabbitSubscriber_UnitTest
         {
             Name = "queue.name",
             PrefetchCount = 1,
-            PrefetchSize = 0,
         };
         var connection = new Mock<IConnection>();
         connectionFactory.Setup(factory => factory.CreateConnectionAsync(CancellationToken.None)).ReturnsAsync(connection.Object);
@@ -321,7 +315,6 @@ public class RabbitSubscriber_UnitTest
         {
             Name = "queue.name",
             PrefetchCount = 1,
-            PrefetchSize = 0,
         };
         var connection = new Mock<IConnection>();
         connectionFactory.Setup(factory => factory.CreateConnectionAsync(CancellationToken.None)).ReturnsAsync(connection.Object);
@@ -368,7 +361,6 @@ public class RabbitSubscriber_UnitTest
         {
             Name = "queue.name",
             PrefetchCount = 1,
-            PrefetchSize = 0,
         };
         var connection = new Mock<IConnection>();
         connectionFactory.Setup(factory => factory.CreateConnectionAsync(CancellationToken.None)).ReturnsAsync(connection.Object);
@@ -398,7 +390,6 @@ public class RabbitSubscriber_UnitTest
         {
             Name = "queue.name",
             PrefetchCount = 1,
-            PrefetchSize = 0,
         };
         var connection = new Mock<IConnection>();
         connectionFactory.Setup(factory => factory.CreateConnectionAsync(CancellationToken.None)).ReturnsAsync(connection.Object);
@@ -429,7 +420,6 @@ public class RabbitSubscriber_UnitTest
         {
             Name = "queue.name",
             PrefetchCount = 1,
-            PrefetchSize = 0,
         };
         var connection = new Mock<IConnection>();
         connectionFactory.Setup(factory => factory.CreateConnectionAsync(CancellationToken.None)).ReturnsAsync(connection.Object);
@@ -628,7 +618,6 @@ public class RabbitSubscriber_UnitTest
         {
             Name = "queue.name",
             PrefetchCount = 1,
-            PrefetchSize = 0,
         };
         var connection = new Mock<IConnection>();
         connectionFactory.Setup(factory => factory.CreateConnectionAsync(CancellationToken.None)).ReturnsAsync(connection.Object);
@@ -660,7 +649,6 @@ public class RabbitSubscriber_UnitTest
         {
             Name = "queue.name",
             PrefetchCount = 1,
-            PrefetchSize = 0,
         };
         var connection = new Mock<IConnection>();
         connectionFactory.Setup(factory => factory.CreateConnectionAsync(CancellationToken.None)).ReturnsAsync(connection.Object);

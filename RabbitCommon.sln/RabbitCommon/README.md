@@ -19,12 +19,12 @@ Configuration and connection management shared by FastCSharp.RabbitPublisher and
       {
         "Connection": "MAIN",
         "VHost": "sales",
-        "Exchanges": { "ORDERS": { "Name": "orders", "Type": "topic", "RoutingKeys": [ "order.new" ] } }
+        "Exchanges": { "ORDERS": { "Name": "orders", "RoutingKeys": [ "order.new" ] } }
       },
       {
         "Connection": "MAIN",
         "VHost": "billing",
-        "Exchanges": { "INVOICES": { "Name": "amq.direct", "Type": "direct", "Queues": { "INVOICES_QUEUE": "invoices.q" } } }
+        "Exchanges": { "INVOICES": { "Name": "amq.direct", "Queues": { "INVOICES_QUEUE": "invoices.q" } } }
       }
     ],
     "Subscribers": [
@@ -40,7 +40,22 @@ Configuration and connection management shared by FastCSharp.RabbitPublisher and
 * A cluster with several virtual hosts is declared once in `Connections` and used by several publishers and subscribers. In RabbitMQ each connection opens a single virtual host, so each one still gets its own connections.
 * When `VHost` is omitted, the default one (`/`) is used.
 * Your code refers to exchanges and queues by key (e.g. `ORDERS`), so each key must be unique in the whole configuration.
-* An inconsistent configuration throws an `IncorrectInitializationException` when the first publisher or subscriber is injected.
+* The configuration is checked when the first publisher or subscriber is injected. An unknown setting, an invalid value or an inconsistency, such as a `UserName` without `Password`, throws an `IncorrectInitializationException` that tells what to correct. Only what is inside `Options` is up to you.
+* Write the durations as `hh:mm:ss`: `"00:00:10"` is 10 seconds, but `"10"` is **10 days**.
+
+## TLS
+**Without `Ssl` the connection isn't encrypted**, and neither are the credentials. To use TLS:  
+```json
+"Connections": {
+  "MAIN": { "HostName": "rabbit.example.com", "Ssl": { "Enabled": true }, "UserName": "sales", "Password": "..." }
+}
+```
+* The default port becomes 5671. If you set `Port`, it must be one where the broker expects TLS.
+* The certificate of the broker must be valid for `ServerName`, which is the name of the host if omitted, and be trusted by the machine. 
+* To authenticate with a client certificate, set `CertPath` and `CertPassphrase`.
+* With `Hosts`, the `Ssl` of the connection applies to all of them, except to those that have their own.
+
+The settings are the ones of the `SslOption` of the RabbitMQ client. See [TLS support](https://www.rabbitmq.com/docs/ssl) in RabbitMQ.  
 
 ## Credentials
 Use `UserName` and `Password` for basic authentication. Prefer setting the password outside the file, e.g. with the environment variable `RabbitConfig__Connections__MAIN__Password`.  
@@ -93,3 +108,9 @@ FastCSharp.RabbitSubscriber uses this difference:
 * Use `all` as the `delayed-retry-type`. With `failed`, the messages returned with `basic.nack` are delivered again at once.
 
 See the RabbitMQ documentation on [quorum queues](https://www.rabbitmq.com/docs/quorum-queues), [dead lettering](https://www.rabbitmq.com/docs/dlx) and [alternate exchanges](https://www.rabbitmq.com/docs/ae).  
+
+## Migrating to 3.0
+* A configuration that was accepted may now throw when starting: with unknown settings, invalid values, a `UserName` without `Password` or the opposite, a host without `HostName`, a `Timeout` that isn't positive, or a `MaxChannels` (10 by default) higher than `ChannelMax`. Before, they were ignored and caused other failures later.
+* `PrefetchSize` was removed. RabbitMQ doesn't support it, and a subscriber that set it couldn't start.
+* The `Type` of an exchange isn't used, and is obsolete. It may be removed from the configuration.
+* `Ssl` in a connection with `HostName` is no longer ignored.

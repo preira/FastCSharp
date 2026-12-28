@@ -54,6 +54,7 @@ public sealed class RabbitConnector
 
         if (connection.HostName != null) factory.HostName = connection.HostName;
         if (connection.Port != null) factory.Port = (int)connection.Port;
+        if (connection.Ssl != null) factory.Ssl = connection.Ssl;
         if (connection.Hosts?.Count > 0) factory.EndpointResolverFactory = _ => new DefaultEndpointResolver(connection.Hosts);
         if (client.VHost != null) factory.VirtualHost = client.VHost;
         if (connection.UserName != null) factory.UserName = connection.UserName;

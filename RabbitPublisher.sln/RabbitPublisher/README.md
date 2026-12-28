@@ -19,7 +19,7 @@ Add the following configuration to `appsettings.json`.
     "Publishers": [
       {
         "Connection": "MAIN",
-        "Exchanges": { "DIRECT_EXCHANGE": { "Name": "amq.direct", "Type": "direct" } }
+        "Exchanges": { "DIRECT_EXCHANGE": { "Name": "amq.direct" } }
       }
     ]
   }

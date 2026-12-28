@@ -15,7 +15,7 @@ public static class RabbitConfigServiceExtension
     public static void AddRabbitConfig(this IServiceCollection services, IConfiguration configuration, string sectionName = nameof(RabbitConfig))
     {
         services.TryAddSingleton<IOptions<RabbitConfig>>(_ => 
-            Options.Options.Create((configuration.GetSection(sectionName).Get<RabbitConfig>() ?? new()).Validate()));
+            Options.Options.Create(RabbitConfigReader.Read(configuration, sectionName)));
         services.TryAddSingleton(sp => new RabbitConnector(
             sp.GetRequiredService<IOptions<RabbitConfig>>(), sp, sp.GetRequiredService<ILogger<RabbitConnector>>()));
     }

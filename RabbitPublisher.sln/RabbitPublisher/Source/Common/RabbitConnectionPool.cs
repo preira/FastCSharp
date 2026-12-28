@@ -39,7 +39,7 @@ internal sealed class RabbitConnectionPool : IRabbitConnectionPool
     {
         var minSize = Math.Max(config.MinSize ?? 1, 0);
         var maxSize = Math.Max(config.MaxSize ?? 5, minSize);
-        var maxChannels = config.MaxChannels ?? 10;
+        var maxChannels = config.MaxChannels ?? RabbitPoolConfig.DefaultMaxChannels;
         if (maxSize < 1) throw new ArgumentException($"{nameof(config.MaxSize)} must be greater than 0.");
         if (maxChannels < 1) throw new ArgumentException($"{nameof(config.MaxChannels)} must be greater than 0.");
         closeTimeout = config.CloseTimeout ?? TimeSpan.FromSeconds(10);

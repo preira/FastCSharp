@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using FastCSharp.Exceptions;
 using Microsoft.Extensions.Configuration;
@@ -19,8 +21,8 @@ public class RabbitConfigTests
           "CLOUD": { "Hosts": [ { "HostName": "node-1" }, { "HostName": "node-2" } ], "Credential": "cloud-token" }
         },
         "Publishers": [
-          { "Connection": "MAIN", "VHost": "sales", "Exchanges": { "ORDERS": { "Name": "orders", "RoutingKeys": [ "new" ] } } },
-          { "Connection": "MAIN", "VHost": "billing", "Timeout": "00:00:03", "Exchanges": { "INVOICES": { "Name": "invoices" } } }
+          { "Connection": "MAIN", "VHost": "sales", "Pool": { "MaxChannels": 7 }, "Exchanges": { "ORDERS": { "Name": "orders", "RoutingKeys": [ "new" ] } } },
+          { "Connection": "MAIN", "VHost": "billing", "Pool": { "MaxChannels": 3 }, "Timeout": "00:00:03", "Exchanges": { "INVOICES": { "Name": "invoices" } } }
         ],
         "Subscribers": [
           { "Connection": "CLOUD", "Queues": { "ORDERS_Q": { "Name": "orders.q", "PrefetchCount": 5 } } }
@@ -87,12 +89,80 @@ public class RabbitConfigTests
     [InlineData("\"Name\": \"orders.q\",", "", "ORDERS_Q")]
     [InlineData("\"HostName\": \"main-host\",", "", "MAIN")]
     [InlineData("\"UserName\": \"user\",", "\"UserName\": \"user\", \"Credential\": \"cloud-token\",", "not both")]
+    [InlineData("\"Password\": \"pass\",", "", "both a UserName and a Password")]
+    [InlineData("\"UserName\": \"user\",", "", "both a UserName and a Password")]
+    [InlineData("\"HostName\": \"main-host\"", "\"HostName\": \"\"", "MAIN")]
+    [InlineData("\"HostName\": \"node-1\"", "\"Port\": 1", "'RabbitConfig:Connections:CLOUD:Hosts:0' has no HostName")]
+    [InlineData("\"HostName\": \"main-host\"", "\"HostName\": \"main-host\", \"Ssl\": { \"ServerName\": \"x\" }", "MAIN:Ssl' must have Enabled")]
+    [InlineData("{ \"HostName\": \"node-1\" }", "{ }", "'RabbitConfig:Connections:CLOUD:Hosts:0' has no HostName")]
+    [InlineData("\"PrefetchCount\"", "\"PrefetchCont\"", "'RabbitConfig:Subscribers:0:Queues:ORDERS_Q:PrefetchCont'")]
+    [InlineData("\"PrefetchCount\": 5", "\"PrefetchCount\": 100000", "RabbitConfig:Subscribers:0:Queues:ORDERS_Q:PrefetchCount")]
+    [InlineData("\"PrefetchCount\"", "\"PrefetchSize\"", "Unknown setting")]
+    [InlineData("\"VHost\": \"billing\"", "\"VHots\": \"billing\"", "'RabbitConfig:Publishers:1:VHots'")]
+    [InlineData("\"HostName\": \"node-1\"", "\"HostNme\": \"node-1\"", "Hosts:0:HostNme'")]
+    [InlineData("\"MaxChannels\": 3", "\"Shrink\": { \"Perid\": \"00:01:00\" }", "Pool:Shrink:Perid'")]
+    [InlineData("\"Publishers\"", "\"Publisers\"", "'RabbitConfig:Publisers'")]
+    [InlineData("\"00:00:03\"", "\"3s\"", "'RabbitConfig:Publishers:1:Timeout'")]
+    [InlineData("\"00:00:03\"", "\"00:00:00\"", "INVOICES")]
+    [InlineData("\"00:00:03\"", "\"-00:00:03\"", "INVOICES")]
+    [InlineData("\"00:00:03\"", "\"30\"", "hh:mm:ss")]
+    [InlineData("\"MaxChannels\": 7", "\"MaxChannels\": 8", "ChannelMax of 'MAIN' is 7")]
+    [InlineData("\"MaxChannels\": 7", "", "may open 10 channels")]
     public void InconsistentConfigurationThrows(string valid, string invalid, string message)
     {
         Assert.Contains(valid, Json);
         using var services = Services(Json.Replace(valid, invalid));
         var error = Assert.Throws<IncorrectInitializationException>(() => services.GetRequiredService<IOptions<RabbitConfig>>().Value);
         Assert.Contains(message, error.Message);
+    }
+
+    [Fact]
+    public void WhatBelongsToTheApplicationOrIsObsoleteIsAccepted()
+    {
+        using var services = Services(Json
+            .Replace("\"PrefetchCount\": 5", "\"Options\": { \"Mine\": { \"X\": 1 } }")
+            .Replace("\"Name\": \"orders\"", "\"name\": \"orders\", \"Type\": \"topic\", \"Queues\": { \"Q\": \"q\" }"));
+        var config = services.GetRequiredService<IOptions<RabbitConfig>>().Value;
+        Assert.Equal("1", config.Subscribers[0].Queues["ORDERS_Q"].Options!["Mine:X"]);
+        Assert.Equal("orders", config.Publishers[0].Exchanges["ORDERS"].Name);
+    }
+
+    [Theory]
+    [InlineData("\"HostName\": \"a\", \"Ssl\": { \"Enabled\": true }", "a:5671:a")]
+    [InlineData("\"HostName\": \"a\", \"Port\": 7000, \"Ssl\": { \"Enabled\": true, \"ServerName\": \"s\" }", "a:7000:s")]
+    [InlineData("\"HostName\": \"a\", \"Ssl\": { \"Enabled\": false }", "a:5672:")]
+    [InlineData("\"HostName\": \"a\"", "a:5672:")]
+    [InlineData("\"Hosts\": [ { \"HostName\": \"a\" }, { \"HostName\": \"b\", \"Port\": 7000 } ], \"Ssl\": { \"Enabled\": true }", "a:5671:a b:7000:b")]
+    [InlineData("\"Hosts\": [ { \"HostName\": \"a\", \"Ssl\": { \"Enabled\": false } }, { \"HostName\": \"b\" } ], \"Ssl\": { \"Enabled\": true }", "a:5672: b:5671:b")]
+    [InlineData("\"Hosts\": [ { \"HostName\": \"a\", \"Ssl\": { \"Enabled\": true } }, { \"HostName\": \"b\" } ]", "a:5671:a b:5672:")]
+    public void TlsIsUsedWhenEnabled(string connection, string expected)
+    {
+        using var services = Services($$"""{ "RabbitConfig": { "Connections": { "C": { {{connection}} } }, "Publishers": [ { "Connection": "C" } ] } }""");
+        var factory = services.GetRequiredService<RabbitConnector>()
+            .NewConnectionFactory(services.GetRequiredService<IOptions<RabbitConfig>>().Value.Publishers[0], "client");
+        var endpoints = factory.EndpointResolverFactory?.Invoke([]).All() is { } all && all.Any() ? all : [factory.Endpoint];
+        Assert.Equal(expected, string.Join(" ", endpoints.OrderBy(e => e.HostName).Select(e => $"{e.HostName}:{e.Port}:{(e.Ssl.Enabled ? e.Ssl.ServerName : "")}")));
+    }
+
+    [Theory]
+    [InlineData("\"HostName\": \"127.0.0.1\", \"Port\": {0}, \"Ssl\": { \"Enabled\": true }", true)]
+    [InlineData("\"Hosts\": [ { \"HostName\": \"127.0.0.1\", \"Port\": {0} } ], \"Ssl\": { \"Enabled\": true }", true)]
+    [InlineData("\"HostName\": \"127.0.0.1\", \"Port\": {0}", false)]
+    public async Task TheConnectionStartsWithTlsWhenEnabled(string connection, bool isTls)
+    {
+        using var server = new TcpListener(IPAddress.Loopback, 0);
+        server.Start();
+        connection = connection.Replace("{0}", $"{((IPEndPoint)server.LocalEndpoint).Port}");
+        using var services = Services($$"""{ "RabbitConfig": { "Connections": { "C": { {{connection}} } }, "Publishers": [ { "Connection": "C" } ] } }""");
+        var connecting = services.GetRequiredService<RabbitConnector>()
+            .ConnectAsync(services.GetRequiredService<IOptions<RabbitConfig>>().Value.Publishers[0], "client");
+
+        var first = new byte[1];
+        using (var client = await server.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(10))) await client.GetStream().ReadExactlyAsync(first);
+        server.Stop();
+        // The first byte of a TLS handshake, or of "AMQP".
+        Assert.Equal(isTls ? 22 : (byte)'A', first[0]);
+        await Assert.ThrowsAnyAsync<Exception>(() => connecting.WaitAsync(TimeSpan.FromSeconds(20)));
     }
 
     [Fact]

@@ -22,9 +22,11 @@ public class RabbitConfig
     {
         foreach (var (name, connection) in Connections)
         {
-            Ensure(connection.HostName != null || connection.Hosts?.Count > 0, $"Connection '{name}' has no HostName nor Hosts.");
+            Ensure(!string.IsNullOrWhiteSpace(connection.HostName) || connection.Hosts?.Count > 0, $"Connection '{name}' has no HostName nor Hosts.");
             Ensure(connection.Credential == null || (connection.UserName == null && connection.Password == null), 
                 $"Connection '{name}' must have either a Credential or a UserName and Password, not both.");
+            Ensure((connection.UserName == null) == (connection.Password == null), 
+                $"Connection '{name}' must have both a UserName and a Password. If the password comes from another source, such as an environment variable, it is missing there.");
         }
 
         foreach (var connection in Publishers.Concat<RabbitClientConfig>(Subscribers).Select(client => client.Connection))
@@ -33,9 +35,24 @@ public class RabbitConfig
                 $"There is a publisher or subscriber using the connection '{connection}', which is not in Connections.");
         }
 
+        foreach (var publisher in Publishers) Validate(publisher);
+
         ValidateNames("Exchange", Publishers.SelectMany(p => p.Exchanges).Select(e => (e.Key, e.Value?.Name)));
         ValidateNames("Queue", Subscribers.SelectMany(s => s.Queues).Select(q => (q.Key, q.Value?.Name)));
         return this;
+    }
+
+    private void Validate(RabbitPublisherConfig publisher)
+    {
+        var exchanges = string.Join(", ", publisher.Exchanges.Keys);
+        Ensure(publisher.Timeout > TimeSpan.Zero && publisher.Timeout.TotalMilliseconds < int.MaxValue,
+            $"The Timeout '{publisher.Timeout}' of the publisher of '{exchanges}' must be positive and less than 24 days. Write it as hh:mm:ss, e.g. 00:00:10 for 10 seconds.");
+
+        var maxChannels = publisher.Pool?.MaxChannels ?? RabbitPoolConfig.DefaultMaxChannels;
+        // 0 means that there is no limit.
+        var channelMax = Connections[publisher.Connection!].ChannelMax ?? 0;
+        Ensure(channelMax == 0 || maxChannels <= channelMax,
+            $"The publisher of '{exchanges}' may open {maxChannels} channels in each connection, but the ChannelMax of '{publisher.Connection}' is {channelMax}. Set MaxChannels, in its Pool, up to that value.");
     }
 
     private static void ValidateNames(string kind, IEnumerable<(string Key, string? Name)> items)
@@ -67,6 +84,13 @@ public class RabbitConnectionConfig
     /// The nodes of the cluster. When set, HostName and Port are ignored.
     /// </summary>
     public IList<AmqpTcpEndpoint>? Hosts { get; set; }
+
+    /// <summary>
+    /// To use TLS, for HostName and for the Hosts that don't have their own. The default port becomes 5671, 
+    /// and the certificate of the server must be valid for the ServerName, by default the name of the host.
+    /// </summary>
+    /// <seealso href="https://www.rabbitmq.com/docs/ssl"/>
+    public SslOption? Ssl { get; set; }
 
     public string? UserName { get; set; }
     public string? Password { get; set; }
@@ -119,6 +143,8 @@ public class RabbitPublisherConfig : RabbitClientConfig
 /// </summary>
 public class RabbitPoolConfig : PoolConfig
 {
+    public const int DefaultMaxChannels = 10;
+
     /// <summary>
     /// How many channels each connection may have, 10 by default. Another connection is only opened when the others reach it.
     /// Each channel publishes one message, or one batch, at a time.
@@ -129,6 +155,10 @@ public class RabbitPoolConfig : PoolConfig
 public class ExchangeConfig
 {
     public string? Name { get; set; }
+    /// <summary>
+    /// It isn't used: the type of an exchange is up to the topology. Accepted so that the existing configurations remain valid.
+    /// </summary>
+    [Obsolete("It isn't used. The type of an exchange is up to the topology.")]
     public string? Type { get; set; }
     public IDictionary<string, string?>? Queues { get; set; }
     public IList<string>? RoutingKeys { get; set; }
@@ -148,11 +178,6 @@ public class QueueConfig
     /// </summary>
     /// <seealso href="https://www.rabbitmq.com/consumer-prefetch.html"/>
     public ushort? PrefetchCount { get; set; }
-
-    /// <summary>
-    /// Prefetch window in octets. May be set to zero, meaning "no specific limit".
-    /// </summary>
-    public ushort? PrefetchSize { get; set; }
 
     /// <summary>
     /// Logs a warning every time a message is delivered again this number of times, 0 to disable. 
