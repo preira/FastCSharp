@@ -291,7 +291,7 @@ public class BlockingCircuitBreaker_Tests
     {
         var test = new TaskCompletionSource<bool>();
         var executed = 0;
-        var (_, wrapped) = HalfClosed(TimeSpan.FromMilliseconds(100), () => { executed++; return test.Task; });
+        var (_, wrapped) = HalfClosed(TimeSpan.FromSeconds(1), () => { executed++; return test.Task; });
 
         var first = wrapped();
         var second = wrapped();
