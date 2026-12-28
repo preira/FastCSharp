@@ -37,12 +37,14 @@ public sealed class LogCollector : ILoggerProvider, ILogger
 {
     public ConcurrentQueue<string> Warnings { get; } = new();
     public ConcurrentQueue<string> Information { get; } = new();
+    public ConcurrentQueue<string> Errors { get; } = new();
     public ILogger CreateLogger(string categoryName) => this;
     public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-    public bool IsEnabled(LogLevel logLevel) => logLevel is LogLevel.Warning or LogLevel.Information;
+    public bool IsEnabled(LogLevel logLevel) => logLevel is LogLevel.Error or LogLevel.Warning or LogLevel.Information;
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
     {
-        if (IsEnabled(logLevel)) (logLevel == LogLevel.Warning ? Warnings : Information).Enqueue(formatter(state, exception));
+        if (logLevel == LogLevel.Error) Errors.Enqueue($"{DateTime.UtcNow:HH:mm:ss.fff} {formatter(state, exception)} {exception}");
+        else if (IsEnabled(logLevel)) (logLevel == LogLevel.Warning ? Warnings : Information).Enqueue(formatter(state, exception));
     }
     public void Dispose() { /* nothing to dispose */ }
 }

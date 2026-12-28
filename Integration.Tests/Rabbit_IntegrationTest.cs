@@ -5,11 +5,13 @@ using FastCSharp.Circuit.Breaker;
 using FastCSharp.Exceptions;
 using FastCSharp.Observability;
 using FastCSharp.Publisher;
+using FastCSharp.RabbitCommon;
 using FastCSharp.RabbitPublisher.Common;
 using FastCSharp.Subscriber;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
 using Xunit;
 
@@ -59,7 +61,9 @@ public class Rabbit_IntegrationTest
         Assert.True(await Publish(services, "BILLING", 2));
         Assert.True(await Publish(services, "SALES", Enumerable.Range(100, 200).ToArray()));
 
-        await Received(sales, [1, .. Enumerable.Range(100, 200)]);
+        // One at a time, which in a busy machine takes long.
+        await Broker.Eventually(() => Task.FromResult(sales.Count >= 201), "every message is received", seconds: 60);
+        Assert.Equal([1, .. Enumerable.Range(100, 200)], sales.Order());
         await Received(billing, 2);
         Assert.Equal(201, sales.Count);
         Assert.Single(billing);
@@ -763,11 +767,32 @@ public class Rabbit_IntegrationTest
     }
 
     [IntegrationFact]
+    public async Task AConnectionDoesNotKeepTheContextOfWhoOpenedIt()
+    {
+        await Broker.DeclareAsync("context");
+        await using var services = Services(Broker.Configuration("context", auth: "\"Credential\": \"token\""), new TokenProvider(TimeSpan.FromHours(1)));
+        var (connection, context) = await Task.Run(OpenAsync);
+        await Broker.Eventually(() => { GC.Collect(); return Task.FromResult(!context.IsAlive); }, "the context is collected");
+        Assert.True(connection.IsOpen);
+        await connection.DisposeAsync();
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        async Task<(IConnection, WeakReference)> OpenAsync()
+        {
+            var context = new object();
+            new AsyncLocal<object>().Value = context;
+            var client = services.GetRequiredService<IOptions<RabbitConfig>>().Value.Publishers[0];
+            return (await services.GetRequiredService<RabbitConnector>().ConnectAsync(client, "context"), new(context));
+        }
+    }
+
+    [IntegrationFact]
     public async Task TokensAreRenewedWhileTheConnectionIsOpen()
     {
         await Broker.DeclareAsync("token");
-        var tokens = new TokenProvider(TimeSpan.FromSeconds(6));
-        await using var services = Services(Broker.Configuration("token", auth: "\"Credential\": \"token\""), tokens);
+        LogCollector logs = new();
+        var tokens = new TokenProvider(TimeSpan.FromSeconds(12));
+        await using var services = Services(Broker.Configuration("token", auth: "\"Credential\": \"token\""), tokens, logs);
         var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
         var received = await Consume(subscriber);
         Assert.True(await Publish(services, "SALES", 1));
@@ -775,13 +800,14 @@ public class Rabbit_IntegrationTest
         await Broker.Eventually(async () => (await Broker.ConnectionsAsync("token-sub")).Length == 1, "the connection is listed");
         var before = await Broker.ConnectionsAsync("token-sub");
 
-        // Well after the expiration of the first token.
+        // After the expiration of the first token. It is renewed after 8 seconds, so there is time for that even in a busy machine.
         await Task.Delay(TimeSpan.FromSeconds(15));
 
-        Assert.True(subscriber.IsHealthy);
+        Assert.True(subscriber.IsHealthy, string.Join("\n", logs.Errors.Concat(logs.Warnings)));
         Assert.Equal(before, await Broker.ConnectionsAsync("token-sub"));
-        Assert.True(await Publish(services, "SALES", 2));
+        Assert.True(await Publish(services, "SALES", 2), string.Join("\n", logs.Errors.Concat(logs.Warnings)));
         await Received(received, 2);
-        Assert.True(tokens.Issued > 3);
+        // Two to open each connection, and at least one to renew it.
+        Assert.True(tokens.Issued >= 6);
     }
 }
