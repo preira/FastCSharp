@@ -12,7 +12,7 @@ As alterações ficam por commitar até serem revistas.
 - [x] 2. CircuitBreaker: 2.1 estados, 2.2 variantes, 2.3 estratégias, 2.4 configuração
 - [x] 3. Pool: 3.1 contrato, 3.2 empréstimo, 3.3 devolução e fecho, 3.4 redução, 3.5 estatísticas
 - [x] 4. RabbitCommon: 4.1 configuração, 4.2 ligação, 4.3 erros
-- [ ] 5. Publicação: 5.1 interface (feita), **5.2 ligações (em curso)**, 5.3 canal, 5.4 publisher, 5.5 injeção
+- [ ] 5. Publicação: 5.1 interface (feita), 5.2 ligações (feita), **5.3 canal (em curso)**, 5.4 publisher, 5.5 injeção
 - [ ] 6. Subscrição: 6.1 interface, 6.2 arranque e pausa, 6.3 ack e nack, 6.4 saúde, 6.5 injeção
 - [ ] 7. Testes de integração e balanço
 
@@ -58,15 +58,19 @@ As alterações ficam por commitar até serem revistas.
 | TLS | `Ssl` na ligação, com a porta 5671 e o nome do servidor por omissão. Antes, com `HostName`, era ignorado e a ligação não era cifrada. |
 | `Type` do exchange | Obsoleto, mas aceite. Desde outubro de 2023 (`4d0dc2a`) que nenhum código o usa: o tipo é da topologia. |
 | `PrefetchSize` | Removido. Existe no protocolo AMQP 0-9-1, e por isso no cliente, mas, que se saiba, o RabbitMQ nunca o suportou: recusa qualquer valor diferente de 0 com `NOT_IMPLEMENTED - prefetch_size!=0`. [Já era assim em 2010](https://lists.rabbitmq.com/pipermail/rabbitmq-discuss/2010-March/006757.html) e [continua a ser](https://www.rabbitmq.com/docs/specification). Estava na biblioteca desde abril de 2023 (`86e7188`) e só funcionava com 0. |
-| `ChannelMax` e `MaxChannels` | Vale o menor dos dois, com um aviso no log, em vez de um erro: só se perde capacidade. Falta fazer o mesmo com o limite que vem do broker (5.2). |
+| `ChannelMax` e `MaxChannels` | Vale o menor dos dois, com um aviso no log, em vez de um erro: só se perde capacidade. O mesmo com o limite do broker, que só se sabe ao abrir a ligação: o que não couber vai para outra ligação e, com todas cheias, espera. |
 | Renovação de tokens | Se falhar, repete várias vezes antes de o token expirar, e nunca espera mais de um dia. A ligação não guarda o contexto de quem a abriu. |
 | `Heartbeat` e `NetworkRecoveryInterval` | Até 1 hora. O segundo tem de ser positivo. |
 | Ligação que não consegue recuperar | Cada tentativa falhada fica no log, com a causa. No publisher, se o erro for permanente, a ligação é dada por perdida e a mensagem seguinte abre outra, que lança o erro certo. Antes, com a password mudada, devolvia `false` sem nunca dizer porquê. |
 | Erros de TLS | Permanentes, se todos os hosts falharem por isso. Um erro igual vindo do fornecedor de credenciais é temporário. |
 | Token recusado | Continua permanente, porque o broker responde o mesmo a uma password errada. O README diz que a mensagem seguinte volta a tentar. |
 | Resultado do `PublishAsync` | `PublishResult`, que se usa como `bool` e tem quatro estados: `Published`, `Unavailable` (não foi enviada), `Refused` (o broker recusou-a) e `Unconfirmed` (o único em que repetir pode duplicar). Um lote só é `Refused` se todas forem recusadas. O objeto JSON que um endpoint passa a devolver sem avisar está na migração. |
-| Cancelar a publicação | `CancellationToken` opcional no `PublishAsync`, no `GetChannelAsync` e no `BorrowAsync`. Lança `OperationCanceledException`; se a mensagem já tinha sido enviada, pode ter sido publicada. Uma criação já começada no Pool continua, para os pedidos seguintes. |
+| Cancelar a publicação | `CancellationToken` opcional no `PublishAsync`, no `GetChannelAsync` e no `BorrowAsync`. Lança `OperationCanceledException`; se a mensagem já tinha sido enviada, pode ter sido publicada. Uma criação já começada no Pool continua, para os pedidos seguintes. A espera pelo lock também é cancelável, exceto em `WaitForPulseAsync`, onde sair sem o lock dava `SemaphoreFullException`: o `CancellationToken.None` explícito resolve aí o S8949. |
 | Pacote Publisher | Depende do Common em vez do Pool. O README explica a interface sem depender do broker. Os testes, que só testavam uma classe falsa, foram substituídos. |
+| Partilha de ligações | Os destinos da mesma entrada de `Publishers` partilham ligações e canais; entradas diferentes nunca. Serve para escolher entre partilhar e isolar, por isso não há mais nenhuma opção. Está no README. |
+| Saúde do publisher | Depende só da ligação, e não de haver canais livres: antes, um pico de carga dava `Unhealthy`. |
+| Broker sem memória ou disco | O aviso do broker passa a ser ouvido: dá logo `Unavailable`, sem enviar, e a saúde fica `Degraded`. A primeira mensagem de cada ligação dá `Unconfirmed`, porque o aviso só chega depois dela. |
+| Logs de uma falha de ligação | Dois em vez de três: o do pool, com o nome dele, e o da mensagem. Resolve o S2139. |
 
 ## Por discutir
 | Inspeção | Tema |
@@ -75,9 +79,6 @@ As alterações ficam por commitar até serem revistas.
 | 1.2 | `HealthReport` e `HealthStatus` têm os mesmos nomes que no ASP.NET Core, e não há ligação aos health checks dele |
 | 2.1 | O breaker usa `DateTime.UtcNow`: passar a `TimeProvider`, para não depender do acerto do relógio e para os testes não esperarem (anotado, para mais tarde) |
 | 5.5 | Os `Handler` do publisher só funcionam registados como `IList<Handler<T>>`, o que não está documentado |
-| 5.2 | Partilhar as ligações entre as entradas de `Publishers` com a mesma ligação e virtual host, e ter ou não um pool de canais por destino |
-| 5.2 | S2139 em `RabbitConnectionPool.cs` |
-| 5.2 | Um `MaxChannels` maior do que o `channel_max` do broker: usar o menor, com um aviso, como com o `ChannelMax` da configuração |
 | 5.3 | TODO em `RabbitChannel.cs`: a verificação do destino, uma vez por ligação, deve ser configurável? |
 | 6.2 | `PrefetchCount` sem limite por omissão: pode trazer a fila inteira para memória |
 | 6.2 | S6966 em `RabbitSubscriberImpl.cs` (`Cancel` ou `CancelAsync`) |
@@ -130,3 +131,5 @@ As alterações ficam por commitar até serem revistas.
 | `12277d5` | Testes de integração do resultado e do cancelamento |
 | `873d4e5` | Publisher: `To` e `Destinations`; os métodos antigos e `Exchanges` ficam obsoletos; os erros dizem o destino, o exchange e a fila |
 | `55bddc2` | Testes de integração com destinos |
+| `5ac4873` | Publisher: respeita o limite de canais do broker e do `MaxSize`; broker bloqueado dá logo `Unavailable` e saúde `Degraded`; a saúde não precisa de um canal livre. Pool: espera pelo lock cancelável |
+| `9d11879` | Teste de integração do limite de canais do broker |
