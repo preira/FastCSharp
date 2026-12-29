@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using System.Security.Authentication;
 using FastCSharp.Exceptions;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
@@ -14,6 +15,7 @@ public class RabbitErrors_UnitTest
     [InlineData(404, "NOT_FOUND - no exchange 'x' in vhost '/'", true)]
     [InlineData(404, "NOT_FOUND - no queue 'x' in vhost '/'", true)]
     [InlineData(403, "ACCESS_REFUSED - write access to exchange 'x' in vhost '/' refused for user 'u'", true)]
+    [InlineData(403, "ACCESS_REFUSED - write access to exchange 'a-very-long-name' in vhos...", true)]
     [InlineData(403, "ACCESS_REFUSED - cannot publish to internal exchange 'x' in vhost '/'", true)]
     [InlineData(530, "NOT_ALLOWED - vhost x not found", true)]
     [InlineData(530, "NOT_ALLOWED - access to vhost '/' refused for user 'u'", true)]
@@ -40,6 +42,21 @@ public class RabbitErrors_UnitTest
             Assert.Equal($"context: {text}", failure.Message);
             Assert.Same(e, failure.InnerException);
         }
+    }
+
+    [Fact]
+    public void AWrongCertificateIsPermanent()
+    {
+        var tls = new AuthenticationException("The remote certificate was rejected");
+        var failure = RabbitErrors.AsPermanent(new BrokerUnreachableException(new AggregateException(tls, tls)), "context");
+        Assert.StartsWith("context: The TLS connection failed. Check the certificate", failure?.Message);
+        Assert.EndsWith(tls.Message, failure?.Message);
+
+        // Another host may work later.
+        Assert.Null(RabbitErrors.AsPermanent(new BrokerUnreachableException(new AggregateException(tls, new SocketException())), ""));
+        // It comes from the provider of the credentials.
+        Assert.Null(RabbitErrors.AsPermanent(new BrokerUnreachableException(tls), ""));
+        Assert.Null(RabbitErrors.AsPermanent(new AggregateException(), ""));
     }
 
     [Fact]

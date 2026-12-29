@@ -5,6 +5,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
 using RabbitMQ.Client;
+using RabbitMQ.Client.Events;
+using RabbitMQ.Client.Exceptions;
 using Xunit;
 
 namespace FastCSharp.RabbitPublisher.Tests;
@@ -207,6 +209,27 @@ public class RabbitConnectionPoolTests
         await ClosesUntil(pool, connections: 1, channels: 1);
         VerifyClosed(connections[0], Times.Once());
         await other.DisposeAsync();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AConnectionThatCannotRecoverIsReplaced(bool isPermanent)
+    {
+        await using var pool = NewPool(max: 1, maxChannels: 2);
+        var used = await Use(pool, 2);
+        await used[0].DisposeAsync();
+        connections[0].Setup(c => c.IsOpen).Returns(false);
+        Exception error = isPermanent ? new AuthenticationFailureException("ACCESS_REFUSED") : new BrokerUnreachableException(new TimeoutException());
+        await connections[0].RaiseAsync(c => c.ConnectionRecoveryErrorAsync += null, new object(), new ConnectionRecoveryErrorEventArgs(error));
+
+        await Return(await Use(pool, 1));
+        Assert.Equal(isPermanent ? 2 : 1, connections.Count);
+        // It is only closed after its last channel is returned.
+        VerifyClosed(connections[0], Times.Never());
+        await used[1].DisposeAsync();
+        await ClosesUntil(pool, connections: 1, channels: isPermanent ? 1 : 2);
+        VerifyClosed(connections[0], isPermanent ? Times.Once() : Times.Never());
     }
 
     [Fact]

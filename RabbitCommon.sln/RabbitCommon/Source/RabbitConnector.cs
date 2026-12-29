@@ -43,6 +43,12 @@ public sealed class RabbitConnector
     {
         var factory = NewConnectionFactory(client, clientName);
         var connection = await factory.CreateConnectionAsync();
+        connection.ConnectionRecoveryErrorAsync += (_, args) =>
+        {
+            // Otherwise only the reason why it was lost would be known, and not why it doesn't recover.
+            logger.LogWarning(args.Exception, "Could not recover the connection '{Name}'. Trying again in {Interval}.", clientName, factory.NetworkRecoveryInterval);
+            return Task.CompletedTask;
+        };
         if (factory.CredentialsProvider != null)
         {
             _ = RenewCredentialsAsync(connection, factory.CredentialsProvider, factory.AutomaticRecoveryEnabled);

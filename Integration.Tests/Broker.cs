@@ -109,6 +109,15 @@ public static class Broker
         return vhost;
     }
 
+    /// <summary>
+    /// Creates the user, or changes its password.
+    /// </summary>
+    public static async Task DeclareUserAsync(string name, string password)
+    {
+        await Send(HttpMethod.Put, $"users/{name}", new { password, tags = "" });
+        await Send(HttpMethod.Put, $"permissions/{Sales}/{name}", new { configure = ".*", write = ".*", read = ".*" });
+    }
+
     public static Task PublishRawAsync(string name, string payload) => Send(HttpMethod.Post, $"exchanges/{Sales}/{name}.ex/publish", 
         new { properties = new { }, routing_key = "new", payload, payload_encoding = "string" });
 

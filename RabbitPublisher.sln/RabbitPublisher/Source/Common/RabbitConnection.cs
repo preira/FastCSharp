@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using FastCSharp.RabbitCommon;
 using RabbitMQ.Client;
 
 namespace FastCSharp.RabbitPublisher.Common;
@@ -41,7 +42,8 @@ internal sealed class RabbitConnection(long number, bool isRecoverable)
     public Task Closed => closed.Task;
 
     /// <summary>
-    /// It could not be opened, or was lost and doesn't recover by itself.
+    /// It could not be opened, or was lost and doesn't recover by itself. If it can't recover because of a permanent error, 
+    /// another one is opened for the next message, which gets that error, or works if it was corrected meanwhile.
     /// </summary>
     public bool IsLost => isFailed || (!isRecoverable && value is { IsOpen: false });
     public bool IsOpen => value is { IsOpen: true };
@@ -60,7 +62,13 @@ internal sealed class RabbitConnection(long number, bool isRecoverable)
         {
             try
             {
-                return value = await open();
+                var opened = await open();
+                opened.ConnectionRecoveryErrorAsync += (_, args) =>
+                {
+                    if (RabbitErrors.AsPermanent(args.Exception, "") != null) isFailed = true;
+                    return Task.CompletedTask;
+                };
+                return value = opened;
             }
             catch
             {

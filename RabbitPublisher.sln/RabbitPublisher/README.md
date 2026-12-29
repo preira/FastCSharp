@@ -138,10 +138,15 @@ The `message-id` and `correlation-id` properties of AMQP are not set, by design.
 | The broker didn't confirm within `Timeout` | Returns `false` | Try again later. The message may have been published, so it may be duplicated |
 | The exchange or the queue doesn't exist, or a message published with `ForQueue` doesn't reach any queue | Throws `PermanentFailureException` | Fix the topology or the configuration |
 | Wrong credentials, unknown virtual host or no permission | Throws `PermanentFailureException` | Fix the configuration or the broker |
+| The certificate of the broker isn't accepted, or the port doesn't use TLS | Throws `PermanentFailureException` | Fix the certificate, or the `Ssl` and the port in the configuration |
 | The message is larger than the broker accepts | Throws `PermanentFailureException` | Fix the message |
 | The message can't be serialized, or a handler throws | Throws that exception | Fix the code |
 
 Everything that returns `false` is also logged. `PermanentFailureException` is in `FastCSharp.Exceptions` and has the original error in `InnerException`.  
+
+A `PermanentFailureException` doesn't block the publisher: the next message tries again, so it works as soon as the cause is fixed. The broker gives the same answer to a wrong password and to a token that expired or that it can't validate at the moment. If you use tokens, it may be worth trying again a few times.  
+
+The broker only checks the password when a connection is opened, so a wrong one may only be noticed when the connection is lost. `PublishAsync` then returns `false` until the first attempt to recover, 5 seconds later by default, and throws after it.
 
 The publisher doesn't try again by itself. Limit the attempts and wait between them, for example with a [circuit breaker](https://github.com/preira/FastCSharp/blob/main/CircuitBreaker.sln/CircuitBreaker/README.md).  
 

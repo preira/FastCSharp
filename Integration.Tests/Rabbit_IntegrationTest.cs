@@ -426,6 +426,32 @@ public class Rabbit_IntegrationTest
     }
 
     [IntegrationFact]
+    public async Task ThePublisherReportsWhyTheConnectionDoesNotRecover()
+    {
+        await Broker.DeclareAsync("rotated");
+        await Broker.DeclareUserAsync("it-rotated", "old");
+        var configuration = Broker.Configuration("rotated", "\"UserName\": \"it-rotated\", \"Password\": \"old\", \"NetworkRecoveryInterval\": \"00:00:01\"");
+        using var logs = new LogCollector();
+        await using var services = Services(configuration, logs: logs);
+        Assert.True(await Publish(services, "SALES", 1));
+
+        await Broker.DeclareUserAsync("it-rotated", "new");
+        await Broker.CloseConnectionsAsync("rotated-pub");
+        await Broker.Eventually(async () =>
+        {
+            try { return await Publish(services, "SALES", 2) && false; }
+            catch (PermanentFailureException e) { return e.Message.Contains("Login was refused"); }
+        }, "the wrong password is reported");
+        Assert.Contains(logs.Warnings, w => w.StartsWith("Could not recover the connection 'rotated-pub"));
+
+        await Broker.DeclareUserAsync("it-rotated", "old");
+        Assert.True(await Publish(services, "SALES", 3));
+        // The lost connection doesn't come back.
+        await Task.Delay(TimeSpan.FromSeconds(7));
+        Assert.Single(await Broker.ConnectionsAsync("rotated-pub"));
+    }
+
+    [IntegrationFact]
     public async Task SubscriberRecoversFromAConnectionLoss()
     {
         await Broker.DeclareAsync("subrecover");

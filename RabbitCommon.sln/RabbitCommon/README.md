@@ -72,7 +72,7 @@ builder.Services.AddKeyedSingleton<ICredentialsProvider>("cloud-token", new OAut
 Credentials with an expiration are renewed while the connection is open, after two thirds of their validity and at least once a day. If that fails, the error is logged and it is tried again several times before they expire.  
 
 ## Connection loss
-Publishers and subscribers recover by themselves when the connection is lost. Set `"AutomaticRecoveryEnabled": false` in the connection to disable it (then publishers replace a lost connection with a new one, and subscribers need a call to `ResetAsync()`), and `NetworkRecoveryInterval` to change the time between attempts (5 seconds by default).  
+Publishers and subscribers recover by themselves when the connection is lost. Set `"AutomaticRecoveryEnabled": false` in the connection to disable it (then publishers replace a lost connection with a new one, and subscribers need a call to `ResetAsync()`), and `NetworkRecoveryInterval` to change the time between attempts (5 seconds by default). Each failed attempt is logged as a warning, with its cause.  
 
 A connection that fails without being closed, as when a cable is unplugged, is noticed when there is no news from the broker for the time of `Heartbeat`: 60 seconds by default, or the value of the broker if it is lower. Both are durations, up to 1 hour: `"Heartbeat": "00:00:20"`.  
 
