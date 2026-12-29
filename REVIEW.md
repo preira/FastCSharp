@@ -64,6 +64,9 @@ As alterações ficam por commitar até serem revistas.
 | Ligação que não consegue recuperar | Cada tentativa falhada fica no log, com a causa. No publisher, se o erro for permanente, a ligação é dada por perdida e a mensagem seguinte abre outra, que lança o erro certo. Antes, com a password mudada, devolvia `false` sem nunca dizer porquê. |
 | Erros de TLS | Permanentes, se todos os hosts falharem por isso. Um erro igual vindo do fornecedor de credenciais é temporário. |
 | Token recusado | Continua permanente, porque o broker responde o mesmo a uma password errada. O README diz que a mensagem seguinte volta a tentar. |
+| Resultado do `PublishAsync` | `PublishResult`, que se usa como `bool` e tem quatro estados: `Published`, `Unavailable` (não foi enviada), `Refused` (o broker recusou-a) e `Unconfirmed` (o único em que repetir pode duplicar). Um lote só é `Refused` se todas forem recusadas. O objeto JSON que um endpoint passa a devolver sem avisar está na migração. |
+| Cancelar a publicação | `CancellationToken` opcional no `PublishAsync`, no `GetChannelAsync` e no `BorrowAsync`. Lança `OperationCanceledException`; se a mensagem já tinha sido enviada, pode ter sido publicada. Uma criação já começada no Pool continua, para os pedidos seguintes. |
+| Pacote Publisher | Depende do Common em vez do Pool. O README explica a interface sem depender do broker. Os testes, que só testavam uma classe falsa, foram substituídos. |
 
 ## Por discutir
 | Inspeção | Tema |
@@ -71,9 +74,7 @@ As alterações ficam por commitar até serem revistas.
 | 1.2 | `Summarize` não inclui as descrições, por isso não diz a razão do problema: acrescentar? |
 | 1.2 | `HealthReport` e `HealthStatus` têm os mesmos nomes que no ASP.NET Core, e não há ligação aos health checks dele |
 | 2.1 | O breaker usa `DateTime.UtcNow`: passar a `TimeProvider`, para não depender do acerto do relógio e para os testes não esperarem (anotado, para mais tarde) |
-| 5.1 | `PublishAsync` devolver um resultado com a razão, convertível para `bool`, que diga se a mensagem pode ter sido publicada |
-| 5.1 | `CancellationToken` no `BorrowAsync` e no `PublishAsync`: decidir antes de publicar, porque muda as interfaces |
-| 5.1 | O pacote Publisher referencia o Pool sem o usar |
+| 5.5 | Os `Handler` do publisher só funcionam registados como `IList<Handler<T>>`, o que não está documentado |
 | 5.2 | S2139 em `RabbitConnectionPool.cs` |
 | 5.2 | Um `MaxChannels` maior do que o `channel_max` do broker: usar o menor, com um aviso, como com o `ChannelMax` da configuração |
 | 5.3 | TODO em `RabbitChannel.cs`: a verificação do destino, uma vez por ligação, deve ser configurável? |
@@ -84,7 +85,7 @@ As alterações ficam por commitar até serem revistas.
 | 6.2 | O `UnSubscribeAsync` e o `ResetAsync` usam o canal enquanto um callback pode estar a fazer o ack no mesmo canal: confirmar se há exclusão mútua, como o RabbitMQ pede |
 | 6.3 | S6667 no log do circuito aberto; `MessageId` sempre vazio nos logs |
 | 7 | Teste de integração com uma ligação TLS completa: o broker de testes não tem certificado. Os unitários só confirmam a porta, o nome do servidor e que a ligação começa cifrada |
-| 7 | `TokensAreRenewedWhileTheConnectionIsOpen` falha às vezes com a máquina carregada, também com o código anterior à 4.2. Causa por confirmar: a próxima falha já mostra o log |
+| 7 | `TokensAreRenewedWhileTheConnectionIsOpen` falha às vezes com a máquina carregada, também com o código anterior à 4.2. Em 29/12/2026 a ligação foi substituída a meio do teste. Não é o relógio: o do WSL e o do Windows coincidem. Causa por confirmar: só desde então é que todas as verificações mostram o log |
 
 ## Depois da revisão
 | Tema | O quê |
@@ -123,3 +124,6 @@ As alterações ficam por commitar até serem revistas.
 | `f152df9` | RabbitMQ: a renovação de tokens repete antes de expirarem; a ligação não guarda o contexto de quem a abriu; `Heartbeat` e `NetworkRecoveryInterval` validados; vale o menor entre `MaxChannels` e `ChannelMax`; S107 no `RabbitConnectionPool` |
 | `cfaa51d` | Testes de integração: contexto da ligação, e log quando a renovação de tokens falha |
 | `b2607c2` | RabbitMQ: o publisher diz porque uma ligação não recupera; erros de TLS e falta de permissão com nomes compridos passam a permanentes |
+| `a1b7e27` | Pool: os pedidos podem ser cancelados |
+| `4b2ecf2` | Publisher: `PublishResult` com a razão, `CancellationToken`, erros mais claros, sem depender do Pool; README e testes novos |
+| `12277d5` | Testes de integração do resultado e do cancelamento |
