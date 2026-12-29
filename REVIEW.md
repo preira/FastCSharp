@@ -12,7 +12,7 @@ As alterações ficam por commitar até serem revistas.
 - [x] 2. CircuitBreaker: 2.1 estados, 2.2 variantes, 2.3 estratégias, 2.4 configuração
 - [x] 3. Pool: 3.1 contrato, 3.2 empréstimo, 3.3 devolução e fecho, 3.4 redução, 3.5 estatísticas
 - [x] 4. RabbitCommon: 4.1 configuração, 4.2 ligação, 4.3 erros
-- [ ] 5. Publicação: **5.1 interface (em curso)**, 5.2 ligações, 5.3 canal, 5.4 publisher, 5.5 injeção
+- [ ] 5. Publicação: 5.1 interface (feita), **5.2 ligações (em curso)**, 5.3 canal, 5.4 publisher, 5.5 injeção
 - [ ] 6. Subscrição: 6.1 interface, 6.2 arranque e pausa, 6.3 ack e nack, 6.4 saúde, 6.5 injeção
 - [ ] 7. Testes de integração e balanço
 
@@ -20,7 +20,7 @@ As alterações ficam por commitar até serem revistas.
 | Tema | Decisão |
 |---|---|
 | Id da mensagem | Vive no envelope da aplicação, não nas propriedades AMQP. Os clientes não devem depender do broker: o objetivo é poder passar para Kafka, ou outro, mudando só a configuração. Está no README do publisher. |
-| Destinos do publisher | Acrescentar um destino lógico, `To("NEW_ORDERS")`, e marcar `ForExchange`, `ForQueue` e `ForRouting` como obsoletos. A configuração muda também: cada destino diz o exchange e a routing key ou a fila. Desenho na 5.1. |
+| Destinos do publisher | `To("NEW_ORDERS")`: o código só sabe o nome, e `Destinations`, na configuração, diz o exchange e, se for preciso, a routing key ou a fila, mas não ambas. `ForExchange`, `ForQueue`, `ForRouting` e `Exchanges` ficam obsoletos, mas funcionam, e podem ter as mesmas chaves durante a migração. Os erros dizem o destino, o exchange e a fila. |
 | Falha do ack | Distinguir a falha do ack, reject ou nack da falha do callback, no log e no tratamento. Implementar na 6.3. |
 | S3925 | Tirar `[Serializable]` das cinco exceções, incluindo as duas do CircuitBreaker (fecha também o tema na 2.1). |
 | `LogUtils` | Removido: medido, custava o mesmo que chamar o log, e escondia avisos do Sonar. Nunca foi publicado no NuGet. |
@@ -75,6 +75,7 @@ As alterações ficam por commitar até serem revistas.
 | 1.2 | `HealthReport` e `HealthStatus` têm os mesmos nomes que no ASP.NET Core, e não há ligação aos health checks dele |
 | 2.1 | O breaker usa `DateTime.UtcNow`: passar a `TimeProvider`, para não depender do acerto do relógio e para os testes não esperarem (anotado, para mais tarde) |
 | 5.5 | Os `Handler` do publisher só funcionam registados como `IList<Handler<T>>`, o que não está documentado |
+| 5.2 | Partilhar as ligações entre as entradas de `Publishers` com a mesma ligação e virtual host, e ter ou não um pool de canais por destino |
 | 5.2 | S2139 em `RabbitConnectionPool.cs` |
 | 5.2 | Um `MaxChannels` maior do que o `channel_max` do broker: usar o menor, com um aviso, como com o `ChannelMax` da configuração |
 | 5.3 | TODO em `RabbitChannel.cs`: a verificação do destino, uma vez por ligação, deve ser configurável? |
@@ -127,3 +128,5 @@ As alterações ficam por commitar até serem revistas.
 | `a1b7e27` | Pool: os pedidos podem ser cancelados |
 | `4b2ecf2` | Publisher: `PublishResult` com a razão, `CancellationToken`, erros mais claros, sem depender do Pool; README e testes novos |
 | `12277d5` | Testes de integração do resultado e do cancelamento |
+| `873d4e5` | Publisher: `To` e `Destinations`; os métodos antigos e `Exchanges` ficam obsoletos; os erros dizem o destino, o exchange e a fila |
+| `55bddc2` | Testes de integração com destinos |
