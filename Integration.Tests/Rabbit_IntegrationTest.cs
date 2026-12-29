@@ -463,6 +463,24 @@ public class Rabbit_IntegrationTest
     }
 
     [IntegrationFact]
+    public async Task TheLimitOfChannelsOfTheBrokerIsRespected()
+    {
+        await Broker.DeclareAsync("limit");
+        var configuration = Broker.Configuration("limit");
+        // More than the 256 channels per connection that the broker accepts.
+        configuration["RabbitConfig:Publishers:0:Pool:MaxChannels"] = "300";
+        using var logs = new LogCollector();
+        await using var services = Services(configuration, logs: logs);
+        var pool = services.GetRequiredKeyedService<IRabbitConnectionPool>("SALES");
+        var used = await Task.WhenAll(Enumerable.Range(0, 300).Select(_ => pool.GetChannelAsync(new object(), "limit.ex")));
+        // With all in use in one connection, the health has no channel available.
+        Assert.True(await pool.IsConnectedAsync());
+        await Broker.Eventually(async () => (await Broker.ConnectionsAsync("limit-pub")).Length == 2, "there are two connections");
+        Assert.Single(logs.Warnings, w => w.Contains("up to 256 channels"));
+        foreach (var channel in used) await channel.DisposeAsync();
+    }
+
+    [IntegrationFact]
     public async Task ACancelledMessageDoesNotAffectTheNextOnes()
     {
         await Broker.DeclareAsync("cancelled");
