@@ -82,28 +82,30 @@ internal sealed class RabbitConnectionPool : IRabbitConnectionPool
 
     private static async Task<IConnection> ConnectAsync(RabbitPublisherConfig config, RabbitConnector connector, ILoggerFactory loggerFactory)
     {
-        var logger = loggerFactory.CreateLogger<RabbitConnectionPool>();
         var clientName = $"{config.ClientName ?? "FastCSharp.RabbitPublisher"}-{Interlocked.Increment(ref instanceCount):D6}";
-        try
+        // If it fails, the error is logged by the pool of channels, whose name has the connection and the virtual host.
+        var connection = await connector.ConnectAsync(config, clientName);
+        var logger = loggerFactory.CreateLogger<RabbitConnectionPool>();
+        if (logger.IsEnabled(LogLevel.Information))
         {
-            var connection = await connector.ConnectAsync(config, clientName);
-            if (logger.IsEnabled(LogLevel.Information))
-            {
-                logger.LogInformation("Created RabbitConnection with name '{ClientProvidedName}'", clientName);
-            }
-            return connection;
+            logger.LogInformation("Created RabbitConnection with name '{ClientProvidedName}'", clientName);
         }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "Could not connect to '{Connection}', virtual host '{VHost}'. The server may be unreachable, or the credentials may be incorrect.", 
-                config.Connection, config.VHost ?? "/");
-            throw;
-        }
+        return connection;
     }
 
     public async Task<IRabbitChannel> GetChannelAsync(object owner, string exchangeName, string? queue = null, string? routingKey = null, CancellationToken cancellationToken = default)
     {
         var channel = await channels.BorrowAsync(owner, cancellationToken: cancellationToken);
+        try
+        {
+            channel.ThrowIfBlocked();
+        }
+        catch
+        {
+            // The channel is good, and works again as soon as the broker accepts messages.
+            await channel.DisposeAsync();
+            throw;
+        }
         try
         {
             await channel.SetDestinationAsync(owner, exchangeName, queue, routingKey, channels.DefaultTimeout, cancellationToken);
@@ -117,13 +119,16 @@ internal sealed class RabbitConnectionPool : IRabbitConnectionPool
         }
     }
 
-    public async Task<bool> IsConnectedAsync()
-    {
-        await using var channel = await channels.BorrowAsync(this);
-        return channel.IsConnected;
-    }
+    // It doesn't need a channel: when all are in use the connection is still good.
+    public Task<bool> IsConnectedAsync() => connections.IsConnectedAsync(channels.DefaultTimeout);
 
-    public Task<IHealthReport> ReportHealthStatusAsync() => channels.ReportHealthStatusAsync();
+    public async Task<IHealthReport> ReportHealthStatusAsync()
+    {
+        var report = await channels.ReportHealthStatusAsync();
+        return connections.BlockedReason is { } reason
+            ? new HealthReport(report.Name, HealthStatus.Degraded, $"The broker isn't accepting messages: {reason}. {report.Description}")
+            : report;
+    }
 
     // In another thread, to avoid a deadlock if the caller has a synchronization context.
     public void Dispose() => Task.Run(async () => await DisposeAsync()).GetAwaiter().GetResult();
@@ -133,6 +138,7 @@ internal sealed class RabbitConnectionPool : IRabbitConnectionPool
     /// </summary>
     public async ValueTask DisposeAsync()
     {
+        connections.RejectRequests();
         await channels.DisposeAsync();
         await connections.CloseAsync(closeTimeout);
     }

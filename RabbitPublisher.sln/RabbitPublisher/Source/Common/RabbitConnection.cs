@@ -13,6 +13,7 @@ internal sealed class RabbitConnection(long number, bool isRecoverable)
     private volatile IConnection? value;
     private volatile bool isDraining;
     private volatile bool isFailed;
+    private volatile string? blockedReason;
     private volatile int channels;
     private int available;
 
@@ -26,9 +27,9 @@ internal sealed class RabbitConnection(long number, bool isRecoverable)
 
     /// <summary>
     /// The connection with the lowest value is used first: the one with fewer channels in use, including the ones being created. 
-    /// One that is down comes last. Otherwise, since it fails fast, it would seem free and get all the messages.
+    /// One that is down, or blocked, comes last. Otherwise, since it fails fast, it would seem free and get all the messages.
     /// </summary>
-    public int Load => value is { IsOpen: false } ? int.MaxValue : channels - Volatile.Read(ref available);
+    public int Load => value is { IsOpen: false } || blockedReason != null ? int.MaxValue : channels - Volatile.Read(ref available);
 
     /// <summary>One of its channels became available, or no longer is.</summary>
     public void OnAvailabilityChanged(bool isAvailable) => Interlocked.Add(ref available, isAvailable ? 1 : -1);
@@ -47,6 +48,11 @@ internal sealed class RabbitConnection(long number, bool isRecoverable)
     /// </summary>
     public bool IsLost => isFailed || (!isRecoverable && value is { IsOpen: false });
     public bool IsOpen => value is { IsOpen: true };
+
+    /// <summary>
+    /// Why the broker isn't accepting messages from this connection, e.g. because it is low on memory. Otherwise, null.
+    /// </summary>
+    public string? BlockedReason => blockedReason;
 
     /// <summary>
     /// The exchanges and queues that are known to exist.
@@ -68,6 +74,15 @@ internal sealed class RabbitConnection(long number, bool isRecoverable)
                     if (RabbitErrors.AsPermanent(args.Exception, "") != null) isFailed = true;
                     return Task.CompletedTask;
                 };
+                // The broker only tells it after the first message that it doesn't accept.
+                opened.ConnectionBlockedAsync += (_, args) =>
+                {
+                    blockedReason = args.Reason;
+                    return Task.CompletedTask;
+                };
+                opened.ConnectionUnblockedAsync += (_, _) => Unblock();
+                // When it recovers, it is a new connection to the broker.
+                opened.ConnectionShutdownAsync += (_, _) => Unblock();
                 return value = opened;
             }
             catch
@@ -78,6 +93,12 @@ internal sealed class RabbitConnection(long number, bool isRecoverable)
         });
         // There may be no one waiting for it.
         _ = Opening.ContinueWith(task => task.Exception, TaskContinuationOptions.OnlyOnFaulted);
+    }
+
+    private Task Unblock()
+    {
+        blockedReason = null;
+        return Task.CompletedTask;
     }
 
     public void SetClosed() => closed.TrySetResult();

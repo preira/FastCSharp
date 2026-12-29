@@ -1,3 +1,5 @@
+using FastCSharp.Exceptions;
+using FastCSharp.Observability;
 using FastCSharp.Pool;
 using FastCSharp.RabbitCommon;
 using FastCSharp.RabbitPublisher.Common;
@@ -17,6 +19,7 @@ public class RabbitConnectionPoolTests
     private readonly FakeTimeProvider time = new();
     private readonly List<Mock<IConnection>> connections = new();
     private readonly List<Mock<IChannel>> channels = new();
+    private ushort brokerChannelMax;
     private Func<Task> connecting = () => Task.CompletedTask;
     private Func<string, Task> checkExchange = _ => Task.CompletedTask;
 
@@ -25,6 +28,7 @@ public class RabbitConnectionPoolTests
         var connection = new Mock<IConnection>();
         var isOpen = true;
         connection.Setup(c => c.IsOpen).Returns(() => isOpen);
+        connection.Setup(c => c.ChannelMax).Returns(brokerChannelMax);
         connection.Setup(c => c.CloseAsync(It.IsAny<ushort>(), It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .Returns(() => { isOpen = false; return Task.CompletedTask; });
         connection.Setup(c => c.CreateChannelAsync(It.IsAny<CreateChannelOptions>(), It.IsAny<CancellationToken>())).ReturnsAsync(() =>
@@ -86,6 +90,93 @@ public class RabbitConnectionPoolTests
         var used = await Use(pool, 4);
         Assert.Equal((expectedConnections, 4), (pool.Connections, pool.Channels));
         await Return(used);
+    }
+
+    [Fact]
+    public async Task TheLimitOfTheBrokerOpensAnotherConnectionAndThenTheRequestsWait()
+    {
+        brokerChannelMax = 2;
+        await using var pool = NewPool(max: 2, maxChannels: 5);
+        // All at the same time, before the limit is known.
+        var requests = Enumerable.Range(0, 7).Select(_ => pool.GetChannelAsync(new object(), "ex")).ToList();
+        for (var i = 0; i < 500 && requests.Count(r => r.IsCompleted) < 4; i++) await Task.Delay(10);
+        await Task.Delay(100);
+
+        var served = requests.Where(r => r.IsCompleted).ToList();
+        Assert.Equal((4, 2, 4), (served.Count, connections.Count, channels.Count));
+        // The others get the ones that are returned, or a new one in the place of a broken one.
+        (await served[0]).IsStalled = true;
+        await Return(await Task.WhenAll(served));
+        await Return(await Task.WhenAll(requests.Except(served)).WaitAsync(Limit));
+        Assert.Equal(2, connections.Count);
+    }
+
+    [Fact]
+    public async Task DisposingDoesNotWaitForTheRequestsWithoutRoom()
+    {
+        brokerChannelMax = 1;
+        var pool = NewPool(max: 1, maxChannels: 5);
+        var used = await Use(pool, 1);
+        var waiting = pool.GetChannelAsync(new object(), "ex");
+        await Task.Delay(100);
+        var disposing = pool.DisposeAsync().AsTask();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => waiting.WaitAsync(Limit));
+        await Return(used);
+        await disposing.WaitAsync(Limit);
+        VerifyClosed(connections[0], Times.Once());
+    }
+
+    [Fact]
+    public async Task TheHealthDoesNotNeedAChannel()
+    {
+        await using var pool = NewPool(max: 1, maxChannels: 1);
+        // Opens a connection if there is none, and only one.
+        Assert.True(await pool.IsConnectedAsync().WaitAsync(Limit));
+        var used = await Use(pool, 1);
+        Assert.True(await pool.IsConnectedAsync().WaitAsync(Limit));
+        Assert.Equal(HealthStatus.Saturated, (await pool.ReportHealthStatusAsync()).Status);
+        Assert.Single(connections);
+
+        connections[0].Setup(c => c.IsOpen).Returns(false);
+        Assert.False(await pool.IsConnectedAsync().WaitAsync(Limit));
+        await Return(used);
+    }
+
+    [Fact]
+    public async Task TheHealthTellsThatTheConnectionFailed()
+    {
+        connecting = () => throw new IOException("broker down");
+        await using var pool = NewPool(max: 1, maxChannels: 1);
+        for (var i = 0; i < 3; i++) await Assert.ThrowsAsync<IOException>(() => pool.IsConnectedAsync().WaitAsync(Limit));
+        connecting = () => Task.CompletedTask;
+        Assert.True(await pool.IsConnectedAsync().WaitAsync(Limit));
+        await ClosesUntil(pool, connections: 1, channels: 0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NothingIsSentWhileTheBrokerDoesNotAcceptMessages(bool isLost)
+    {
+        await using var pool = NewPool(max: 1, maxChannels: 2);
+        await Return(await Use(pool, 1));
+        await connections[0].RaiseAsync(c => c.ConnectionBlockedAsync += null, new object(), new ConnectionBlockedEventArgs("low on memory"));
+
+        for (var i = 0; i < 2; i++)
+        {
+            var error = await Assert.ThrowsAsync<ResourceUnavailableException>(() => pool.GetChannelAsync(new object(), "ex"));
+            Assert.Contains("low on memory", error.Message);
+        }
+        var report = await pool.ReportHealthStatusAsync();
+        Assert.Equal(HealthStatus.Degraded, report.Status);
+        Assert.Contains("low on memory", report.Description);
+
+        if (isLost) await connections[0].RaiseAsync(c => c.ConnectionShutdownAsync += null, new object(), new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "lost"));
+        else await connections[0].RaiseAsync(c => c.ConnectionUnblockedAsync += null, new object(), new AsyncEventArgs());
+        await Return(await Use(pool, 1));
+        // The channel was kept.
+        Assert.Single(channels);
+        Assert.Equal(HealthStatus.Healthy, (await pool.ReportHealthStatusAsync()).Status);
     }
 
     [Fact]

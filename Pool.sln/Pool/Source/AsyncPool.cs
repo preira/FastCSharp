@@ -133,7 +133,7 @@ where K : class, IDisposable
         var start = Stopwatch.GetTimestamp();
         var request = new LinkedListNode<Request>(new());
 
-        await _lock.WaitAsync().ConfigureAwait(false);
+        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var isHit = available.Count > requests.Count;
@@ -268,7 +268,7 @@ where K : class, IDisposable
         {
             // Always logged: the request that started it, which gets the error, may have already given up.
             stats?.Add(PoolEvent.Error);
-            logger.Log(creation == null ? LogLevel.Critical : LogLevel.Warning, ex, "Could not create a {Type} for the pool.", typeof(T).Name);
+            logger.Log(creation == null ? LogLevel.Critical : LogLevel.Warning, ex, "Could not create a {Type} for the pool '{Name}'.", typeof(T).Name, name);
             error = ex;
         }
 
@@ -319,7 +319,8 @@ where K : class, IDisposable
         // Rounded up, since a delay is truncated at milliseconds, and within what a timer accepts.
         var limit = TimeSpan.FromMilliseconds(Math.Min(Math.Ceiling(timeout.TotalMilliseconds), int.MaxValue));
         await signal.WaitAsync(limit, cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        await _lock.WaitAsync().ConfigureAwait(false);
+        // Even if it was cancelled: the caller, which checks it next, relies on having the lock, and releases it.
+        await _lock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>

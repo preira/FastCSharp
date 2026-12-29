@@ -18,8 +18,35 @@ internal sealed class RabbitConnections(
     private readonly List<RabbitConnection> connections = new();
     private long lastNumber;
     private bool disposed;
+    // How many channels fit in a connection. The broker may accept fewer than what is configured, which is only known after opening one.
+    private int capacity = maxChannels;
+    // Something changed that may give room to a channel.
+    private TaskCompletionSource changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public int Count { get { lock (sync) return connections.Count; } }
+
+    /// <summary>
+    /// Why the broker isn't accepting messages. Otherwise, null.
+    /// </summary>
+    public string? BlockedReason { get { lock (sync) return connections.Select(c => c.BlockedReason).FirstOrDefault(r => r != null); } }
+
+    /// <summary>
+    /// Whether there is a connection to the broker. Opens one if there is none.
+    /// </summary>
+    public async Task<bool> IsConnectedAsync(TimeSpan timeout)
+    {
+        RabbitConnection connection;
+        lock (sync)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            CloseLost();
+            if (connections.Any(c => c.IsOpen && !c.IsClosing)) return true;
+            // The newest one may still be opening.
+            connection = connections.LastOrDefault(c => !c.IsLost && !c.IsClosing) ?? Add();
+        }
+        await connection.Opening.WaitAsync(timeout);
+        return connection.IsOpen;
+    }
 
     /// <summary>
     /// Opens the minimum of connections, before they are needed.
@@ -33,38 +60,98 @@ internal sealed class RabbitConnections(
     }
 
     /// <summary>
-    /// Reserves room for a channel. It must be released, even if the channel isn't created.
+    /// Reserves room for a channel, in a connection that is open. It must be released, even if the channel isn't created. 
+    /// If all the connections are full, waits until there is room.
     /// </summary>
     public async Task<RabbitConnection> ReserveAsync()
     {
         while (true)
         {
-            Task closing = Task.CompletedTask;
+            RabbitConnection? connection;
+            Task change;
             lock (sync)
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
-                foreach (var lost in connections.Where(c => c.IsLost && c.Channels == 0).ToList()) Close(lost);
-
-                var available = connections.Where(c => !c.IsClosing && !c.IsLost && c.Channels < maxChannels).ToList();
-                // The least busy. One that is draining is needed after all, and it is better than opening another.
-                var connection = available.Where(c => !c.IsDraining).MinBy(c => c.Load) ?? available.FirstOrDefault();
-
-                if (connection == null)
-                {
-                    var closings = connections.Where(c => c.IsClosing).Select(c => c.Closed).ToList();
-                    if (connections.Count(c => !c.IsLost) < maxSize || closings.Count == 0) connection = Add();
-                    // Closing takes a few seconds at most.
-                    else closing = Task.WhenAny(closings);
-                }
-
+                change = changed.Task;
+                connection = FindRoom();
                 if (connection != null)
                 {
                     connection.IsDraining = false;
                     connection.Channels++;
-                    return connection;
                 }
             }
-            await closing;
+
+            if (connection == null) await change;
+            else if (await FitsAsync(connection)) return connection;
+        }
+    }
+
+    /// <summary>
+    /// Calls to this method <b>MUST</b> come with a lock.
+    /// </summary>
+    private RabbitConnection? FindRoom()
+    {
+        CloseLost();
+        var available = connections.Where(c => !c.IsClosing && !c.IsLost && c.Channels < capacity).ToList();
+        // The least busy. One that is draining is needed after all, and it is better than opening another.
+        return available.Where(c => !c.IsDraining).MinBy(c => c.Load) ?? available.FirstOrDefault()
+            // One that is closing still counts, for a few seconds at most.
+            ?? (connections.Count(c => !c.IsLost) < maxSize ? Add() : null);
+    }
+
+    /// <summary>
+    /// Waits for the connection to open. Then the limit of the broker is known, and there may be no room for the channel after all.
+    /// </summary>
+    private async Task<bool> FitsAsync(RabbitConnection connection)
+    {
+        IConnection value;
+        try
+        {
+            value = await connection.Opening;
+        }
+        catch
+        {
+            await ReleaseAsync(connection);
+            throw;
+        }
+
+        lock (sync)
+        {
+            if (value.ChannelMax > 0 && value.ChannelMax < capacity)
+            {
+                logger.LogWarning("The connections will have up to {ChannelMax} channels, which is the limit of the broker, instead of the {MaxChannels} of MaxChannels.", 
+                    value.ChannelMax, capacity);
+                capacity = value.ChannelMax;
+            }
+            if (connection.Channels <= capacity) return true;
+            connection.Channels--;
+            return false;
+        }
+    }
+
+    private void CloseLost()
+    {
+        foreach (var lost in connections.Where(c => c.IsLost && c.Channels == 0).ToList()) Close(lost);
+    }
+
+    /// <summary>
+    /// Wakes up who is waiting for room.
+    /// </summary>
+    private void Pulse()
+    {
+        changed.TrySetResult();
+        changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    /// <summary>
+    /// From now on no more channels are created, and whoever is waiting for room gives up.
+    /// </summary>
+    public void RejectRequests()
+    {
+        lock (sync)
+        {
+            disposed = true;
+            Pulse();
         }
     }
 
@@ -76,6 +163,7 @@ internal sealed class RabbitConnections(
         lock (sync)
         {
             connection.Channels--;
+            Pulse();
             if (connection.Channels > 0 || connection.IsClosing || !(connection.IsDraining || connection.IsLost)) return;
             Close(connection);
         }
@@ -94,7 +182,7 @@ internal sealed class RabbitConnections(
             if (disposed || active.Count <= minSize) return 0;
 
             // How many connections would have been enough.
-            var needed = Math.Min(active.Count, (usage.PeakInUse + maxChannels - 1) / maxChannels);
+            var needed = Math.Min(active.Count, (usage.PeakInUse + capacity - 1) / capacity);
             var excess = Math.Min(strategy.GetExcess(new(minSize, maxSize, active.Count, needed)), active.Count - minSize);
             if (excess > 0) Drain(active.TakeLast(excess));
             return 0;
@@ -180,7 +268,11 @@ internal sealed class RabbitConnections(
         }
         finally
         {
-            lock (sync) connections.Remove(connection);
+            lock (sync)
+            {
+                connections.Remove(connection);
+                Pulse();
+            }
             connection.SetClosed();
         }
     }

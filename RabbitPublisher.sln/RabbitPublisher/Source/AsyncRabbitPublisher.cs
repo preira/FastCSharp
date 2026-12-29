@@ -242,12 +242,10 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         foreach (var (poolName, pool) in exchanges.All.Select(e => (e.PoolName, e.Pool)).Distinct())
         {
             var dependency = await ReportHealthStatusAsync(poolName, pool);
-            if (dependency.Status != HealthStatus.Healthy)
-            {
-                report.Status = HealthStatus.Unhealthy;
-                report.Description = $"{name} has unhealthy connections.";
-            }
             report.AddDependency(dependency);
+            if (dependency.Status == HealthStatus.Healthy || report.Status == HealthStatus.Unhealthy) continue;
+            report.Status = dependency.Status;
+            report.Description = $"{name} has {dependency.Status.ToString().ToLowerInvariant()} connections.";
         }
         return report;
     }
@@ -267,7 +265,10 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
             report = new(name, HealthStatus.Unhealthy, $"{name} could not get a connection from the pool.");
         }
 
-        report.AddDependency(await connectionPool.ReportHealthStatusAsync());
+        var pool = await connectionPool.ReportHealthStatusAsync();
+        // The broker isn't accepting messages. A saturated pool is just busy.
+        if (report.Status == HealthStatus.Healthy && pool.Status == HealthStatus.Degraded) report = new(name, pool.Status, pool.Description);
+        report.AddDependency(pool);
         return report;
     }
 }

@@ -1,3 +1,4 @@
+using FastCSharp.Exceptions;
 using FastCSharp.Pool;
 using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
@@ -62,6 +63,8 @@ internal sealed class RabbitChannel : Individual<IChannel>, IRabbitChannel
         var connection = await connections.ReserveAsync();
         try
         {
+            // It would wait for an answer until the broker accepts messages again.
+            ThrowIfBlocked(connection);
             var channel = await (await connection.Opening).CreateChannelAsync(
                 new CreateChannelOptions(publisherConfirmationsEnabled: true, publisherConfirmationTrackingEnabled: true));
             return new RabbitChannel(channel, connection, connections, logger);
@@ -74,6 +77,17 @@ internal sealed class RabbitChannel : Individual<IChannel>, IRabbitChannel
     }
 
     public bool IsConnected => connection.IsOpen;
+
+    /// <summary>
+    /// What is sent while the broker doesn't accept messages is only published when it does, maybe long after the publisher gave up.
+    /// </summary>
+    public void ThrowIfBlocked() => ThrowIfBlocked(connection);
+
+    private static void ThrowIfBlocked(RabbitConnection connection)
+    {
+        if (connection.BlockedReason is { } reason) throw new ResourceUnavailableException($"The broker isn't accepting messages: {reason}.");
+    }
+
     internal long ConnectionNumber => connection.Number;
 
     /// <summary>

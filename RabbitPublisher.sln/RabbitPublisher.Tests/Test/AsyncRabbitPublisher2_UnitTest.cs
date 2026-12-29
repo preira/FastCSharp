@@ -205,6 +205,22 @@ public class AsyncRabbitPublisherTests
         Assert.Equal(HealthStatus.Healthy, report.Status);
     }
 
+    [Theory]
+    [InlineData(HealthStatus.Degraded, true, HealthStatus.Degraded)]
+    [InlineData(HealthStatus.Degraded, false, HealthStatus.Unhealthy)]
+    [InlineData(HealthStatus.Saturated, true, HealthStatus.Healthy)]
+    public async Task ReportHealthStatusAsync_DependsOnThePool(HealthStatus pool, bool isConnected, HealthStatus expected)
+    {
+        poolMock.Setup(p => p.IsConnectedAsync()).ReturnsAsync(isConnected);
+        poolMock.Setup(p => p.ReportHealthStatusAsync()).ReturnsAsync(new HealthReport("pool", pool, "low on memory"));
+
+        var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
+        Assert.Equal(expected, (await publisher.ReportHealthStatusAsync()).Status);
+        var report = await publisher.To("TO_ROUTE").ReportHealthStatusAsync();
+        Assert.Equal(expected, report.Status);
+        if (expected == HealthStatus.Degraded) Assert.Equal("low on memory", report.Description);
+    }
+
     private void SetChannel(Mock<IRabbitChannel> channel) => poolMock
         .Setup(p => p.GetChannelAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(channel.Object);
 

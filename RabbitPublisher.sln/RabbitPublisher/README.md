@@ -117,10 +117,17 @@ A connection is shared by several channels. Each channel publishes one message, 
 | Setting | |
 |---|---|
 | `MinSize`, `MaxSize` | How many connections to keep, 1 by default, and how many there may be at most, 5 by default |
-| `MaxChannels` | How many channels each connection may have, 10 by default. If the `ChannelMax` of the connection is lower, it applies instead and a warning is logged. It must not be higher than the `channel_max` of the broker |
+| `MaxChannels` | How many channels each connection may have, 10 by default. If the `ChannelMax` of the connection, or the `channel_max` of the broker, is lower, it applies instead and a warning is logged |
 | `DefaultWaitTimeout`, `CloseTimeout`, `Initialize`, `Shrink`, `GatherStats`, `StatsLog` | See [FastCSharp.Pool](https://github.com/preira/FastCSharp/blob/main/Pool.sln/Pool/README.md#configuration) |
 
 So by default up to 50 messages, or batches, are published at the same time.  
+
+**Sharing or isolating.** The destinations of the same entry in `Publishers` share its connections and channels. Two entries never do, even with the same connection and virtual host. So:  
+
+| You want | Do |
+|---|---|
+| To share the connections, which is better in most cases | Put the destinations in the same entry |
+| To isolate a destination, so that it doesn't take the channels of the others, nor they take its channels | Give it its own entry, with its own `Pool` and `Timeout` |
 
 **Growing.** A message uses an available channel. If there is none, a channel is created in a connection that has room for it. Another connection is only opened when all of them are full.  
 
@@ -157,6 +164,7 @@ The `message-id` and `correlation-id` properties of AMQP are not set, by design.
 |---|---|---|
 | The broker can't be reached, the connection is lost, or the broker reached its limit of connections | Returns `Unavailable` | Try again later |
 | No channel was available within the `DefaultWaitTimeout` of the pool, 1 second by default. A slow connection is still opened, for the next messages | Returns `Unavailable` | Try again later |
+| The broker is low on memory or on disk space, and [blocks the publishers](https://www.rabbitmq.com/docs/connection-blocked) | Returns `Unavailable`, at once. The first message of each connection returns `Unconfirmed`, because the broker only tells it after getting one | Try again later. The first ones are published when the broker recovers, so they may be duplicated |
 | The broker refused the message, e.g. because a queue with `reject-publish` is full | Returns `Refused` | Try again later |
 | The broker didn't confirm within `Timeout`, or the connection was lost while waiting | Returns `Unconfirmed` | Try again later. The message may have been published, so it may be duplicated |
 | The exchange or the queue doesn't exist, or a message to a destination with a `Queue` doesn't reach any queue | Throws `PermanentFailureException` | Fix the topology or the configuration |
@@ -173,6 +181,15 @@ A `PermanentFailureException` doesn't block the publisher: the next message trie
 The broker only checks the password when a connection is opened, so a wrong one may only be noticed when the connection is lost. `PublishAsync` then returns `Unavailable` until the first attempt to recover, 5 seconds later by default, and throws after it.
 
 The publisher doesn't try again by itself. Limit the attempts and wait between them, for example with a [circuit breaker](https://github.com/preira/FastCSharp/blob/main/CircuitBreaker.sln/CircuitBreaker/README.md).  
+
+## Health
+`ReportHealthStatusAsync` reports the connections of the destination or, if none was chosen, of all of them:  
+
+| Status | |
+|---|---|
+| `Healthy` | There is a connection to the broker. If there was none, it is opened now. It is still healthy when all the channels are in use: the pool, among its dependencies, is `Saturated` |
+| `Degraded` | The broker is reachable, but isn't accepting messages, e.g. because it is low on memory |
+| `Unhealthy` | There is no connection to the broker |
 
 ## Batch Publishing
 Send an IEnumerable of messages and they will be published in a single batch, in order. The publisher doesn't wait for the confirmation of each message before sending the next one, up to 1000 unconfirmed, so it is much faster than publishing one by one.  
