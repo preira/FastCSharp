@@ -20,9 +20,11 @@ public interface IAsyncPool<T> : IHealthReporter
     /// <param name="caller">The owner of the individual until it is returned, usually <c>this</c>.</param>
     /// <param name="timeoutInMilliseconds">Time to wait until an individual is available, including the time to create one. 
     /// By default, -1, it is the DefaultWaitTimeout of the pool.</param>
+    /// <param name="cancellationToken">Gives up waiting. As with the timeout, a creation that was started goes on.</param>
+    /// <exception cref="OperationCanceledException">The request was cancelled.</exception>
     /// <exception cref="ObjectDisposedException">The pool was disposed.</exception>
     /// <exception cref="TimeoutException">No individual was available in time.</exception>
     /// <exception cref="Exception">The error of the creation, if it failed.</exception>
-    Task<T> BorrowAsync(object caller, double timeoutInMilliseconds = -1);
+    Task<T> BorrowAsync(object caller, double timeoutInMilliseconds = -1, CancellationToken cancellationToken = default);
 
 }

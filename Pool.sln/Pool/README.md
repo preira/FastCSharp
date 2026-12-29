@@ -145,9 +145,10 @@ The request ends in one of these ways:
 | An individual is available within the timeout | Gets it |
 | The creation it started fails within the timeout, and there is no other individual available for it | Throws the error of the creation |
 | The timeout is reached | Throws a `TimeoutException`, whose message tells how many are in use, being created and being closed, and how many requests are waiting |
+| The `CancellationToken` given to `BorrowAsync` is cancelled | Throws an `OperationCanceledException` |
 | The pool is disposed | Throws an `ObjectDisposedException` |
 
-**The timeout limits the request, not the creation**, which goes on. The individual stays in the pool for the next requests, so a slow creation isn't wasted. If it fails after the timeout, the error is only logged. The creation should have its own timeout, because it takes a place in the pool until it ends.  
+**The timeout, or the cancellation, limits the request and not the creation**, which goes on. The individual stays in the pool for the next requests, so a slow creation isn't wasted. If it fails after the timeout, the error is only logged. The creation should have its own timeout, because it takes a place in the pool until it ends.  
 
 **The next requests wait for a creation that is still going on**, instead of starting another one. When the resource is just slow, this avoids overloading it with more creations. But if a creation hangs and the requests come one at a time, they all reach the timeout until it ends, even if there is room in the pool: one more reason for the creation to have its own timeout.  
 
@@ -223,6 +224,7 @@ Set `IsStalled`, or override it to calculate it, when an individual stops workin
 * `AsyncPool` is `sealed`, and its `ReturnAsync` and `PurgeInUse` are no longer public. Return an individual with its `DisposeAsync`. The pool already looks for the lost ones by itself.
 * Returning a stalled individual doesn't wait for it to close.
 * `DisposeAsync` waits for everything that the pool was closing or creating.
+* `BorrowAsync` accepts a `CancellationToken`. Other implementations of `IAsyncPool`, and mocks, must accept it too.
 * The requests are served by order of arrival. Before, a new request could overtake the ones that were waiting, which could reach the timeout.
 * With `Initialize`, the pool no longer creates more than `MaxSize` individuals if it is used while starting.
 * The function that creates the individuals no longer has the context of the request, such as the values in an `AsyncLocal`.

@@ -621,6 +621,35 @@ public class Pool_UnitTest
     }
 
     [Fact]
+    public async Task ACancelledRequestGivesUpAndDoesNotDelayTheNextOnes()
+    {
+        var limit = TimeSpan.FromSeconds(5);
+        var created = 0;
+        var mayCreate = new TaskCompletionSource();
+        await using var pool = NewPool(1, async () => { created++; await mayCreate.Task; return new Item(new Int()); });
+        using var cancellation = new CancellationTokenSource();
+        var creating = pool.BorrowAsync(this, 60000, cancellation.Token);
+        var waiting = pool.BorrowAsync(this, 60000, cancellation.Token);
+        var next = pool.BorrowAsync(this, 60000);
+
+        cancellation.Cancel();
+        foreach (var request in new[] { creating, waiting })
+        {
+            var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request.WaitAsync(limit));
+            Assert.Equal(cancellation.Token, error.CancellationToken);
+        }
+        Assert.False(next.IsCompleted);
+        // What it was creating goes to the next one.
+        mayCreate.SetResult();
+        await (await next.WaitAsync(limit)).DisposeAsync();
+        Assert.Equal(1, created);
+
+        // Even if there is one available.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pool.BorrowAsync(this, 60000, cancellation.Token).WaitAsync(limit));
+        await (await pool.BorrowAsync(this).WaitAsync(limit)).DisposeAsync();
+    }
+
+    [Fact]
     public async Task ACreationThatFailsAfterTheTimeoutGivesItsPlaceToAnother()
     {
         var attempts = 0;

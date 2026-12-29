@@ -123,9 +123,10 @@ where K : class, IDisposable
     }
 
     /// <inheritdoc/>
-    public async Task<T> BorrowAsync(object caller, double timeoutInMilliseconds = -1)
+    public async Task<T> BorrowAsync(object caller, double timeoutInMilliseconds = -1, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        cancellationToken.ThrowIfCancellationRequested();
 
         // -1 signals to use default
         var timeout = timeoutInMilliseconds > -1 ? TimeSpan.FromMilliseconds(timeoutInMilliseconds) : DefaultTimeout;
@@ -143,6 +144,7 @@ where K : class, IDisposable
             while (true)
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
+                cancellationToken.ThrowIfCancellationRequested();
 
                 if (TryLend(caller, request, out var individual)) return individual;
                 CreateIfNeeded(request.Value);
@@ -150,7 +152,7 @@ where K : class, IDisposable
                 var remaining = timeout - Stopwatch.GetElapsedTime(start);
                 if (remaining <= TimeSpan.Zero) throw TimedOut(timeout);
 
-                await WaitForPulseAsync(request.Value, remaining).ConfigureAwait(false);
+                await WaitForPulseAsync(request.Value, remaining, cancellationToken).ConfigureAwait(false);
             }
         }
         finally
@@ -305,10 +307,10 @@ where K : class, IDisposable
     }
 
     /// <summary>
-    /// Releases the lock and sleeps until there is a change in the pool or the time runs out. Then, gets the lock back.
+    /// Releases the lock and sleeps until there is a change in the pool the time runs out or it is cancelled. Then, gets the lock back.
     /// The caller must check the pool again, and how much time is left.
     /// </summary>
-    private async Task WaitForPulseAsync(Request request, TimeSpan timeout)
+    private async Task WaitForPulseAsync(Request request, TimeSpan timeout, CancellationToken cancellationToken)
     {
         // The continuation can't run inside Pulse, which has the lock.
         request.Signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -316,7 +318,7 @@ where K : class, IDisposable
         _lock.Release();
         // Rounded up, since a delay is truncated at milliseconds, and within what a timer accepts.
         var limit = TimeSpan.FromMilliseconds(Math.Min(Math.Ceiling(timeout.TotalMilliseconds), int.MaxValue));
-        await signal.WaitAsync(limit).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        await signal.WaitAsync(limit, cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         await _lock.WaitAsync().ConfigureAwait(false);
     }
 
