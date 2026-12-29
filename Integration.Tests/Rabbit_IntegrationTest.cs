@@ -426,6 +426,46 @@ public class Rabbit_IntegrationTest
     }
 
     [IntegrationFact]
+    public async Task TheResultTellsIfTheMessageMayHaveBeenPublished()
+    {
+        await Broker.DeclareAsync("result");
+        await Broker.DeclareFullQueueAsync("result");
+        await using var services = Services(Broker.Configuration("result"));
+        using var scope = services.CreateScope();
+        var exchange = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>().ForExchange("SALES");
+
+        Assert.Equal(PublishStatus.Published, (await exchange.ForRouting("new").PublishAsync(new Order(1))).Status);
+        Assert.Equal(PublishStatus.Refused, (await exchange.ForRouting("nobody").PublishAsync(new Order(2))).Status);
+        Assert.Equal(PublishStatus.Refused, (await exchange.ForRouting("nobody").PublishAsync([new Order(3), new Order(4)])).Status);
+
+        // The channels that were available are closed: nothing is sent until the connection recovers, after 5 seconds.
+        // Only a message sent just when it is lost may be unconfirmed.
+        await Broker.CloseConnectionsAsync("result-pub");
+        await Broker.Eventually(async () => (await exchange.ForRouting("new").PublishAsync(new Order(5))).Status == PublishStatus.Unavailable, "nothing is sent", seconds: 4);
+    }
+
+    [IntegrationFact]
+    public async Task ACancelledMessageDoesNotAffectTheNextOnes()
+    {
+        await Broker.DeclareAsync("cancelled");
+        await using var services = Services(Broker.Configuration("cancelled"));
+        using var scope = services.CreateScope();
+        var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>().ForExchange("SALES").ForRouting("new");
+        Assert.True(await publisher.PublishAsync(new Order(0)));
+
+        var cancelled = 0;
+        await Task.WhenAll(Enumerable.Range(1, 300).Select(async i =>
+        {
+            // At any moment: before being sent, while it is sent, or while waiting for the confirmation.
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromMicroseconds(i * 100));
+            try { await publisher.PublishAsync(new Order(i), cancellation.Token); }
+            catch (OperationCanceledException) { Interlocked.Increment(ref cancelled); }
+        }));
+        Assert.InRange(cancelled, 1, 300);
+        for (var i = 0; i < 50; i++) Assert.Equal(new PublishResult(PublishStatus.Published), await publisher.PublishAsync(new Order(1000 + i)));
+    }
+
+    [IntegrationFact]
     public async Task ThePublisherReportsWhyTheConnectionDoesNotRecover()
     {
         await Broker.DeclareAsync("rotated");
@@ -830,7 +870,8 @@ public class Rabbit_IntegrationTest
         await Task.Delay(TimeSpan.FromSeconds(15));
 
         Assert.True(subscriber.IsHealthy, string.Join("\n", logs.Errors.Concat(logs.Warnings)));
-        Assert.Equal(before, await Broker.ConnectionsAsync("token-sub"));
+        var after = await Broker.ConnectionsAsync("token-sub");
+        Assert.True(before.SequenceEqual(after), $"The connection was lost. {tokens.Issued} tokens.\n{string.Join("\n", logs.Errors.Concat(logs.Warnings))}");
         Assert.True(await Publish(services, "SALES", 2), string.Join("\n", logs.Errors.Concat(logs.Warnings)));
         await Received(received, 2);
         // Two to open each connection, and at least one to renew it.

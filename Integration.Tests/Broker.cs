@@ -93,6 +93,15 @@ public static class Broker
         await Send(HttpMethod.Post, $"bindings/{Sales}/e/{name}.ex/q/{name}.twin", new { routing_key = $"{name}.q" });
     }
 
+    /// <summary>
+    /// Creates a queue that refuses all the messages, and is the only one that gets the ones with the routing key "nobody".
+    /// </summary>
+    public static async Task DeclareFullQueueAsync(string name)
+    {
+        await Send(HttpMethod.Put, $"queues/{Sales}/{name}.full", new { durable = true, arguments = new Dictionary<string, object> { ["x-max-length"] = 0, ["x-overflow"] = "reject-publish" } });
+        await Send(HttpMethod.Post, $"bindings/{Sales}/e/{name}.ex/q/{name}.full", new { routing_key = "nobody" });
+    }
+
     public static Task DeleteTwinQueueAsync(string name) => Send(HttpMethod.Delete, $"queues/{Sales}/{name}.twin");
 
     public static Task DeleteQueueAsync(string name) => Send(HttpMethod.Delete, $"queues/{Sales}/{name}.q");
