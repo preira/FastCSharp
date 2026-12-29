@@ -32,10 +32,10 @@ public class Rabbit_IntegrationTest
         return services.BuildServiceProvider();
     }
 
-    private static async Task<bool> Publish(IServiceProvider services, string exchange, params int[] ids)
+    private static async Task<bool> Publish(IServiceProvider services, string destination, params int[] ids)
     {
         using var scope = services.CreateScope();
-        var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>().ForExchange(exchange).ForRouting("new");
+        var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>().To(destination);
         return ids.Length == 1 ? await publisher.PublishAsync(new Order(ids[0])) : await publisher.PublishAsync(ids.Select(id => new Order(id)));
     }
 
@@ -88,7 +88,7 @@ public class Rabbit_IntegrationTest
     {
         await Broker.DeclareAsync("missing");
         var configuration = Broker.Configuration("missing");
-        configuration["RabbitConfig:Publishers:0:Exchanges:SALES:Name"] = "no-such-exchange";
+        configuration["RabbitConfig:Publishers:0:Destinations:SALES:Exchange"] = "no-such-exchange";
         await using var services = Services(configuration);
         for (var i = 0; i < 2; i++)
         {
@@ -315,8 +315,26 @@ public class Rabbit_IntegrationTest
         Assert.Equal(2, report.Dependencies.Count);
         Assert.True(subscriber.IsHealthy);
 
-        Assert.True(await publisher.ForExchange("SALES").ForQueue("Q").PublishAsync(new Order(7)));
+        Assert.True(await publisher.To("SALES_QUEUE").PublishAsync(new Order(7)));
         await Received(received, 7);
+    }
+
+    [IntegrationFact]
+    public async Task TheObsoleteConfigurationAndMethodsStillWork()
+    {
+        await Broker.DeclareAsync("obsolete");
+        var configuration = Broker.Configuration("obsolete");
+        configuration["RabbitConfig:Publishers:0:Exchanges:SALES:Name"] = "obsolete.ex";
+        configuration["RabbitConfig:Publishers:0:Exchanges:SALES:RoutingKeys:0"] = "new";
+        configuration["RabbitConfig:Publishers:0:Exchanges:SALES:Queues:Q"] = "obsolete.q";
+        await using var services = Services(configuration);
+        using var scope = services.CreateScope();
+#pragma warning disable CS0618
+        var exchange = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>().ForExchange("SALES");
+        Assert.True(await exchange.ForRouting("new").PublishAsync(new Order(1)));
+        Assert.True(await exchange.ForQueue("Q").PublishAsync(new Order(2)));
+#pragma warning restore CS0618
+        await Broker.Eventually(async () => await Broker.MessagesAsync("obsolete") == 2, "both are in the queue");
     }
 
     [IntegrationFact]
@@ -432,16 +450,16 @@ public class Rabbit_IntegrationTest
         await Broker.DeclareFullQueueAsync("result");
         await using var services = Services(Broker.Configuration("result"));
         using var scope = services.CreateScope();
-        var exchange = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>().ForExchange("SALES");
+        var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>();
 
-        Assert.Equal(PublishStatus.Published, (await exchange.ForRouting("new").PublishAsync(new Order(1))).Status);
-        Assert.Equal(PublishStatus.Refused, (await exchange.ForRouting("nobody").PublishAsync(new Order(2))).Status);
-        Assert.Equal(PublishStatus.Refused, (await exchange.ForRouting("nobody").PublishAsync([new Order(3), new Order(4)])).Status);
+        Assert.Equal(PublishStatus.Published, (await publisher.To("SALES").PublishAsync(new Order(1))).Status);
+        Assert.Equal(PublishStatus.Refused, (await publisher.To("SALES_NOBODY").PublishAsync(new Order(2))).Status);
+        Assert.Equal(PublishStatus.Refused, (await publisher.To("SALES_NOBODY").PublishAsync([new Order(3), new Order(4)])).Status);
 
         // The channels that were available are closed: nothing is sent until the connection recovers, after 5 seconds.
         // Only a message sent just when it is lost may be unconfirmed.
         await Broker.CloseConnectionsAsync("result-pub");
-        await Broker.Eventually(async () => (await exchange.ForRouting("new").PublishAsync(new Order(5))).Status == PublishStatus.Unavailable, "nothing is sent", seconds: 4);
+        await Broker.Eventually(async () => (await publisher.To("SALES").PublishAsync(new Order(5))).Status == PublishStatus.Unavailable, "nothing is sent", seconds: 4);
     }
 
     [IntegrationFact]
@@ -450,7 +468,7 @@ public class Rabbit_IntegrationTest
         await Broker.DeclareAsync("cancelled");
         await using var services = Services(Broker.Configuration("cancelled"));
         using var scope = services.CreateScope();
-        var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>().ForExchange("SALES").ForRouting("new");
+        var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>().To("SALES");
         Assert.True(await publisher.PublishAsync(new Order(0)));
 
         var cancelled = 0;
@@ -563,20 +581,20 @@ public class Rabbit_IntegrationTest
         var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
         var received = await Consume(subscriber);
         using var scope = services.CreateScope();
-        var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>().ForExchange("SALES");
-        Assert.True(await publisher.ForQueue("Q").PublishAsync(new Order(1)));
+        var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>();
+        Assert.True(await publisher.To("SALES_QUEUE").PublishAsync(new Order(1)));
         await Received(received, 1);
         Assert.True(subscriber.IsHealthy);
 
         await Broker.DeleteQueueAsync("deletedqueue");
         // The connection is the same, and knew the queue.
-        for (var i = 0; i < 2; i++) await Assert.ThrowsAsync<PermanentFailureException>(() => publisher.ForQueue("Q").PublishAsync(new Order(2)));
-        await Assert.ThrowsAsync<PermanentFailureException>(() => publisher.ForQueue("Q").PublishAsync([new Order(2), new Order(3)]));
+        for (var i = 0; i < 2; i++) await Assert.ThrowsAsync<PermanentFailureException>(() => publisher.To("SALES_QUEUE").PublishAsync(new Order(2)));
+        await Assert.ThrowsAsync<PermanentFailureException>(() => publisher.To("SALES_QUEUE").PublishAsync([new Order(2), new Order(3)]));
         // It doesn't matter for the others.
-        Assert.True(await publisher.ForRouting("nobody").PublishAsync(new Order(2)));
+        Assert.True(await publisher.To("SALES_NOBODY").PublishAsync(new Order(2)));
 
         await Broker.DeclareAsync("deletedqueue");
-        Assert.True(await publisher.ForQueue("Q").PublishAsync(new Order(4)));
+        Assert.True(await publisher.To("SALES_QUEUE").PublishAsync(new Order(4)));
         // The queue is there, but the consumer isn't.
         Assert.False(subscriber.IsHealthy);
         await subscriber.ResetAsync().WaitAsync(TimeSpan.FromSeconds(30));
@@ -585,13 +603,13 @@ public class Rabbit_IntegrationTest
     }
 
     [IntegrationFact]
-    public async Task ForQueueOnlyGuaranteesThatSomeQueueGetsTheMessage()
+    public async Task ADestinationWithAQueueOnlyGuaranteesThatSomeQueueGetsTheMessage()
     {
         await Broker.DeclareAsync("twin");
         await Broker.DeclareTwinQueueAsync("twin");
         await using var services = Services(Broker.Configuration("twin"));
         using var scope = services.CreateScope();
-        var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>().ForExchange("SALES").ForQueue("Q");
+        var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>().To("SALES_QUEUE");
         Assert.True(await publisher.PublishAsync(new Order(1)));
 
         await Broker.DeleteQueueAsync("twin");
@@ -658,10 +676,10 @@ public class Rabbit_IntegrationTest
         await Broker.DeclareAsync("persistent");
         await using var services = Services(Broker.Configuration("persistent"));
         using var scope = services.CreateScope();
-        var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>().ForExchange("SALES");
+        var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>();
 
-        Assert.True(await publisher.ForRouting("nobody").PublishAsync(new Order(1)));
-        Assert.True(await publisher.ForRouting("new").PublishAsync(new Order(2)));
+        Assert.True(await publisher.To("SALES_NOBODY").PublishAsync(new Order(1)));
+        Assert.True(await publisher.To("SALES").PublishAsync(new Order(2)));
 
         await using var connection = await new ConnectionFactory { HostName = "127.0.0.1", Port = 45672, VirtualHost = Broker.Sales }.CreateConnectionAsync();
         await using var channel = await connection.CreateChannelAsync();

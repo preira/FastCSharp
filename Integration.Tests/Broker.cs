@@ -197,15 +197,17 @@ public static class Broker
 
     public static IConfiguration Configuration(string name, string auth = "\"UserName\": \"guest\", \"Password\": \"guest\"", string extra = "")
     {
-        var exchange = (string key) => $$"""{ "{{key}}": { "Name": "{{name}}.ex", "RoutingKeys": [ "new", "nobody" ], "Queues": { "Q": "{{name}}.q" } } }""";
+        var destinations = (string key) => $$"""
+            { "{{key}}": { "Exchange": "{{name}}.ex", "RoutingKey": "new" }, "{{key}}_NOBODY": { "Exchange": "{{name}}.ex", "RoutingKey": "nobody" }, "{{key}}_QUEUE": { "Exchange": "{{name}}.ex", "Queue": "{{name}}.q" } }
+            """;
         var pool = """{ "MinSize": 1, "MaxSize": 2, "DefaultWaitTimeout": "00:00:05" }""";
         var json = $$"""
         {
           "RabbitConfig": {
             "Connections": { "MAIN": { "Hosts": [ { "HostName": "127.0.0.1", "Port": 45672 } ], {{auth}} } },
             "Publishers": [
-              { "Connection": "MAIN", "VHost": "{{Sales}}", "ClientName": "{{name}}-pub", "Pool": {{pool}}, "Exchanges": {{exchange("SALES")}} },
-              { "Connection": "MAIN", "VHost": "{{Billing}}", "ClientName": "{{name}}-pub", "Pool": {{pool}}, "Exchanges": {{exchange("BILLING")}} }
+              { "Connection": "MAIN", "VHost": "{{Sales}}", "ClientName": "{{name}}-pub", "Pool": {{pool}}, "Destinations": {{destinations("SALES")}} },
+              { "Connection": "MAIN", "VHost": "{{Billing}}", "ClientName": "{{name}}-pub", "Pool": {{pool}}, "Destinations": {{destinations("BILLING")}} }
             ],
             "Subscribers": [
               { "Connection": "MAIN", "VHost": "{{Sales}}", "ClientName": "{{name}}-sub", "Queues": { "SALES_Q": { "Name": "{{name}}.q", "PrefetchCount": 1 } } },
