@@ -6,6 +6,7 @@ using FastCSharp.RabbitCommon;
 using FastCSharp.RabbitPublisher.Impl;
 using FastCSharp.RabbitPublisher.Common;
 
+#pragma warning disable CS0618 // The obsolete ways of choosing a destination must still work.
 namespace FastCSharp.RabbitPublisher.Tests;
 
 public class AsyncRabbitPublisherTest

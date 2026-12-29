@@ -5,7 +5,7 @@ Configuration and connection management shared by FastCSharp.RabbitPublisher and
 `RabbitConfig` is shared by publishers and subscribers and has three parts:  
 
 * `Connections`: how to reach each cluster and how to authenticate.
-* `Publishers`: a connection, a virtual host and the exchanges to publish to.
+* `Publishers`: a connection, a virtual host and the destinations to publish to.
 * `Subscribers`: a connection, a virtual host and the queues to consume from.
 
 ```json
@@ -19,12 +19,12 @@ Configuration and connection management shared by FastCSharp.RabbitPublisher and
       {
         "Connection": "MAIN",
         "VHost": "sales",
-        "Exchanges": { "ORDERS": { "Name": "orders", "RoutingKeys": [ "order.new" ] } }
+        "Destinations": { "NEW_ORDERS": { "Exchange": "orders", "RoutingKey": "order.new" } }
       },
       {
         "Connection": "MAIN",
         "VHost": "billing",
-        "Exchanges": { "INVOICES": { "Name": "amq.direct", "Queues": { "INVOICES_QUEUE": "invoices.q" } } }
+        "Destinations": { "INVOICES": { "Exchange": "amq.direct", "Queue": "invoices.q" } }
       }
     ],
     "Subscribers": [
@@ -39,7 +39,8 @@ Configuration and connection management shared by FastCSharp.RabbitPublisher and
 
 * A cluster with several virtual hosts is declared once in `Connections` and used by several publishers and subscribers. In RabbitMQ each connection opens a single virtual host, so each one still gets its own connections.
 * When `VHost` is omitted, the default one (`/`) is used.
-* Your code refers to exchanges and queues by key (e.g. `ORDERS`), so each key must be unique in the whole configuration.
+* Your code refers to destinations and queues by key (e.g. `NEW_ORDERS`), so each key must be unique in the whole configuration.
+* A destination has an `Exchange` and, optionally, either a `RoutingKey` or a `Queue`. See [FastCSharp.RabbitPublisher](https://github.com/preira/FastCSharp/blob/main/RabbitPublisher.sln/RabbitPublisher/README.md#destinations).
 * The configuration is checked when the first publisher or subscriber is injected. An unknown setting, an invalid value or an inconsistency, such as a `UserName` without `Password`, throws an `IncorrectInitializationException` that tells what to correct. Only what is inside `Options` is up to you.
 * Write the durations as `hh:mm:ss`: `"00:00:10"` is 10 seconds, but `"10"` is **10 days**.
 
@@ -115,5 +116,6 @@ See the RabbitMQ documentation on [quorum queues](https://www.rabbitmq.com/docs/
 * A configuration that was accepted may now throw when starting: with unknown settings, invalid values, a `UserName` without `Password` or the opposite, a host without `HostName`, a `Timeout` or a `NetworkRecoveryInterval` that isn't positive, or a negative `Heartbeat`. Before, they were ignored and caused other failures later.
 * `PrefetchSize` was removed, because as far as we know RabbitMQ never supported it. It exists in the AMQP 0-9-1 protocol, and so in the client, but the broker refuses any value other than 0 with the error `NOT_IMPLEMENTED - prefetch_size!=0`. That [was already so in 2010](https://lists.rabbitmq.com/pipermail/rabbitmq-discuss/2010-March/006757.html) and [still is](https://www.rabbitmq.com/docs/specification). Here, a subscriber that set it never started. Use `PrefetchCount`.
 * `HeartbeatTimeout`, which was still in the examples of the README, is called `Heartbeat`. The old name was already being ignored, and now throws.
+* `Exchanges` is obsolete, but still accepted. Use `Destinations`.
 * The `Type` of an exchange isn't used, and is obsolete. It may be removed from the configuration.
 * `Ssl` in a connection with `HostName` is no longer ignored.

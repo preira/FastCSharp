@@ -38,10 +38,21 @@ public interface IAsyncPublisher<T>: IDisposable, IHealthReporter
     Task<PublishResult> PublishAsync(IEnumerable<T> messages, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Chooses the destination. What it is depends on the broker, and is only known by the configuration: 
+    /// for example, an exchange and a routing key in RabbitMQ. 
+    /// This publisher doesn't change: publish with the one that is returned, which may be kept and shared.
+    /// </summary>
+    /// <param name="destination">The key of the destination in the configuration.</param>
+    /// <returns>A publisher for that destination.</returns>
+    /// <exception cref="ArgumentException">It isn't in the configuration.</exception>
+    public IAsyncPublisher<T> To(string destination);
+
+    /// <summary>
     /// Chooses the exchange. This publisher doesn't change: publish with the one that is returned, which may be kept and shared.
     /// </summary>
     /// <param name="exchange">The key of the exchange in the configuration.</param>
     /// <returns>A publisher for that exchange.</returns>
+    [Obsolete("Use To, with a destination in the configuration. See the README.")]
     public IAsyncPublisher<T> ForExchange(string exchange);
 
     /// <summary>
@@ -50,6 +61,7 @@ public interface IAsyncPublisher<T>: IDisposable, IHealthReporter
     /// </summary>
     /// <param name="queue">The key of the queue in the configuration of the exchange.</param>
     /// <returns>A publisher for that queue.</returns>
+    [Obsolete("Use To, with a destination in the configuration. See the README.")]
     public IAsyncPublisher<T> ForQueue(string queue);
 
     /// <summary>
@@ -57,6 +69,7 @@ public interface IAsyncPublisher<T>: IDisposable, IHealthReporter
     /// </summary>
     /// <param name="key">One of the routing keys in the configuration of the exchange.</param>
     /// <returns>A publisher for that routing key.</returns>
+    [Obsolete("Use To, with a destination in the configuration. See the README.")]
     public IAsyncPublisher<T> ForRouting(string key);
 
 }

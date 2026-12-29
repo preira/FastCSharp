@@ -3,6 +3,7 @@ using FastCSharp.RabbitPublisher.Impl;
 using FastCSharp.RabbitPublisher.Common;
 using FastCSharp.RabbitCommon;
 using FastCSharp.Observability;
+using FastCSharp.Exceptions;
 using FastCSharp.Pool;
 using Microsoft.Extensions.Logging;
 using Moq;
@@ -11,6 +12,7 @@ using RabbitMQ.Client.Exceptions;
 using RabbitMQ.Client.Events;
 using RabbitMQ.Client;
 
+#pragma warning disable CS0618 // The obsolete ways of choosing a destination must still work.
 namespace FastCSharp.RabbitPublisher.Tests;
 
 public class AsyncRabbitPublisherTests
@@ -28,6 +30,12 @@ public class AsyncRabbitPublisherTests
             Exchanges = new Dictionary<string, ExchangeConfig>
             {
                 { "ex", new ExchangeConfig { Name = "ex", Queues = new Dictionary<string, string?> { { "q", "q" } }, RoutingKeys = new List<string> { "rk" } } }
+            },
+            Destinations =
+            {
+                ["ex"] = new() { Exchange = "ex" },
+                ["TO_ROUTE"] = new() { Exchange = "ex", RoutingKey = "rk" },
+                ["TO_QUEUE"] = new() { Exchange = "ex", Queue = "q" }
             }
         };
         exchanges = new RabbitExchanges(new RabbitConfig { Publishers = { publisher } }, _ => poolMock.Object);
@@ -47,6 +55,14 @@ public class AsyncRabbitPublisherTests
         var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         var result = publisher.ForExchange("ex");
         Assert.NotSame(publisher, result);
+    }
+
+    [Fact]
+    public void To_InvalidDestination_TellsTheValidOnes()
+    {
+        var error = Assert.Throws<ArgumentException>(() => new AsyncRabbitPublisher<string>(exchanges, loggerFactory).To("TO_ROUT"));
+        Assert.Contains("'TO_ROUT'", error.Message);
+        Assert.Contains("ex, TO_ROUTE, TO_QUEUE", error.Message);
     }
 
     [Fact]
@@ -159,9 +175,10 @@ public class AsyncRabbitPublisherTests
         poolMock.Setup(p => p.GetChannelAsync(It.IsAny<object>(), "ex", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .Callback((object _, string _, string? queue, string? key, CancellationToken _) => used.Add((queue, key))).ReturnsAsync(channel.Object);
 
-        foreach (var chosen in new[] { toRoute, toQueue, exchange, toRoute.ForQueue("q") }) Assert.True(await chosen.PublishAsync("msg"));
+        foreach (var chosen in new[] { toRoute, toQueue, exchange, toRoute.ForQueue("q"), 
+            publisher.To("TO_ROUTE"), toRoute.To("TO_QUEUE"), publisher.To("TO_QUEUE").To("ex") }) Assert.True(await chosen.PublishAsync("msg"));
 
-        Assert.Equal([(null, "rk"), ("q", null), (null, null), ("q", null)], used);
+        Assert.Equal([(null, "rk"), ("q", null), (null, null), ("q", null), (null, "rk"), ("q", null), (null, null)], used);
         // Neither the one that was injected.
         await Assert.ThrowsAsync<InvalidOperationException>(() => publisher.PublishAsync("msg"));
         publisher.Dispose();
@@ -267,6 +284,30 @@ public class AsyncRabbitPublisherTests
             .ThrowsAsync(new TimeoutException("no channel"));
         var unavailable = await new AsyncRabbitPublisher<int>(exchanges, loggerFactory).ForExchange("ex").PublishAsync(1);
         Assert.Equal((PublishStatus.Unavailable, "no channel"), (unavailable.Status, unavailable.Error?.Message));
+    }
+
+    [Fact]
+    public async Task TheErrorsTellTheDestinationTheExchangeAndTheQueue()
+    {
+        var error = new Exception("temporary");
+        SetChannel(Channel((_, _) => Task.FromException(error)));
+        var publisher = new AsyncRabbitPublisher<int>(exchanges, loggerFactory);
+        foreach (var (chosen, target) in new[]
+        {
+            (publisher.To("TO_QUEUE"), "destination 'TO_QUEUE', exchange 'ex', queue 'q'"),
+            (publisher.To("TO_ROUTE"), "destination 'TO_ROUTE', exchange 'ex'"),
+            (publisher.ForExchange("ex").ForQueue("q"), "exchange 'ex', queue 'q'"),
+            (publisher.ForExchange("ex"), "exchange 'ex'")
+        })
+        {
+            error = new Exception("temporary");
+            Assert.False(await chosen.PublishAsync(1));
+            Assert.Equal($"[ERROR PUBLISHING] Unconfirmed, {target}. System.Exception: temporary", logger.Stack.Peek().Message);
+
+            error = new PublishException(1, isReturn: true);
+            var permanent = await Assert.ThrowsAsync<PermanentFailureException>(() => chosen.PublishAsync(1));
+            Assert.StartsWith($"Could not publish to {target}: ", permanent.Message);
+        }
     }
 
     [Fact]

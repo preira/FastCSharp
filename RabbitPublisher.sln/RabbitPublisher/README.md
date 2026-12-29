@@ -19,7 +19,7 @@ Add the following configuration to `appsettings.json`.
     "Publishers": [
       {
         "Connection": "MAIN",
-        "Exchanges": { "DIRECT_EXCHANGE": { "Name": "amq.direct" } }
+        "Destinations": { "GREETINGS": { "Exchange": "amq.direct" } }
       }
     ]
   }
@@ -36,7 +36,7 @@ builder.Services.AddRabbitPublisher<string>(builder.Configuration);
 var app = builder.Build();
 
 app.MapGet("/", async (string message, IAsyncPublisher<string> publisher) => {
-    bool isPublished = await publisher.ForExchange("DIRECT_EXCHANGE").PublishAsync(message);
+    bool isPublished = await publisher.To("GREETINGS").PublishAsync(message);
     return isPublished;
 });
 
@@ -50,18 +50,38 @@ http://localhost:5033/?message=Hello%20World
 
 That's it. You should see the message in the queue.
 
-## Configuration
-A publisher publishes to an exchange, optionally with a routing key or directly to a queue. These must be declared in the configuration of the exchange, in `RoutingKeys` and `Queues`:  
-```csharp
-await publisher.ForExchange("ORDERS").PublishAsync(order);
-await publisher.ForExchange("ORDERS").ForRouting("order.new").PublishAsync(order);
-await publisher.ForExchange("INVOICES").ForQueue("INVOICES_QUEUE").PublishAsync(invoice);
+## Destinations
+Your code publishes to a destination, by its key, and the configuration tells what it is:  
+```json
+"Publishers": [
+  {
+    "Connection": "MAIN",
+    "Destinations": {
+      "NEW_ORDERS": { "Exchange": "orders", "RoutingKey": "order.new" },
+      "INVOICES": { "Exchange": "invoices", "Queue": "invoices.q" },
+      "NEWS": { "Exchange": "news" }
+    }
+  }
+]
 ```
-`ForExchange`, `ForRouting` and `ForQueue` don't change the publisher: they return another one, always for the same destination. Use the one that is returned. You may keep it and share it, even among threads, during its scope. See [Sharing among threads](#sharing-among-threads).  
+```csharp
+await publisher.To("NEW_ORDERS").PublishAsync(order);
+```
+| Setting | |
+|---|---|
+| `Exchange` | The name of the exchange. Required |
+| `RoutingKey` | Who receives the message is up to the topology, and may be no one. See [What a successful publish means](#what-a-successful-publish-means) |
+| `Queue` | The name of the queue that must receive the message. The exchange must have a binding whose routing key is the name of the queue |
+
+Set either `RoutingKey` or `Queue`, not both. With neither, the message has an empty routing key, which suits e.g. a `fanout` exchange.  
+
+`To` doesn't change the publisher: it returns another one, always for the same destination. Use the one that is returned. You may keep it and share it, even among threads, during its scope. See [Sharing among threads](#sharing-among-threads).  
+
+## Configuration
 
 Each entry in `Publishers` has its own connections, and may also set `Timeout` (10 seconds by default), `ClientName` and `Pool`. See [Connections and channels](#connections-and-channels).  
 
-Set `"GatherStats": true` in the `Pool` to gather statistics of the channels and write them to the log every day. Read them at any time by injecting the pool with the key of an exchange: `[FromKeyedServices("ORDERS")] IRabbitConnectionPool pool`. See [FastCSharp.Pool](https://github.com/preira/FastCSharp/blob/main/Pool.sln/Pool/README.md#statistics).  
+Set `"GatherStats": true` in the `Pool` to gather statistics of the channels and write them to the log every day. Read them at any time by injecting the pool with the key of a destination: `[FromKeyedServices("NEW_ORDERS")] IRabbitConnectionPool pool`. See [FastCSharp.Pool](https://github.com/preira/FastCSharp/blob/main/Pool.sln/Pool/README.md#statistics).  
 
 See [FastCSharp.RabbitCommon](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md) for the whole configuration: several clusters, several virtual hosts and other kinds of credentials, such as OAuth 2 tokens.  
 
@@ -120,7 +140,7 @@ So by default up to 50 messages, or batches, are published at the same time.
 
 This is a decision: having no one interested in an event may be normal, and the publisher doesn't have to know the topology. To keep those messages set an alternate exchange in the broker, and watch its metric of unroutable dropped messages. See [Topology](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#topology).  
 
-**`ForQueue` is different**, since the publisher chose who receives the message: if it doesn't reach any queue, `PublishAsync` throws a `PermanentFailureException`. The exchange must have a binding whose routing key is the name of the queue.  
+**A destination with a `Queue` is different**, since it tells who receives the message: if it doesn't reach any queue, `PublishAsync` throws a `PermanentFailureException`. The exchange must have a binding whose routing key is the name of the queue.  
 
 The broker only tells that the message reached **some** queue, and not which. The queue is checked once per connection, so if it is deleted later and another one also receives the message, as in a `fanout` exchange, `PublishAsync` returns `Published`. Routing is up to the topology: if only one queue must receive the message, bind only that one.  
 
@@ -128,7 +148,7 @@ Messages are published as persistent.
 
 The `message-id` and `correlation-id` properties of AMQP are not set, by design. If you need them, e.g. to detect duplicates, make them part of the message, such as in an envelope with its own `Id`. Only who creates the message knows that it is the same one when it is published again, and this way your code doesn't depend on the broker: Kafka, for example, has no such properties.  
 
-*Future feature:* choosing, for each exchange, to be told when a message published with a routing key has no destination (the `mandatory` flag of RabbitMQ).  
+*Future feature:* choosing, for each destination, to be told when a message published with a routing key has no destination (the `mandatory` flag of RabbitMQ).  
 
 ## When publishing fails
 `PublishAsync` returns a [`PublishResult`](https://github.com/preira/FastCSharp/blob/main/Publisher.sln/Publisher/README.md#usage), which may be used as a `bool`. Its `Status` tells why it wasn't published:  
@@ -139,7 +159,7 @@ The `message-id` and `correlation-id` properties of AMQP are not set, by design.
 | No channel was available within the `DefaultWaitTimeout` of the pool, 1 second by default. A slow connection is still opened, for the next messages | Returns `Unavailable` | Try again later |
 | The broker refused the message, e.g. because a queue with `reject-publish` is full | Returns `Refused` | Try again later |
 | The broker didn't confirm within `Timeout`, or the connection was lost while waiting | Returns `Unconfirmed` | Try again later. The message may have been published, so it may be duplicated |
-| The exchange or the queue doesn't exist, or a message published with `ForQueue` doesn't reach any queue | Throws `PermanentFailureException` | Fix the topology or the configuration |
+| The exchange or the queue doesn't exist, or a message to a destination with a `Queue` doesn't reach any queue | Throws `PermanentFailureException` | Fix the topology or the configuration |
 | Wrong credentials, unknown virtual host or no permission | Throws `PermanentFailureException` | Fix the configuration or the broker |
 | The certificate of the broker isn't accepted, or the port doesn't use TLS | Throws `PermanentFailureException` | Fix the certificate, or the `Ssl` and the port in the configuration |
 | The message is larger than the broker accepts | Throws `PermanentFailureException` | Fix the message |
@@ -163,6 +183,17 @@ Send an IEnumerable of messages and they will be published in a single batch, in
 * All the messages are serialized before sending the first one, so the whole batch is in memory.
 
 ## Migrating to 3.0
+### From exchanges to destinations
+`ForExchange`, `ForRouting` and `ForQueue`, and `Exchanges` in the configuration, are obsolete. **They still work**, and may be used together with the new ones, even with the same key, so you can migrate one destination at a time. Give a name to each combination that your code uses:  
+
+| Before | After |
+|---|---|
+| `"Exchanges": { "ORDERS": { "Name": "orders", "RoutingKeys": [ "order.new" ] } }` | `"Destinations": { "NEW_ORDERS": { "Exchange": "orders", "RoutingKey": "order.new" } }` |
+| `publisher.ForExchange("ORDERS").ForRouting("order.new")` | `publisher.To("NEW_ORDERS")` |
+| `"Exchanges": { "INVOICES": { "Name": "invoices", "Queues": { "Q": "invoices.q" } } }` | `"Destinations": { "INVOICES": { "Exchange": "invoices", "Queue": "invoices.q" } }` |
+| `publisher.ForExchange("INVOICES").ForQueue("Q")` | `publisher.To("INVOICES")` |
+
+### Other changes
 * `PublishAsync` returns a `PublishResult` instead of a `bool`. **An endpoint that returns it directly must convert it first.** See [Migrating FastCSharp.Publisher](https://github.com/preira/FastCSharp/blob/main/Publisher.sln/Publisher/README.md#migrating-to-40).
 * `PublishAsync`, and `IRabbitConnectionPool.GetChannelAsync`, accept a `CancellationToken`.
 * `ForQueue` with a queue that isn't in the configuration throws an `ArgumentException`, as `ForRouting` does, instead of a `KeyNotFoundException`.
@@ -175,7 +206,7 @@ Send an IEnumerable of messages and they will be published in a single batch, in
 * Connections are shared: `MaxSize` is still the number of connections, but each one now publishes up to `MaxChannels` messages at the same time. See [Connections and channels](#connections-and-channels).
 * `IRabbitConnectionPool` lends channels, with `GetChannelAsync`, instead of connections. `IRabbitConnection` was removed. The statistics are of the channels.
 * The default `DefaultWaitTimeout` of the connection pool is now 1 second, instead of 100 ms.
-* The section `RabbitPublisherConfig` was replaced with `RabbitConfig`. Move the hosts and credentials to `Connections`, and the exchanges, `Timeout` and `Pool` to `Publishers`.
+* The section `RabbitPublisherConfig` was replaced with `RabbitConfig`. Move the hosts and credentials to `Connections`, and the exchanges (now `Destinations`), `Timeout` and `Pool` to `Publishers`.
 * `AddRabbitPublisher<T>(file)` was removed. Add the file to the configuration of your host: `builder.Configuration.AddJsonFile(file)`.
 * Messages are published as persistent.
 * .NET 10 is required.

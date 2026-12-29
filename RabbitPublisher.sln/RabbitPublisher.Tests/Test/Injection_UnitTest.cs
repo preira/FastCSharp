@@ -12,7 +12,7 @@ namespace FastCSharp.RabbitPublisher.Tests;
 
 public class InjectionTests
 {
-    private static readonly string[] PoolNames = ["ONE:/ [EX_1, EX_1B]", "TWO:billing [EX_2]"];
+    private static readonly string[] PoolNames = ["ONE:/ [EX_1, OLD]", "TWO:billing [EX_2]"];
 
     private static Dictionary<string, string?> Settings(int port1 = 1, int port2 = 1) => new()
     {
@@ -23,13 +23,15 @@ public class InjectionTests
         ["RabbitConfig:Publishers:0:Connection"] = "ONE",
         ["RabbitConfig:Publishers:0:Pool:MaxSize"] = "1",
         ["RabbitConfig:Publishers:0:Pool:DefaultWaitTimeout"] = "00:00:02",
+        ["RabbitConfig:Publishers:0:Destinations:EX_1:Exchange"] = "ex.1",
+        // Obsolete, but must still work.
+        ["RabbitConfig:Publishers:0:Exchanges:OLD:Name"] = "ex.old",
         ["RabbitConfig:Publishers:0:Exchanges:EX_1:Name"] = "ex.1",
-        ["RabbitConfig:Publishers:0:Exchanges:EX_1B:Name"] = "ex.1b",
         ["RabbitConfig:Publishers:1:Connection"] = "TWO",
         ["RabbitConfig:Publishers:1:VHost"] = "billing",
         ["RabbitConfig:Publishers:1:Pool:MaxSize"] = "1",
         ["RabbitConfig:Publishers:1:Pool:DefaultWaitTimeout"] = "00:00:02",
-        ["RabbitConfig:Publishers:1:Exchanges:EX_2:Name"] = "ex.2",
+        ["RabbitConfig:Publishers:1:Destinations:EX_2:Exchange"] = "ex.2",
     };
 
     private static ServiceProvider Services(Dictionary<string, string?> settings, string sectionName = "RabbitConfig")
@@ -51,7 +53,7 @@ public class InjectionTests
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<IAsyncPublisher<int>>());
 
         var pool = services.GetRequiredKeyedService<IRabbitConnectionPool>("EX_1");
-        Assert.Same(pool, services.GetRequiredKeyedService<IRabbitConnectionPool>("EX_1B"));
+        Assert.Same(pool, services.GetRequiredKeyedService<IRabbitConnectionPool>("OLD"));
         Assert.NotSame(pool, services.GetRequiredKeyedService<IRabbitConnectionPool>("EX_2"));
     }
 
@@ -75,13 +77,13 @@ public class InjectionTests
         var settings = Settings().ToDictionary(s => s.Key.Replace("RabbitConfig", "Custom"), s => s.Value);
         using var services = Services(settings, "Custom");
         using var scope = services.CreateScope();
-        Assert.NotNull(scope.ServiceProvider.GetRequiredService<IAsyncPublisher<string>>().ForExchange("EX_2"));
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<IAsyncPublisher<string>>().To("EX_2"));
     }
 
     [Theory]
     [InlineData("EX_1", true)]
     [InlineData("EX_2", false)]
-    public async Task ExchangeUsesItsOwnConnection(string exchange, bool isFirst)
+    public async Task DestinationUsesItsOwnConnection(string destination, bool isFirst)
     {
         // Fake brokers that only count the connections: enough to see which one the publisher reaches for.
         using var broker1 = new FakeBroker();
@@ -90,14 +92,14 @@ public class InjectionTests
         using var scope = services.CreateScope();
 
         var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<string>>();
-        Assert.False(await publisher.ForExchange(exchange).PublishAsync("message"));
+        Assert.False(await publisher.To(destination).PublishAsync("message"));
 
         Assert.Equal(isFirst, broker1.Connections > 0);
         Assert.Equal(!isFirst, broker2.Connections > 0);
     }
 
     [Fact]
-    public async Task HealthReportCoversAllConnectionsUsedByExchanges()
+    public async Task HealthReportCoversAllConnectionsUsedByDestinations()
     {
         using var services = Services(Settings());
         using var scope = services.CreateScope();

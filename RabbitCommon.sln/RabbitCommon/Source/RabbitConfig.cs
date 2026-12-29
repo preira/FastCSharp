@@ -44,21 +44,31 @@ public class RabbitConfig
 
         foreach (var publisher in Publishers)
         {
+            var keys = string.Join(", ", publisher.Keys);
             Ensure(publisher.Timeout > TimeSpan.Zero && publisher.Timeout.TotalMilliseconds < int.MaxValue,
-                $"The Timeout '{publisher.Timeout}' of the publisher of '{string.Join(", ", publisher.Exchanges.Keys)}' must be positive and less than 24 days. {DurationFormat}");
+                $"The Timeout '{publisher.Timeout}' of the publisher of '{keys}' must be positive and less than 24 days. {DurationFormat}");
         }
 
+        var destinations = Publishers.SelectMany(p => p.Destinations).ToList();
+        ValidateNames("Destination", destinations.Select(d => (d.Key, d.Value?.Exchange)), nameof(DestinationConfig.Exchange));
+        foreach (var (key, destination) in destinations)
+        {
+            Ensure(destination.RoutingKey == null || destination.Queue == null, $"Destination '{key}' must have either a RoutingKey or a Queue, not both.");
+            Ensure(destination.Queue == null || !string.IsNullOrWhiteSpace(destination.Queue), $"The Queue of the destination '{key}' is empty.");
+        }
+#pragma warning disable CS0618 // It is obsolete, but still accepted.
         ValidateNames("Exchange", Publishers.SelectMany(p => p.Exchanges).Select(e => (e.Key, e.Value?.Name)));
+#pragma warning restore CS0618
         ValidateNames("Queue", Subscribers.SelectMany(s => s.Queues).Select(q => (q.Key, q.Value?.Name)));
         return this;
     }
 
-    private static void ValidateNames(string kind, IEnumerable<(string Key, string? Name)> items)
+    private static void ValidateNames(string kind, IEnumerable<(string Key, string? Name)> items, string setting = "Name")
     {
         HashSet<string> keys = new();
         foreach (var (key, name) in items)
         {
-            Ensure(!string.IsNullOrWhiteSpace(name), $"{kind} '{key}' has no Name.");
+            Ensure(!string.IsNullOrWhiteSpace(name), $"{kind} '{key}' has no {setting}.");
             Ensure(keys.Add(key), $"{kind} '{key}' is declared more than once. The key must be unique, even across connections and virtual hosts.");
         }
     }
@@ -143,7 +153,38 @@ public class RabbitPublisherConfig : RabbitClientConfig
     /// </summary>
     public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(10);
     public RabbitPoolConfig? Pool { get; set; }
+    /// <summary>
+    /// Where to publish to. The application chooses one by its key, without knowing what it is.
+    /// </summary>
+    public Dictionary<string, DestinationConfig> Destinations { get; set; } = new();
+    [Obsolete("Use Destinations. See the README of FastCSharp.RabbitPublisher.")]
     public Dictionary<string, ExchangeConfig> Exchanges { get; set; } = new();
+
+    /// <summary>
+    /// The keys of its destinations and exchanges.
+    /// </summary>
+#pragma warning disable CS0618 // They are obsolete, but still accepted.
+    internal IEnumerable<string> Keys => Destinations.Keys.Concat(Exchanges.Keys).Distinct();
+#pragma warning restore CS0618
+}
+
+/// <summary>
+/// An exchange, optionally with a routing key or a queue.
+/// </summary>
+public class DestinationConfig
+{
+    /// <summary>
+    /// The name of the exchange.
+    /// </summary>
+    public string? Exchange { get; set; }
+    /// <summary>
+    /// Who receives the message is up to the topology, and may be no one.
+    /// </summary>
+    public string? RoutingKey { get; set; }
+    /// <summary>
+    /// The name of the queue, which is also the routing key. Publishing fails if the message doesn't reach any queue.
+    /// </summary>
+    public string? Queue { get; set; }
 }
 
 /// <summary>

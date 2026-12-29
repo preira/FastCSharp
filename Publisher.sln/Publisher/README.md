@@ -11,7 +11,7 @@ public class Orders(IAsyncPublisher<Order> publisher)
 {
     public async Task<bool> CreateAsync(Order order, CancellationToken cancellationToken)
     {
-        var result = await publisher.ForExchange("ORDERS").PublishAsync(order, cancellationToken);
+        var result = await publisher.To("NEW_ORDERS").PublishAsync(order, cancellationToken);
         if (!result && result.MayHaveBeenPublished)
         {
             // Publishing it again may duplicate it.
@@ -20,6 +20,10 @@ public class Orders(IAsyncPublisher<Order> publisher)
     }
 }
 ```
+**`To` chooses a destination of the configuration**, by its key. What it is, such as an exchange and a routing key in RabbitMQ, is only known by the configuration. So your code doesn't change if the topology or the broker does.  
+
+`To` doesn't change the publisher: it returns another one, always for the same destination. Use the one that is returned.  
+
 `PublishAsync` accepts one message, or several to publish as a batch, and returns a `PublishResult`. **Always check it.** It may be used as a `bool`, which is only `true` when the message was published, and tells more if you need it:  
 
 | `Status` | What happened | Publishing it again |
@@ -37,6 +41,7 @@ public class Orders(IAsyncPublisher<Order> publisher)
 
 ## Migrating to 4.0
 * `IPublisher` is now `IAsyncPublisher`, and `Publish` is `PublishAsync`.
+* `ForExchange`, `ForQueue` and `ForRouting` are obsolete, but still work. Use `To`. See [how to migrate](https://github.com/preira/FastCSharp/blob/main/RabbitPublisher.sln/RabbitPublisher/README.md#from-exchanges-to-destinations). Mocks and other implementations of the interface need it.
 * `PublishAsync` returns a `PublishResult` instead of a `bool`. Code such as `if (await publisher.PublishAsync(message))` doesn't change. What must change:
   * An endpoint that returns the result directly writes a JSON object instead of `true`, **and the compiler doesn't tell**. Convert it first: `bool isPublished = await publisher.PublishAsync(message);`.
   * `Task<bool> task = publisher.PublishAsync(message);` doesn't compile. Use `Task<PublishResult>`, or `async` and `await`.

@@ -22,9 +22,9 @@ public static class FrameworkServiceExtension
     {
         services.AddRabbitConfig(configuration, sectionName);
         services.TryAddSingleton<RabbitExchanges>();
-        // Gives access to the connection pool of an exchange, e.g. for reading its stats.
+        // Gives access to the connection pool of a destination, e.g. for reading its stats.
         services.TryAddKeyedSingleton<IRabbitConnectionPool>(KeyedService.AnyKey, 
-            (sp, exchange) => sp.GetRequiredService<RabbitExchanges>().Get((string)exchange!).Pool);
+            (sp, destination) => sp.GetRequiredService<RabbitExchanges>().GetPool((string)destination!));
 
         services.AddScoped<IAsyncPublisher<TMessage>, AsyncRabbitPublisher<TMessage>>();
     }

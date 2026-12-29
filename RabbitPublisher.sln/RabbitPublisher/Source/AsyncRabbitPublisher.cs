@@ -20,6 +20,8 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     private readonly string? routingKey;
     private readonly string? queue;
     private readonly RabbitExchange? exchange;
+    // Null if the exchange was chosen instead.
+    private readonly string? destinationKey;
     // The one that was injected, which the container disposes.
     private readonly AsyncRabbitPublisher<T>? injected;
     private readonly RabbitExchanges exchanges;
@@ -37,7 +39,7 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         this.handlers = handlers;
     }
 
-    private AsyncRabbitPublisher(AsyncRabbitPublisher<T> source, RabbitExchange exchange, string? queue = null, string? routingKey = null)
+    private AsyncRabbitPublisher(AsyncRabbitPublisher<T> source, RabbitExchange exchange, string? queue = null, string? routingKey = null, string? destinationKey = null)
     {
         injected = source.injected ?? source;
         exchanges = source.exchanges;
@@ -46,6 +48,14 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         this.exchange = exchange;
         this.queue = queue;
         this.routingKey = routingKey;
+        this.destinationKey = destinationKey;
+    }
+
+    /// <inheritdoc/>
+    public IAsyncPublisher<T> To(string destination)
+    {
+        var chosen = exchanges.GetDestination(destination);
+        return new AsyncRabbitPublisher<T>(this, chosen.Exchange, chosen.Queue, chosen.RoutingKey, destination);
     }
 
     /// <inheritdoc/>
@@ -185,18 +195,20 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     /// </summary>
     private PublishResult Failure(PublishStatus status, Exception error, RabbitExchange destination)
     {
-        var permanent = RabbitErrors.AsPermanent(error, $"Could not publish to exchange '{destination.Config.Name}'{(queue == null ? "" : $", queue '{queue}'")}");
+        // The key is what the code knows, and the others are what the broker knows.
+        var target = $"{(destinationKey == null ? "" : $"destination '{destinationKey}', ")}exchange '{destination.Config.Name}'{(queue == null ? "" : $", queue '{queue}'")}";
+        var permanent = RabbitErrors.AsPermanent(error, $"Could not publish to {target}");
         if (permanent != null) throw permanent;
 
         if (logger.IsEnabled(LogLevel.Error))
         {
-            logger.LogError(error, "[ERROR PUBLISHING] {Status}. {Exception}: {Message}", status, error.GetType().FullName, error.Message);
+            logger.LogError(error, "[ERROR PUBLISHING] {Status}, {Target}. {Exception}: {Message}", status, target, error.GetType().FullName, error.Message);
         }
         return new(status, error);
     }
 
     private RabbitExchange Exchange => exchange 
-        ?? throw new InvalidOperationException($"Choose an exchange with {nameof(ForExchange)}, and use the publisher that it returns.");
+        ?? throw new InvalidOperationException($"Choose a destination with {nameof(To)}, and use the publisher that it returns.");
 
     protected virtual void Dispose(bool disposing)
     {
@@ -218,8 +230,8 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     }
 
     /// <summary>
-    /// Reports the health of the connection used by the selected exchange. If no exchange was selected, 
-    /// reports the health of the connections of all the configured exchanges.
+    /// Reports the health of the connection used by the selected destination. If none was selected, 
+    /// reports the health of the connections of all the configured destinations.
     /// </summary>
     public async Task<IHealthReport> ReportHealthStatusAsync()
     {

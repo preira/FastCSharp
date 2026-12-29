@@ -21,8 +21,8 @@ public class RabbitConfigTests
           "CLOUD": { "Hosts": [ { "HostName": "node-1" }, { "HostName": "node-2" } ], "Credential": "cloud-token" }
         },
         "Publishers": [
-          { "Connection": "MAIN", "VHost": "sales", "Exchanges": { "ORDERS": { "Name": "orders", "RoutingKeys": [ "new" ] } } },
-          { "Connection": "MAIN", "VHost": "billing", "Pool": { "MaxChannels": 3 }, "Timeout": "00:00:03", "Exchanges": { "INVOICES": { "Name": "invoices" } } }
+          { "Connection": "MAIN", "VHost": "sales", "Destinations": { "ORDERS": { "Exchange": "orders", "RoutingKey": "new" } } },
+          { "Connection": "MAIN", "VHost": "billing", "Pool": { "MaxChannels": 3 }, "Timeout": "00:00:03", "Destinations": { "INVOICES": { "Exchange": "invoices", "Queue": "invoices.q" } } }
         ],
         "Subscribers": [
           { "Connection": "CLOUD", "Queues": { "ORDERS_Q": { "Name": "orders.q", "PrefetchCount": 5 } } }
@@ -89,6 +89,11 @@ public class RabbitConfigTests
     [InlineData("\"Connection\": \"CLOUD\"", "\"Connection\": \"NOPE\"", "NOPE")]
     [InlineData("\"INVOICES\"", "\"ORDERS\"", "more than once")]
     [InlineData("\"Name\": \"orders.q\",", "", "ORDERS_Q")]
+    [InlineData("\"Exchange\": \"orders\",", "", "Destination 'ORDERS' has no Exchange")]
+    [InlineData("\"RoutingKey\": \"new\"", "\"RoutingKey\": \"new\", \"Queue\": \"q\"", "either a RoutingKey or a Queue")]
+    [InlineData("\"invoices.q\"", "\" \"", "The Queue of the destination 'INVOICES' is empty")]
+    [InlineData("\"Exchange\": \"orders\"", "\"Name\": \"orders\"", "Exchange, RoutingKey, Queue")]
+    [InlineData("\"Destinations\": { \"INVOICES\"", "\"Exchanges\": { \"X\": { } }, \"Destinations\": { \"INVOICES\"", "Exchange 'X' has no Name")]
     [InlineData("\"HostName\": \"main-host\",", "", "MAIN")]
     [InlineData("\"UserName\": \"user\",", "\"UserName\": \"user\", \"Credential\": \"cloud-token\",", "not both")]
     [InlineData("\"Password\": \"pass\",", "", "both a UserName and a Password")]
@@ -125,10 +130,13 @@ public class RabbitConfigTests
     {
         using var services = Services(Json
             .Replace("\"PrefetchCount\": 5", "\"Options\": { \"Mine\": { \"X\": 1 } }")
-            .Replace("\"Name\": \"orders\"", "\"name\": \"orders\", \"Type\": \"topic\", \"Queues\": { \"Q\": \"q\" }"));
+            // With the same key as a destination, while the application isn't migrated.
+            .Replace("\"VHost\": \"sales\"", "\"Exchanges\": { \"ORDERS\": { \"name\": \"orders\", \"Type\": \"topic\", \"Queues\": { \"Q\": \"q\" }, \"RoutingKeys\": [ \"new\" ] } }"));
         var config = services.GetRequiredService<IOptions<RabbitConfig>>().Value;
         Assert.Equal("1", config.Subscribers[0].Queues["ORDERS_Q"].Options!["Mine:X"]);
+#pragma warning disable CS0618 // It must still work.
         Assert.Equal("orders", config.Publishers[0].Exchanges["ORDERS"].Name);
+#pragma warning restore CS0618
     }
 
     [Theory]
