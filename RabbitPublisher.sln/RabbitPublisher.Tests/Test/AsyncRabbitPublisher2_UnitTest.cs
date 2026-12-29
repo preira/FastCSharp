@@ -68,7 +68,8 @@ public class AsyncRabbitPublisherTests
     public void ForQueue_InvalidQueue_Throws()
     {
         var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory).ForExchange("ex");
-        Assert.Throws<KeyNotFoundException>(() => publisher.ForQueue("invalid"));
+        var error = Assert.Throws<ArgumentException>(() => publisher.ForQueue("invalid"));
+        Assert.StartsWith("Could not find the queue for 'invalid' in the Queues", error.Message);
     }
 
     [Fact]
@@ -127,7 +128,7 @@ public class AsyncRabbitPublisherTests
     {
         var publisher = new AsyncRabbitPublisher<object>(exchanges, loggerFactory).ForExchange("ex");
         await Assert.ThrowsAsync<NotSupportedException>(() => publisher.PublishAsync([ "valid", new { Invalid = typeof(string) } ]));
-        poolMock.Verify(p => p.GetChannelAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        poolMock.Verify(p => p.GetChannelAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -155,8 +156,8 @@ public class AsyncRabbitPublisherTests
         var toQueue = exchange.ForQueue("q");
         var toRoute = toQueue.ForRouting("rk");
         List<(string? Queue, string? Key)> used = new();
-        poolMock.Setup(p => p.GetChannelAsync(It.IsAny<object>(), "ex", It.IsAny<string>(), It.IsAny<string>()))
-            .Callback((object _, string _, string? queue, string? key) => used.Add((queue, key))).ReturnsAsync(channel.Object);
+        poolMock.Setup(p => p.GetChannelAsync(It.IsAny<object>(), "ex", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback((object _, string _, string? queue, string? key, CancellationToken _) => used.Add((queue, key))).ReturnsAsync(channel.Object);
 
         foreach (var chosen in new[] { toRoute, toQueue, exchange, toRoute.ForQueue("q") }) Assert.True(await chosen.PublishAsync("msg"));
 
@@ -188,7 +189,7 @@ public class AsyncRabbitPublisherTests
     }
 
     private void SetChannel(Mock<IRabbitChannel> channel) => poolMock
-        .Setup(p => p.GetChannelAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(channel.Object);
+        .Setup(p => p.GetChannelAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(channel.Object);
 
     private IAsyncPublisher<int> NewPublisher(Mock<IRabbitChannel> channel)
     {
@@ -231,6 +232,71 @@ public class AsyncRabbitPublisherTests
         Assert.False(result.IsCompleted);
         others.SetResult();
         Assert.False(await result.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    private static Mock<IRabbitChannel> Channel(Func<int, CancellationToken, Task> publish)
+    {
+        var sent = 0;
+        var channel = new Mock<IRabbitChannel>();
+        channel.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .Returns((object _, byte[] _, CancellationToken token) => publish(++sent, token));
+        return channel;
+    }
+
+    private static Task Refuse => Task.FromException(new PublishException(1, isReturn: false));
+
+    [Fact]
+    public async Task TheStatusTellsIfPublishingAgainMayDuplicate()
+    {
+        async Task Verify(PublishStatus expected, int count, Func<int, CancellationToken, Task> publish)
+        {
+            var result = await NewPublisher(Channel(publish)).PublishAsync(Enumerable.Range(0, count));
+            Assert.Equal(expected, result.Status);
+            Assert.Equal(expected == PublishStatus.Published, result.Error == null);
+        }
+
+        await Verify(PublishStatus.Published, 2, (_, _) => Task.CompletedTask);
+        await Verify(PublishStatus.Refused, 1, (_, _) => Refuse);
+        await Verify(PublishStatus.Refused, 2, (_, _) => Refuse);
+        await Verify(PublishStatus.Unconfirmed, 2, (i, _) => i == 1 ? Refuse : Task.CompletedTask);
+        // The first one is no longer waiting when the others are refused.
+        await Verify(PublishStatus.Unconfirmed, 1001, (i, _) => i > 1 ? Refuse : Task.CompletedTask);
+        await Verify(PublishStatus.Unconfirmed, 1, (_, _) => Task.FromException(new IOException("connection lost")));
+
+        poolMock.Setup(p => p.GetChannelAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new TimeoutException("no channel"));
+        var unavailable = await new AsyncRabbitPublisher<int>(exchanges, loggerFactory).ForExchange("ex").PublishAsync(1);
+        Assert.Equal((PublishStatus.Unavailable, "no channel"), (unavailable.Status, unavailable.Error?.Message));
+    }
+
+    [Fact]
+    public async Task WithoutConfirmationTheErrorIsATimeout()
+    {
+        var result = await NewPublisher(Channel((_, token) => Task.Delay(-1, token))).PublishAsync(1).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(result.MayHaveBeenPublished);
+        Assert.IsType<TimeoutException>(result.Error);
+    }
+
+    [Fact]
+    public async Task CancellingThrows()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var channel = Channel((_, token) => Task.Delay(-1, token));
+        var publishing = NewPublisher(channel).PublishAsync(1, cancellation.Token);
+        cancellation.Cancel();
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => publishing.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(cancellation.Token, error.CancellationToken);
+        channel.Verify(c => c.DisposeAsync(), Times.Once);
+        Assert.Empty(logger.Stack);
+    }
+
+    [Fact]
+    public async Task PublishAsync_Batch_EmptyOrNull()
+    {
+        var publisher = new AsyncRabbitPublisher<int>(exchanges, loggerFactory).ForExchange("ex");
+        Assert.True(await publisher.PublishAsync([]));
+        await Assert.ThrowsAsync<ArgumentNullException>(() => publisher.PublishAsync((IEnumerable<int>)null!));
+        poolMock.VerifyNoOtherCalls();
     }
 
     [Fact]

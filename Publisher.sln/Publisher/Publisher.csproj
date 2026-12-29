@@ -33,7 +33,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\Pool.sln\Pool\Pool.csproj" />
+    <ProjectReference Include="..\..\Common.sln\Common\Common.csproj" />
     <ProjectReference Include="..\..\Observability.sln\Observability\Observability.csproj" />
   </ItemGroup>
 </Project>

@@ -101,12 +101,12 @@ internal sealed class RabbitConnectionPool : IRabbitConnectionPool
         }
     }
 
-    public async Task<IRabbitChannel> GetChannelAsync(object owner, string exchangeName, string? queue = null, string? routingKey = null)
+    public async Task<IRabbitChannel> GetChannelAsync(object owner, string exchangeName, string? queue = null, string? routingKey = null, CancellationToken cancellationToken = default)
     {
-        var channel = await channels.BorrowAsync(owner);
+        var channel = await channels.BorrowAsync(owner, cancellationToken: cancellationToken);
         try
         {
-            await channel.SetDestinationAsync(owner, exchangeName, queue, routingKey, channels.DefaultTimeout);
+            await channel.SetDestinationAsync(owner, exchangeName, queue, routingKey, channels.DefaultTimeout, cancellationToken);
             return channel;
         }
         catch

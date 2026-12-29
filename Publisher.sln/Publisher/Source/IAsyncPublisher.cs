@@ -12,26 +12,30 @@ public interface IAsyncPublisher<T>: IDisposable, IHealthReporter
 { 
     /// <summary>
     /// Publishes the object passed as argument.
-    /// It is very important to verify the return value of this method. If it returns false, it means that the
-    /// publication was not confirmed, for a reason that may be gone in the next attempt, and it should be handled accordingly. 
-    /// The message may have been published anyway, so publishing it again may duplicate it.
+    /// It is very important to verify the result, which may be used as a bool. If it is false, the publication was not confirmed, 
+    /// for a reason that may be gone in the next attempt, and it should be handled accordingly. 
+    /// Its Status tells the reason, and MayHaveBeenPublished whether publishing it again may duplicate it.
     /// </summary>
     /// <param name="message">The object to publish.</param>
-    /// <returns>A Boolean future indicating if the message was published or not.</returns>
+    /// <param name="cancellationToken">Stops waiting. If the message was already sent, it may have been published.</param>
+    /// <returns>Whether it was published and, if not, why.</returns>
     /// <exception cref="FastCSharp.Exceptions.PermanentFailureException">Publishing again is useless, e.g. because the destination does not exist.</exception>
-    Task<bool> PublishAsync(T? message);
+    /// <exception cref="OperationCanceledException">It was cancelled.</exception>
+    Task<PublishResult> PublishAsync(T? message, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Publishes the object's list passed as argument.
-    /// It is very important to verify the return value of this method. If it returns false, it means that the
-    /// publication was not confirmed, for a reason that may be gone in the next attempt, and it should be handled accordingly. 
-    /// The message may have been published anyway, so publishing it again may duplicate it.
-    /// There is no guarantee of which messages are refused. 
+    /// It is very important to verify the result, which may be used as a bool. If it is false, not all were confirmed, 
+    /// for a reason that may be gone in the next attempt, and it should be handled accordingly. 
+    /// Its Status tells the reason, and MayHaveBeenPublished whether publishing them again may duplicate some.
+    /// There is no guarantee of which messages are refused. An empty list is a success.
     /// </summary>
-    /// <param name="message">The object to publish.</param>
-    /// <returns>A Boolean future indicating if the message was published or not.</returns>
+    /// <param name="messages">The objects to publish.</param>
+    /// <param name="cancellationToken">Stops waiting. If the message was already sent, it may have been published.</param>
+    /// <returns>Whether it was published and, if not, why.</returns>
     /// <exception cref="FastCSharp.Exceptions.PermanentFailureException">Publishing again is useless, e.g. because the destination does not exist.</exception>
-    Task<bool> PublishAsync(IEnumerable<T> messages);
+    /// <exception cref="OperationCanceledException">It was cancelled.</exception>
+    Task<PublishResult> PublishAsync(IEnumerable<T> messages, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Chooses the exchange. This publisher doesn't change: publish with the one that is returned, which may be kept and shared.

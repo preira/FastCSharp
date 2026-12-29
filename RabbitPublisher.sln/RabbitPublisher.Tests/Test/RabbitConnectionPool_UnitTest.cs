@@ -323,6 +323,27 @@ public class RabbitConnectionPoolTests
     }
 
     [Fact]
+    public async Task CancellingTheCheckOfADestinationIsNotATimeout()
+    {
+        using var cancellation = new CancellationTokenSource();
+        await using var pool = NewPool(max: 1, maxChannels: 1);
+        checkExchange = async _ => { cancellation.Cancel(); await Task.Delay(-1, cancellation.Token); };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pool.GetChannelAsync(this, "ex", cancellationToken: cancellation.Token)).WaitAsync(Limit);
+    }
+
+    [Fact]
+    public async Task AChannelClosedWhileAvailableFailsBeforePublishing()
+    {
+        await using var pool = NewPool(max: 1, maxChannels: 1);
+        await Return(await Use(pool, 1));
+        channels[0].Setup(c => c.CloseReason).Returns(new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "CONNECTION_FORCED"));
+        await Assert.ThrowsAsync<AlreadyClosedException>(() => pool.GetChannelAsync(this, "ex"));
+        // It is replaced.
+        await Return(await Use(pool, 1));
+        Assert.Equal(2, channels.Count);
+    }
+
+    [Fact]
     public async Task DisposingWaitsForTheChannelsInUse()
     {
         var pool = NewPool(max: 2, maxChannels: 1);

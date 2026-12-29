@@ -36,7 +36,8 @@ builder.Services.AddRabbitPublisher<string>(builder.Configuration);
 var app = builder.Build();
 
 app.MapGet("/", async (string message, IAsyncPublisher<string> publisher) => {
-    return await publisher.ForExchange("DIRECT_EXCHANGE").PublishAsync(message);
+    bool isPublished = await publisher.ForExchange("DIRECT_EXCHANGE").PublishAsync(message);
+    return isPublished;
 });
 
 app.Run();
@@ -73,7 +74,7 @@ await Task.WhenAll(orders.Select(order => publisher.PublishAsync(order)));
 // Better for many messages: a single channel, in order, and faster.
 await publisher.PublishAsync(orders);
 ```
-With many simultaneous calls, some may wait longer than the `DefaultWaitTimeout` of the pool, and return `false`. Use a batch, limit how many run at the same time, or increase the pool.  
+With many simultaneous calls, some may wait longer than the `DefaultWaitTimeout` of the pool, and return `Unavailable`. Use a batch, limit how many run at the same time, or increase the pool.  
 
 You only have to care about channels if you borrow them yourself, with `IRabbitConnectionPool.GetChannelAsync`:  
 
@@ -115,13 +116,13 @@ So by default up to 50 messages, or batches, are published at the same time.
 ```
 
 ## What a successful publish means
-`PublishAsync` returns `true` when the broker accepts the message, which **doesn't mean that it reached a queue**. If no queue is bound to receive it, e.g. because of a missing binding, the broker discards it.  
+`PublishAsync` returns `Published` when the broker accepts the message, which **doesn't mean that it reached a queue**. If no queue is bound to receive it, e.g. because of a missing binding, the broker discards it.  
 
 This is a decision: having no one interested in an event may be normal, and the publisher doesn't have to know the topology. To keep those messages set an alternate exchange in the broker, and watch its metric of unroutable dropped messages. See [Topology](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#topology).  
 
 **`ForQueue` is different**, since the publisher chose who receives the message: if it doesn't reach any queue, `PublishAsync` throws a `PermanentFailureException`. The exchange must have a binding whose routing key is the name of the queue.  
 
-The broker only tells that the message reached **some** queue, and not which. The queue is checked once per connection, so if it is deleted later and another one also receives the message, as in a `fanout` exchange, `PublishAsync` returns `true`. Routing is up to the topology: if only one queue must receive the message, bind only that one.  
+The broker only tells that the message reached **some** queue, and not which. The queue is checked once per connection, so if it is deleted later and another one also receives the message, as in a `fanout` exchange, `PublishAsync` returns `Published`. Routing is up to the topology: if only one queue must receive the message, bind only that one.  
 
 Messages are published as persistent.  
 
@@ -130,35 +131,41 @@ The `message-id` and `correlation-id` properties of AMQP are not set, by design.
 *Future feature:* choosing, for each exchange, to be told when a message published with a routing key has no destination (the `mandatory` flag of RabbitMQ).  
 
 ## When publishing fails
+`PublishAsync` returns a [`PublishResult`](https://github.com/preira/FastCSharp/blob/main/Publisher.sln/Publisher/README.md#usage), which may be used as a `bool`. Its `Status` tells why it wasn't published:  
+
 | What happens | `PublishAsync` | What to do |
 |---|---|---|
-| The broker can't be reached, the connection is lost, or the broker reached its limit of connections | Returns `false` | Try again later |
-| No channel was available within the `DefaultWaitTimeout` of the pool, 1 second by default. A slow connection is still opened, for the next messages | Returns `false` | Try again later |
-| The broker refused the message, e.g. because a queue with `reject-publish` is full | Returns `false` | Try again later |
-| The broker didn't confirm within `Timeout` | Returns `false` | Try again later. The message may have been published, so it may be duplicated |
+| The broker can't be reached, the connection is lost, or the broker reached its limit of connections | Returns `Unavailable` | Try again later |
+| No channel was available within the `DefaultWaitTimeout` of the pool, 1 second by default. A slow connection is still opened, for the next messages | Returns `Unavailable` | Try again later |
+| The broker refused the message, e.g. because a queue with `reject-publish` is full | Returns `Refused` | Try again later |
+| The broker didn't confirm within `Timeout`, or the connection was lost while waiting | Returns `Unconfirmed` | Try again later. The message may have been published, so it may be duplicated |
 | The exchange or the queue doesn't exist, or a message published with `ForQueue` doesn't reach any queue | Throws `PermanentFailureException` | Fix the topology or the configuration |
 | Wrong credentials, unknown virtual host or no permission | Throws `PermanentFailureException` | Fix the configuration or the broker |
 | The certificate of the broker isn't accepted, or the port doesn't use TLS | Throws `PermanentFailureException` | Fix the certificate, or the `Ssl` and the port in the configuration |
 | The message is larger than the broker accepts | Throws `PermanentFailureException` | Fix the message |
 | The message can't be serialized, or a handler throws | Throws that exception | Fix the code |
+| The `CancellationToken` is cancelled | Throws an `OperationCanceledException` | The message may have been published, if it was already sent |
 
-Everything that returns `false` is also logged. `PermanentFailureException` is in `FastCSharp.Exceptions` and has the original error in `InnerException`.  
+All these failures, except when it throws, are also logged. `PermanentFailureException` is in `FastCSharp.Exceptions` and has the original error in `InnerException`.  
 
 A `PermanentFailureException` doesn't block the publisher: the next message tries again, so it works as soon as the cause is fixed. The broker gives the same answer to a wrong password and to a token that expired or that it can't validate at the moment. If you use tokens, it may be worth trying again a few times.  
 
-The broker only checks the password when a connection is opened, so a wrong one may only be noticed when the connection is lost. `PublishAsync` then returns `false` until the first attempt to recover, 5 seconds later by default, and throws after it.
+The broker only checks the password when a connection is opened, so a wrong one may only be noticed when the connection is lost. `PublishAsync` then returns `Unavailable` until the first attempt to recover, 5 seconds later by default, and throws after it.
 
 The publisher doesn't try again by itself. Limit the attempts and wait between them, for example with a [circuit breaker](https://github.com/preira/FastCSharp/blob/main/CircuitBreaker.sln/CircuitBreaker/README.md).  
 
 ## Batch Publishing
 Send an IEnumerable of messages and they will be published in a single batch, in order. The publisher doesn't wait for the confirmation of each message before sending the next one, up to 1000 unconfirmed, so it is much faster than publishing one by one.  
 
-* It returns `true` when the broker has confirmed all the messages.
-* If it returns `false`, or throws, **some may have been published**. Publishing the batch again duplicates them, so consumers must be able to handle duplicates.
+* It returns `Published` when the broker has confirmed all the messages, or if there are none.
+* If it returns `Unconfirmed`, or throws, **some may have been published**. Publishing the batch again duplicates them, so consumers must be able to handle duplicates.
 * `Timeout` is how long to wait for the broker since the last message was sent, and not for the whole batch.
 * All the messages are serialized before sending the first one, so the whole batch is in memory.
 
 ## Migrating to 3.0
+* `PublishAsync` returns a `PublishResult` instead of a `bool`. **An endpoint that returns it directly must convert it first.** See [Migrating FastCSharp.Publisher](https://github.com/preira/FastCSharp/blob/main/Publisher.sln/Publisher/README.md#migrating-to-40).
+* `PublishAsync`, and `IRabbitConnectionPool.GetChannelAsync`, accept a `CancellationToken`.
+* `ForQueue` with a queue that isn't in the configuration throws an `ArgumentException`, as `ForRouting` does, instead of a `KeyNotFoundException`.
 * `PublishAsync` throws when trying again is useless, instead of returning `false`. See [When publishing fails](#when-publishing-fails).
 * Publishers are only available through dependency injection: replace `new AsyncRabbitPublisher<T>(...)` with `services.AddRabbitPublisher<T>(configuration)` and inject `IAsyncPublisher<T>`.
 * A `Pool` section that sets only some of the settings uses the default value for the others, instead of 0.

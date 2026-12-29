@@ -60,7 +60,7 @@ public class AsyncRabbitPublisherTest
     public void ForQueue_Invalid_Throws()
     {
         var pub = NewPublisher().ForExchange("ex");
-        Assert.Throws<KeyNotFoundException>(() => pub.ForQueue("invalid"));
+        Assert.Throws<ArgumentException>(() => pub.ForQueue("invalid"));
     }
 
     [Fact]

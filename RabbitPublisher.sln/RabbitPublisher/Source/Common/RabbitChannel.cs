@@ -1,6 +1,7 @@
 using FastCSharp.Pool;
 using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
+using RabbitMQ.Client.Exceptions;
 
 
 namespace FastCSharp.RabbitPublisher.Common;
@@ -99,23 +100,26 @@ internal sealed class RabbitChannel : Individual<IChannel>, IRabbitChannel
     /// <summary>
     /// Chooses where to publish to. Checks that it exists, once per connection.
     /// </summary>
-    public async Task SetDestinationAsync(object owner, string exchange, string? queue, string? key, TimeSpan timeout)
+    public async Task SetDestinationAsync(object owner, string exchange, string? queue, string? key, TimeSpan timeout, CancellationToken cancellationToken)
     {
         var channel = GetValue(owner);
+        // It was closed while it was available, e.g. because the connection was lost. Failing before sending tells that nothing was published.
+        if (channel.CloseReason is { } reason) throw new AlreadyClosedException(reason);
         exchangeName = exchange;
         routingKey = queue ?? key ?? "";
         if (string.IsNullOrWhiteSpace(queue)) queue = null;
         isQueueExpected = queue != null;
         if (connection.Destinations.ContainsKey((exchange, queue))) return;
 
-        using var cancellation = new CancellationTokenSource(timeout);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cancellation.CancelAfter(timeout);
         try
         {
             // TODO: Should this be configurable? It is a tradeoff between performance and correctness. If the topology is changed, the publisher may not notice it and will keep publishing to a non-existing destination.
             await channel.ExchangeDeclarePassiveAsync(exchange, cancellation.Token);
             if (queue != null) await channel.QueueDeclarePassiveAsync(queue, cancellation.Token);
         }
-        catch (OperationCanceledException e) when (cancellation.IsCancellationRequested)
+        catch (OperationCanceledException e) when (cancellation.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             throw new TimeoutException($"The broker did not confirm that the exchange '{exchange}' exists within {timeout.TotalMilliseconds} ms.", e);
         }
