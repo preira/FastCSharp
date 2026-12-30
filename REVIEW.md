@@ -72,6 +72,8 @@ As alterações ficam por commitar até serem revistas.
 | Canal com mensagens por confirmar | Não volta a ser usado depois de um timeout ou de um cancelamento, e um que o broker tenha fechado é trocado. Antes, uma mensagem válida podia receber o erro permanente de outra. Custa um canal novo por cada timeout. |
 | Verificação do destino | Uma vez por ligação, e outra quando ela recupera. Não é configurável: um exchange apagado é detetado ao publicar, e uma fila também, exceto se outra receber a mensagem. |
 | `NextPublishSeqNoAsync` | Removido: ninguém o usa, e o `BasicPublishAsync` já espera pela confirmação. |
+| `Timeout` num lote | É o tempo sem nenhuma confirmação, e não desde a última mensagem. Antes, um lote grande numa ligação lenta falhava sempre, mesmo a avançar. |
+| Tipo da mensagem | Conta o tipo do publisher, como é normal no `System.Text.Json`: uma classe derivada perde as suas propriedades, exceto com `[JsonDerivedType]`. Está no README. |
 | Broker sem memória ou disco | O aviso do broker passa a ser ouvido: dá logo `Unavailable`, sem enviar, e a saúde fica `Degraded`. A primeira mensagem de cada ligação dá `Unconfirmed`, porque o aviso só chega depois dela. |
 | Logs de uma falha de ligação | Dois em vez de três: o do pool, com o nome dele, e o da mensagem. Resolve o S2139. |
 
@@ -81,6 +83,7 @@ As alterações ficam por commitar até serem revistas.
 | 1.2 | `Summarize` não inclui as descrições, por isso não diz a razão do problema: acrescentar? |
 | 1.2 | `HealthReport` e `HealthStatus` têm os mesmos nomes que no ASP.NET Core, e não há ligação aos health checks dele |
 | 2.1 | O breaker usa `DateTime.UtcNow`: passar a `TimeProvider`, para não depender do acerto do relógio e para os testes não esperarem (anotado, para mais tarde) |
+| 5.4 | Lotes: escolher entre rápido e um a um, parando na falha, e ter o resultado de cada mensagem, para retomar ou saltar. Medido numa quorum queue: um a um, cerca de 130 mensagens/s; até 1000 por confirmar, cerca de 8700/s |
 | 5.5 | Os `Handler` do publisher só funcionam registados como `IList<Handler<T>>`, o que não está documentado |
 | 6.2 | `PrefetchCount` sem limite por omissão: pode trazer a fila inteira para memória |
 | 6.2 | S6966 em `RabbitSubscriberImpl.cs` (`Cancel` ou `CancelAsync`) |
@@ -95,6 +98,7 @@ As alterações ficam por commitar até serem revistas.
 | Tema | O quê |
 |---|---|
 | Métricas (`System.Diagnostics.Metrics`), para o OpenTelemetry | Num trabalho próprio, só a acrescentar, com nomes coerentes entre o Pool, o publisher e o subscriber, e que sirvam para o Kafka. No Pool: em uso, livres e máximo; pedidos à espera; tempos de espera, de criação e de uso; timeouts, erros de criação e perdidos. As estatísticas atuais mantêm-se. |
+| `content-type` das mensagens | Indicar `application/json`, para os consumidores que não usem esta biblioteca. As versões anteriores também não o indicavam. |
 | `IHealthCheck` do ASP.NET Core | Adiado antes da revisão, na mesma altura que as métricas. |
 
 ## Feito
@@ -137,3 +141,4 @@ As alterações ficam por commitar até serem revistas.
 | `9d11879` | Teste de integração do limite de canais do broker |
 | `fe4b100` | Publisher: uma mensagem nunca recebe o erro de outra; destinos verificados outra vez quando a ligação recupera; `NextPublishSeqNoAsync` removido; `IsStalled` documentado |
 | `d306730` | Testes de integração do canal fechado pelo broker e da verificação depois da recuperação |
+| `fb1e9d6` | Publisher: o `Timeout` de um lote recomeça a cada confirmação; saúde de todas as ligações ao mesmo tempo, com o tipo e o destino; nada é feito se já estiver cancelado; README sobre o JSON e os tipos derivados |
