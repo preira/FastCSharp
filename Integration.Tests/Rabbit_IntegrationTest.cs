@@ -499,6 +499,34 @@ public class Rabbit_IntegrationTest
     }
 
     [IntegrationFact]
+    public async Task ABatchGoesOnAfterTheMessageThatFailed()
+    {
+        await Broker.DeclareAsync("batch");
+        var collection = new ServiceCollection();
+        collection.AddLogging();
+        collection.AddRabbitPublisher<string>(Broker.Configuration("batch"));
+        await using var services = collection.BuildServiceProvider();
+        using var scope = services.CreateScope();
+        var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<string>>().To("SALES");
+        // The third one is larger than the broker accepts.
+        string[] messages = ["1", "2", new('x', 20_000_000), "4", "5"];
+
+        var result = await publisher.PublishBatchAsync(messages, BatchMode.OneByOne);
+        Assert.False(result);
+        var failed = Assert.Single(result.Failed);
+        Assert.Equal((2, PublishStatus.Refused), (failed.Index, failed.Status));
+        Assert.IsType<PermanentFailureException>(failed.Error);
+        Assert.True(await publisher.PublishBatchAsync(result.NotSent, BatchMode.OneByOne));
+        await Broker.Eventually(async () => await Broker.MessagesAsync("batch") == 4, "only the others are in the queue, once");
+
+        // The broker closed the channel, and doesn't tell because of which one.
+        result = await publisher.PublishBatchAsync(messages);
+        Assert.IsType<PermanentFailureException>(result.Error);
+        Assert.Contains(result.Failed, m => m.Index == 2 && m.MayHaveBeenPublished);
+        Assert.True(await publisher.PublishBatchAsync(["1", "2"]));
+    }
+
+    [IntegrationFact]
     public async Task ACancelledMessageDoesNotAffectTheNextOnes()
     {
         await Broker.DeclareAsync("cancelled");
