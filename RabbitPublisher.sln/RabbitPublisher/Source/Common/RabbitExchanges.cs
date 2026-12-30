@@ -49,10 +49,14 @@ internal sealed class RabbitExchanges : IDisposable, IAsyncDisposable
     private static string PoolName(RabbitPublisherConfig publisher) => 
         $"{publisher.Connection}:{publisher.VHost ?? "/"} [{string.Join(", ", Keys(publisher))}]";
 
-    public RabbitDestination GetDestination(string key) => destinations.TryGetValue(key, out var destination)
-        ? destination
-        : throw new ArgumentException($"Could not find the destination '{key}' in the Publishers of section {nameof(RabbitConfig)}. " +
-            $"Please check your configuration: the destinations are {(destinations.Count == 0 ? "none" : string.Join(", ", destinations.Keys))}.", nameof(key));
+    public RabbitDestination GetDestination(string key)
+    {
+        if (destinations.TryGetValue(key, out var destination)) return destination;
+
+        var existing = destinations.Count == 0 ? "none" : string.Join(", ", destinations.Keys);
+        throw new ArgumentException($"Could not find the destination '{key}' in the Publishers of section {nameof(RabbitConfig)}. " +
+            $"Please check your configuration: the destinations are {existing}.", nameof(key));
+    }
 
     /// <summary>
     /// The pool used by a destination or, if there is none with that key, by an exchange.

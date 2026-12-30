@@ -77,6 +77,14 @@ Set either `RoutingKey` or `Queue`, not both. With neither, the message has an e
 
 `To` doesn't change the publisher: it returns another one, always for the same destination. Use the one that is returned. You may keep it and share it, even among threads, during its scope. See [Sharing among threads](#sharing-among-threads).  
 
+## Messages
+A message is published as JSON, written by `System.Text.Json` with its default options. **What counts is the type of the publisher, and not the one of the object.** With `IAsyncPublisher<Order>`, publishing an `Express`, which extends `Order`, only sends the properties of `Order`, and nothing tells that the others are missing. To send them, and to get an `Express` back in the subscriber, declare it in the base type:  
+```csharp
+[JsonDerivedType(typeof(Express), "express")]
+public record Order(int Id);
+public record Express(int Id, string Within) : Order(Id);
+```
+
 ## Configuration
 
 Each entry in `Publishers` has its own connections, and may also set `Timeout` (10 seconds by default), `ClientName` and `Pool`. See [Connections and channels](#connections-and-channels).  
@@ -190,7 +198,7 @@ The publisher doesn't try again by itself. Limit the attempts and wait between t
 
 | Status | |
 |---|---|
-| `Healthy` | There is a connection to the broker. If there was none, it is opened now. It is still healthy when all the channels are in use: the pool, among its dependencies, is `Saturated` |
+| `Healthy` | There is a connection to the broker. If there was none, it is opened now, waiting up to the `DefaultWaitTimeout` of the pool. It is still healthy when all the channels are in use: the pool, among its dependencies, is `Saturated` |
 | `Degraded` | The broker is reachable, but isn't accepting messages, e.g. because it is low on memory |
 | `Unhealthy` | There is no connection to the broker |
 
@@ -199,7 +207,7 @@ Send an IEnumerable of messages and they will be published in a single batch, in
 
 * It returns `Published` when the broker has confirmed all the messages, or if there are none.
 * If it returns `Unconfirmed`, or throws, **some may have been published**. Publishing the batch again duplicates them, so consumers must be able to handle duplicates.
-* `Timeout` is how long to wait for the broker since the last message was sent, and not for the whole batch.
+* `Timeout` isn't for the whole batch: it is how long to wait without getting any confirmation. So a large batch may take longer, as long as it advances. A single message that takes longer than that to send needs a longer `Timeout`.
 * All the messages are serialized before sending the first one, so the whole batch is in memory.
 
 ## Migrating to 3.0

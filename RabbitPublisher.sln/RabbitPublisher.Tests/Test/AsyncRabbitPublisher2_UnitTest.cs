@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using FastCSharp.Publisher;
 using FastCSharp.RabbitPublisher.Impl;
 using FastCSharp.RabbitPublisher.Common;
@@ -299,6 +301,83 @@ public class AsyncRabbitPublisherTests
             .ThrowsAsync(new TimeoutException("no channel"));
         var unavailable = await new AsyncRabbitPublisher<int>(exchanges, loggerFactory).ForExchange("ex").PublishAsync(1);
         Assert.Equal((PublishStatus.Unavailable, "no channel"), (unavailable.Status, unavailable.Error?.Message));
+    }
+
+    [Fact]
+    public async Task TheTimeoutOfABatchStartsAgainWithEachConfirmation()
+    {
+        var limit = TimeSpan.FromSeconds(1);
+        var publisher = (Func<int, CancellationToken, Task> publish) =>
+        {
+            SetChannel(Channel(publish));
+            var slow = new RabbitExchanges(new() { Publishers = [ new() { Timeout = limit, Destinations = new() { ["SLOW"] = new() { Exchange = "ex" } } } ] }, _ => poolMock.Object);
+            return new AsyncRabbitPublisher<int>(slow, loggerFactory).To("SLOW");
+        };
+        // All are queued at once, and each one is confirmed 300 ms after the previous one.
+        var result = await publisher((i, token) => Task.Delay(300 * i, token)).PublishAsync(Enumerable.Range(0, 8));
+        Assert.Equal(PublishStatus.Published, result.Status);
+
+        // Without progress it is still a timeout, even if one was confirmed or refused.
+        foreach (var first in new[] { Task.CompletedTask, Refuse })
+        {
+            result = await publisher((i, token) => i == 1 ? first : Task.Delay(-1, token)).PublishAsync(Enumerable.Range(0, 3)).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(PublishStatus.Unconfirmed, result.Status);
+        }
+    }
+
+    [Fact]
+    public async Task NothingIsDoneWhenItIsAlreadyCancelled()
+    {
+        var handled = 0;
+        SetChannel(Channel((_, _) => Task.CompletedTask));
+        var publisher = new AsyncRabbitPublisher<int>(exchanges, loggerFactory, [i => { handled++; return Task.FromResult(i); }]).To("TO_ROUTE");
+        var cancelled = new CancellationToken(true);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => publisher.PublishAsync(1, cancelled));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => publisher.PublishAsync([1, 2], cancelled));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => publisher.PublishAsync(Array.Empty<int>(), cancelled));
+        Assert.Equal(0, handled);
+    }
+
+    [JsonDerivedType(typeof(Declared), "declared")]
+    private record Known(int Id);
+    private sealed record Declared(int Id, string More) : Known(Id);
+    private record Unknown(int Id);
+    private sealed record Undeclared(int Id, string More) : Unknown(Id);
+
+    [Fact]
+    public async Task ADerivedTypeIsOnlyWholeIfItIsDeclared()
+    {
+        List<string> sent = new();
+        var channel = new Mock<IRabbitChannel>();
+        channel.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .Callback((object _, byte[] body, CancellationToken _) => sent.Add(System.Text.Encoding.UTF8.GetString(body))).Returns(Task.CompletedTask);
+        SetChannel(channel);
+        await new AsyncRabbitPublisher<Unknown>(exchanges, loggerFactory).To("TO_ROUTE").PublishAsync(new Undeclared(1, "x"));
+        await new AsyncRabbitPublisher<Known>(exchanges, loggerFactory).To("TO_ROUTE").PublishAsync(new Declared(1, "x"));
+        // As the README tells.
+        Assert.Equal(["""{"Id":1}""", """{"$type":"declared","More":"x","Id":1}"""], sent);
+        Assert.Equal(new Declared(1, "x"), JsonSerializer.Deserialize<Known>(sent[1]));
+    }
+
+    [Fact]
+    public async Task TheHealthOfAllThePoolsIsCheckedAtTheSameTime()
+    {
+        var bothStarted = new TaskCompletionSource();
+        var started = 0;
+        IRabbitConnectionPool NewPool()
+        {
+            var pool = new Mock<IRabbitConnectionPool>();
+            pool.Setup(p => p.IsConnectedAsync()).Returns(async () => { if (Interlocked.Increment(ref started) == 2) bothStarted.SetResult(); await bothStarted.Task; return true; });
+            pool.Setup(p => p.ReportHealthStatusAsync()).ReturnsAsync(new HealthReport("pool", HealthStatus.Healthy));
+            return pool.Object;
+        }
+        var several = new RabbitExchanges(new() { Publishers = [ 
+            new() { Destinations = new() { ["A"] = new() { Exchange = "ex" } } }, 
+            new() { Destinations = new() { ["B"] = new() { Exchange = "ex" } } } ] }, _ => NewPool());
+        var publisher = new AsyncRabbitPublisher<int>(several, loggerFactory);
+        var report = await publisher.ReportHealthStatusAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(("AsyncRabbitPublisher<Int32>", 2), (report.Name, report.Dependencies.Count()));
+        Assert.Equal("AsyncRabbitPublisher<Int32> [B]", (await publisher.To("B").ReportHealthStatusAsync()).Name);
     }
 
     [Fact]

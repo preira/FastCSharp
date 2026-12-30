@@ -88,6 +88,7 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     public async Task<PublishResult> PublishAsync(T? message, CancellationToken cancellationToken = default)
     {
         var destination = Destination();
+        cancellationToken.ThrowIfCancellationRequested();
         return await SendAsync(destination, [await SerializeAsync(message)], cancellationToken);
     }
 
@@ -100,6 +101,7 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     {
         var destination = Destination();
         ArgumentNullException.ThrowIfNull(messages);
+        cancellationToken.ThrowIfCancellationRequested();
 
         // All are serialized before publishing the first one, so that an invalid message does not leave the batch half way.
         var bodies = new List<byte[]>();
@@ -145,42 +147,32 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         // Each task ends when the broker confirms its message.
         var unconfirmed = new Queue<Task>();
         var isAnyConfirmed = false;
+        // The channel was closed, or may still be: the broker didn't answer about some message.
+        var isAnyUnanswered = false;
+        Exception? error = null;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        try
+
+        foreach (var body in bodies)
         {
-            try
-            {
-                foreach (var body in bodies)
-                {
-                    if (unconfirmed.Count == MaxUnconfirmed)
-                    {
-                        await unconfirmed.Peek();
-                        _ = unconfirmed.Dequeue();
-                        isAnyConfirmed = true;
-                    }
-                    // The timeout is for the broker to confirm, however long the batch is.
-                    timeout.CancelAfter(destination.Timeout);
-                    unconfirmed.Enqueue(channel.BasicPublishAsync(this, body, timeout.Token));
-                }
-            }
-            finally
-            {
-                // Even if one failed, none may still be using the channel when it is returned.
-                await Task.WhenAll(unconfirmed);
-            }
+            if (unconfirmed.Count == MaxUnconfirmed) await WaitForOldestAsync();
+            if (error != null) break;
+            timeout.CancelAfter(destination.Timeout);
+            unconfirmed.Enqueue(channel.BasicPublishAsync(this, body, timeout.Token));
         }
-        catch (Exception ex)
+        // Even if one failed, none may still be using the channel when it is returned.
+        while (unconfirmed.Count > 0) await WaitForOldestAsync();
+
+        if (error != null)
         {
-            // The channel was closed, or may still be: the broker didn't answer about some message, and the answer can't go to the next ones.
-            if (unconfirmed.Any(task => !task.IsCompletedSuccessfully && !IsRefused(task))) channel.IsStalled = true;
-            if (ex is OperationCanceledException)
+            // The answer that is missing can't go to the next messages.
+            if (isAnyUnanswered) channel.IsStalled = true;
+            if (error is OperationCanceledException)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                ex = new TimeoutException($"The broker did not confirm within {destination.Timeout}.", ex);
+                error = new TimeoutException($"The broker did not confirm any message within {destination.Timeout}.", error);
             }
             // Only when the broker refused all of them it is sure that none was published.
-            var isRefused = !isAnyConfirmed && unconfirmed.All(IsRefused);
-            return Failure(isRefused ? PublishStatus.Refused : PublishStatus.Unconfirmed, ex, destination);
+            return Failure(isAnyConfirmed || isAnyUnanswered ? PublishStatus.Unconfirmed : PublishStatus.Refused, error, destination);
         }
 
         if (logger.IsEnabled(LogLevel.Trace))
@@ -188,9 +180,23 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
             logger.LogTrace("Exchange='{Exchange}', {Count} messages confirmed.", destination.Config.Name, bodies.Count);
         }
         return new(PublishStatus.Published);
-    }
 
-    private static bool IsRefused(Task task) => task.Exception?.InnerException is PublishException;
+        async Task WaitForOldestAsync()
+        {
+            try
+            {
+                await unconfirmed.Dequeue();
+                isAnyConfirmed = true;
+            }
+            catch (Exception ex)
+            {
+                error ??= ex;
+                isAnyUnanswered |= ex is not PublishException;
+            }
+            // The messages are still being sent after the last one was queued. While there are answers, the broker isn't late.
+            timeout.CancelAfter(destination.Timeout);
+        }
+    }
 
     /// <summary>
     /// Throws if publishing again is useless.
@@ -237,13 +243,14 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     /// </summary>
     public async Task<IHealthReport> ReportHealthStatusAsync()
     {
-        string name = GetType().Name;
-        if (exchange != null) return await ReportHealthStatusAsync(name, exchange.Pool);
+        var name = $"{nameof(AsyncRabbitPublisher<T>)}<{typeof(T).Name}>";
+        if (exchange != null) return await ReportHealthStatusAsync($"{name} [{destinationKey ?? exchange.Config.Name}]", exchange.Pool);
 
         HealthReport report = new(name, HealthStatus.Healthy);
-        foreach (var (poolName, pool) in exchanges.All.Select(e => (e.PoolName, e.Pool)).Distinct())
+        // At the same time, since each one may wait for a broker that doesn't answer.
+        var pools = exchanges.All.Select(e => (e.PoolName, e.Pool)).Distinct();
+        foreach (var dependency in await Task.WhenAll(pools.Select(p => ReportHealthStatusAsync(p.PoolName, p.Pool))))
         {
-            var dependency = await ReportHealthStatusAsync(poolName, pool);
             report.AddDependency(dependency);
             if (dependency.Status == HealthStatus.Healthy || report.Status == HealthStatus.Unhealthy) continue;
             report.Status = dependency.Status;
