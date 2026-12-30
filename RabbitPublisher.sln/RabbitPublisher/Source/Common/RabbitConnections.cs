@@ -31,6 +31,18 @@ internal sealed class RabbitConnections(
     public string? BlockedReason { get { lock (sync) return connections.Select(c => c.BlockedReason).FirstOrDefault(r => r != null); } }
 
     /// <summary>
+    /// Fails if no connection is accepting messages, without waiting for a channel.
+    /// </summary>
+    public void ThrowIfBlocked()
+    {
+        lock (sync)
+        {
+            var active = connections.Where(c => !c.IsClosing && !c.IsLost).ToList();
+            if (active.TrueForAll(c => c.BlockedReason != null)) active.FirstOrDefault()?.ThrowIfBlocked();
+        }
+    }
+
+    /// <summary>
     /// Whether there is a connection to the broker. Opens one if there is none.
     /// </summary>
     public async Task<bool> IsConnectedAsync(TimeSpan timeout)

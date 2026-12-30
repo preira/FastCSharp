@@ -423,15 +423,58 @@ public class RabbitConnectionPoolTests
     }
 
     [Fact]
-    public async Task AChannelClosedWhileAvailableFailsBeforePublishing()
+    public async Task AChannelClosedWithItsConnectionFailsBeforePublishing()
     {
         await using var pool = NewPool(max: 1, maxChannels: 1);
         await Return(await Use(pool, 1));
-        channels[0].Setup(c => c.CloseReason).Returns(new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "CONNECTION_FORCED"));
-        await Assert.ThrowsAsync<AlreadyClosedException>(() => pool.GetChannelAsync(this, "ex"));
+        connections[0].Setup(c => c.IsOpen).Returns(false);
+        // Even if the reason would be permanent for the message that caused it.
+        channels[0].Setup(c => c.CloseReason).Returns(new ShutdownEventArgs(ShutdownInitiator.Peer, 404, "NOT_FOUND - no exchange 'other'"));
+        var error = await Assert.ThrowsAsync<ResourceUnavailableException>(() => pool.GetChannelAsync(this, "ex"));
+        Assert.Null(RabbitErrors.AsPermanent(error, ""));
+        connections[0].Setup(c => c.IsOpen).Returns(true);
         // It is replaced.
         await Return(await Use(pool, 1));
         Assert.Equal(2, channels.Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AChannelThatTheBrokerClosedIsReplaced(bool isInUse)
+    {
+        await using var pool = NewPool(max: 1, maxChannels: 1);
+        var used = await Use(pool, 1);
+        if (!isInUse) await Return(used);
+        channels[0].Setup(c => c.CloseReason).Returns(new ShutdownEventArgs(ShutdownInitiator.Peer, 406, "PRECONDITION_FAILED - message size 2 is larger than 1"));
+        // Whoever used it didn't set IsStalled.
+        if (isInUse) await Return(used);
+        await Return(await Use(pool, 1));
+        Assert.Equal(2, channels.Count);
+    }
+
+    [Fact]
+    public async Task TheDestinationsAreCheckedAgainWhenTheConnectionIsLost()
+    {
+        var checks = 0;
+        checkExchange = _ => { checks++; return Task.CompletedTask; };
+        await using var pool = NewPool(max: 1, maxChannels: 1);
+        for (var i = 0; i < 2; i++) await Return(await Use(pool, 1));
+        Assert.Equal(1, checks);
+        await connections[0].RaiseAsync(c => c.ConnectionShutdownAsync += null, new object(), new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "lost"));
+        for (var i = 0; i < 2; i++) await Return(await Use(pool, 1));
+        Assert.Equal(2, checks);
+        Assert.Single(channels);
+    }
+
+    [Fact]
+    public async Task ABlockedBrokerIsNoticedWithoutWaitingForAChannel()
+    {
+        await using var pool = NewPool(max: 1, maxChannels: 1);
+        var used = await Use(pool, 1);
+        await connections[0].RaiseAsync(c => c.ConnectionBlockedAsync += null, new object(), new ConnectionBlockedEventArgs("low on memory"));
+        await Assert.ThrowsAsync<ResourceUnavailableException>(() => pool.GetChannelAsync(new object(), "ex")).WaitAsync(Limit);
+        await Return(used);
     }
 
     [Fact]

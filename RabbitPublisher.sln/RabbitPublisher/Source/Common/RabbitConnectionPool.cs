@@ -95,6 +95,7 @@ internal sealed class RabbitConnectionPool : IRabbitConnectionPool
 
     public async Task<IRabbitChannel> GetChannelAsync(object owner, string exchangeName, string? queue = null, string? routingKey = null, CancellationToken cancellationToken = default)
     {
+        connections.ThrowIfBlocked();
         var channel = await channels.BorrowAsync(owner, cancellationToken: cancellationToken);
         try
         {

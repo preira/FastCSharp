@@ -103,6 +103,7 @@ You only have to care about channels if you borrow them yourself, with `IRabbitC
 | Borrow a channel for each task: `await using var channel = await pool.GetChannelAsync(...)` | Using the same channel in several tasks, even if they have the same `owner`: **the pool doesn't notice it** |
 | Keep it in a local variable | Keeping it in a field or in a singleton |
 | `await` all that was published before returning it | Returning it with messages waiting for the confirmation: the next owner gets a channel that is still in use |
+| Set `IsStalled` before returning it if a message wasn't confirmed, e.g. because of a timeout or a cancellation. The channel is then replaced | Returning it as if it was good: the next owner could get an error that isn't about its messages |
 | Return it before borrowing another one | Borrowing a second channel while holding the first: with the pool full, both tasks wait until the timeout |
 
 * It isn't about which thread it is: the code may go on in another one after an `await`. What matters is that only one flow of code uses the channel at a time.
@@ -129,6 +130,8 @@ So by default up to 50 messages, or batches, are published at the same time.
 | To share the connections, which is better in most cases | Put the destinations in the same entry |
 | To isolate a destination, so that it doesn't take the channels of the others, nor they take its channels | Give it its own entry, with its own `Pool` and `Timeout` |
 
+**Replacing.** A channel isn't used again after a message that wasn't confirmed, because of the `Timeout`, a cancellation or an error. It is closed, and a new one takes its place. So with many timeouts, the first messages after them are slower.  
+
 **Growing.** A message uses an available channel. If there is none, a channel is created in a connection that has room for it. Another connection is only opened when all of them are full.  
 
 **Balancing.** Both are chosen from the open connection with fewer channels in use, rotating among equals. A connection that is down is the last choice. To balance from the first message, open the connections when the publisher is first used, with `"Initialize": true`. Otherwise they are only opened when the others are full.  
@@ -149,7 +152,7 @@ This is a decision: having no one interested in an event may be normal, and the 
 
 **A destination with a `Queue` is different**, since it tells who receives the message: if it doesn't reach any queue, `PublishAsync` throws a `PermanentFailureException`. The exchange must have a binding whose routing key is the name of the queue.  
 
-The broker only tells that the message reached **some** queue, and not which. The queue is checked once per connection, so if it is deleted later and another one also receives the message, as in a `fanout` exchange, `PublishAsync` returns `Published`. Routing is up to the topology: if only one queue must receive the message, bind only that one.  
+The broker only tells that the message reached **some** queue, and not which. The queue is checked once per connection, and again when the connection recovers, so if it is deleted later and another one also receives the message, as in a `fanout` exchange, `PublishAsync` returns `Published`. Routing is up to the topology: if only one queue must receive the message, bind only that one.  
 
 Messages are published as persistent.  
 
@@ -221,7 +224,7 @@ Send an IEnumerable of messages and they will be published in a single batch, in
 * Choosing a routing key after a queue publishes with that routing key, instead of ignoring it.
 * Publishing with `ForQueue` throws a `PermanentFailureException` when the message doesn't reach any queue, instead of returning `true`.
 * Connections are shared: `MaxSize` is still the number of connections, but each one now publishes up to `MaxChannels` messages at the same time. See [Connections and channels](#connections-and-channels).
-* `IRabbitConnectionPool` lends channels, with `GetChannelAsync`, instead of connections. `IRabbitConnection` was removed. The statistics are of the channels.
+* `IRabbitConnectionPool` lends channels, with `GetChannelAsync`, instead of connections. `IRabbitConnection` was removed, and so was `NextPublishSeqNoAsync`, since `BasicPublishAsync` waits for the confirmation. The statistics are of the channels.
 * The default `DefaultWaitTimeout` of the connection pool is now 1 second, instead of 100 ms.
 * The section `RabbitPublisherConfig` was replaced with `RabbitConfig`. Move the hosts and credentials to `Connections`, and the exchanges (now `Destinations`), `Timeout` and `Pool` to `Publishers`.
 * `AddRabbitPublisher<T>(file)` was removed. Add the file to the configuration of your host: `builder.Configuration.AddJsonFile(file)`.

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using FastCSharp.Exceptions;
 using FastCSharp.RabbitCommon;
 using RabbitMQ.Client;
 
@@ -54,8 +55,13 @@ internal sealed class RabbitConnection(long number, bool isRecoverable)
     /// </summary>
     public string? BlockedReason => blockedReason;
 
+    public void ThrowIfBlocked()
+    {
+        if (blockedReason is { } reason) throw new ResourceUnavailableException($"The broker isn't accepting messages: {reason}.");
+    }
+
     /// <summary>
-    /// The exchanges and queues that are known to exist.
+    /// The exchanges and queues that are known to exist. Forgotten when the connection is lost.
     /// </summary>
     public ConcurrentDictionary<(string Exchange, string? Queue), bool> Destinations { get; } = new();
 
@@ -80,9 +86,18 @@ internal sealed class RabbitConnection(long number, bool isRecoverable)
                     blockedReason = args.Reason;
                     return Task.CompletedTask;
                 };
-                opened.ConnectionUnblockedAsync += (_, _) => Unblock();
+                opened.ConnectionUnblockedAsync += (_, _) =>
+                {
+                    blockedReason = null;
+                    return Task.CompletedTask;
+                };
                 // When it recovers, it is a new connection to the broker.
-                opened.ConnectionShutdownAsync += (_, _) => Unblock();
+                opened.ConnectionShutdownAsync += (_, _) =>
+                {
+                    blockedReason = null;
+                    Destinations.Clear();
+                    return Task.CompletedTask;
+                };
                 return value = opened;
             }
             catch
@@ -93,12 +108,6 @@ internal sealed class RabbitConnection(long number, bool isRecoverable)
         });
         // There may be no one waiting for it.
         _ = Opening.ContinueWith(task => task.Exception, TaskContinuationOptions.OnlyOnFaulted);
-    }
-
-    private Task Unblock()
-    {
-        blockedReason = null;
-        return Task.CompletedTask;
     }
 
     public void SetClosed() => closed.TrySetResult();

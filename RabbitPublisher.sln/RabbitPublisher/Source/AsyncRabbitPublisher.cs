@@ -171,15 +171,15 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         }
         catch (Exception ex)
         {
-            // The channel was closed.
-            if (ex is OperationInterruptedException) channel.IsStalled = true;
+            // The channel was closed, or may still be: the broker didn't answer about some message, and the answer can't go to the next ones.
+            if (unconfirmed.Any(task => !task.IsCompletedSuccessfully && !IsRefused(task))) channel.IsStalled = true;
             if (ex is OperationCanceledException)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 ex = new TimeoutException($"The broker did not confirm within {destination.Timeout}.", ex);
             }
             // Only when the broker refused all of them it is sure that none was published.
-            var isRefused = !isAnyConfirmed && unconfirmed.All(task => task.Exception?.InnerException is PublishException);
+            var isRefused = !isAnyConfirmed && unconfirmed.All(IsRefused);
             return Failure(isRefused ? PublishStatus.Refused : PublishStatus.Unconfirmed, ex, destination);
         }
 
@@ -189,6 +189,8 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         }
         return new(PublishStatus.Published);
     }
+
+    private static bool IsRefused(Task task) => task.Exception?.InnerException is PublishException;
 
     /// <summary>
     /// Throws if publishing again is useless.

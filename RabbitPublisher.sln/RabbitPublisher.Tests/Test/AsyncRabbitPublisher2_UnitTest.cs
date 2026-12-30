@@ -153,7 +153,6 @@ public class AsyncRabbitPublisherTests
         var channelMock = new Mock<IRabbitChannel>();
         channelMock.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
-        channelMock.Setup(c => c.NextPublishSeqNoAsync(It.IsAny<object>())).ReturnsAsync(1UL);
 
         SetChannel(channelMock);
 
@@ -300,6 +299,27 @@ public class AsyncRabbitPublisherTests
             .ThrowsAsync(new TimeoutException("no channel"));
         var unavailable = await new AsyncRabbitPublisher<int>(exchanges, loggerFactory).ForExchange("ex").PublishAsync(1);
         Assert.Equal((PublishStatus.Unavailable, "no channel"), (unavailable.Status, unavailable.Error?.Message));
+    }
+
+    [Fact]
+    public async Task AChannelWithUnconfirmedMessagesIsNotUsedAgain()
+    {
+        async Task Verify(bool isStalled, int count, Func<int, CancellationToken, Task> publish, CancellationToken token = default)
+        {
+            var channel = Channel(publish);
+            channel.SetupProperty(c => c.IsStalled);
+            try { await NewPublisher(channel).PublishAsync(Enumerable.Range(0, count), token); }
+            catch (OperationCanceledException) { Assert.True(token.IsCancellationRequested); }
+            Assert.Equal(isStalled, channel.Object.IsStalled);
+        }
+
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        await Verify(false, 2, (_, _) => Task.CompletedTask);
+        await Verify(false, 2, (_, _) => Refuse);
+        // The first error isn't the only one.
+        await Verify(true, 2, (i, _) => i == 1 ? Refuse : Task.FromCanceled(new(true)));
+        await Verify(true, 1, (_, _) => Task.FromException(new IOException("connection lost")));
+        await Verify(true, 1, (_, token) => Task.Delay(-1, token), cancellation.Token);
     }
 
     [Fact]
