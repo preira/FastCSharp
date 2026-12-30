@@ -13,6 +13,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
+using RabbitMQ.Client.Exceptions;
 using Xunit;
 
 namespace FastCSharp.Integration.Tests;
@@ -481,6 +482,23 @@ public class Rabbit_IntegrationTest
     }
 
     [IntegrationFact]
+    public async Task AMessageNeverGetsTheErrorOfAnother()
+    {
+        await Broker.DeclareAsync("others");
+        var configuration = Broker.Configuration("others");
+        configuration["RabbitConfig:Publishers:0:Pool:MaxSize"] = "1";
+        configuration["RabbitConfig:Publishers:0:Pool:MaxChannels"] = "1";
+        await using var services = Services(configuration);
+        var pool = services.GetRequiredKeyedService<IRabbitConnectionPool>("SALES");
+        await using (var channel = await pool.GetChannelAsync(this, "others.ex", routingKey: "new"))
+        {
+            // Larger than the broker accepts, so it closes the channel. Returned without setting IsStalled.
+            await Assert.ThrowsAnyAsync<OperationInterruptedException>(() => channel.BasicPublishAsync(this, new byte[20_000_000]));
+        }
+        Assert.True(await Publish(services, "SALES", 1));
+    }
+
+    [IntegrationFact]
     public async Task ACancelledMessageDoesNotAffectTheNextOnes()
     {
         await Broker.DeclareAsync("cancelled");
@@ -633,6 +651,12 @@ public class Rabbit_IntegrationTest
         await Broker.DeleteQueueAsync("twin");
         // It is up to the topology: the other queue has the same binding.
         Assert.True(await publisher.PublishAsync(new Order(2)));
+
+        // The queue is checked again when the connection recovers, even if nothing was published meanwhile.
+        await Broker.CloseConnectionsAsync("twin-pub");
+        await Broker.Eventually(async () => (await Broker.ConnectionsAsync("twin-pub")).Length == 0, "the connection is closed");
+        await Broker.Eventually(async () => (await Broker.ConnectionsAsync("twin-pub")).Length > 0, "the connection recovers");
+        await Assert.ThrowsAsync<PermanentFailureException>(() => publisher.PublishAsync(new Order(2)));
 
         await Broker.DeleteTwinQueueAsync("twin");
         await Assert.ThrowsAsync<PermanentFailureException>(() => publisher.PublishAsync(new Order(3)));
