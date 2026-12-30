@@ -38,6 +38,19 @@ public interface IAsyncPublisher<T>: IDisposable, IHealthReporter
     Task<PublishResult> PublishAsync(IEnumerable<T> messages, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Publishes the objects, in order, and tells what happened to each one. It is very important to verify the result, which may be used as a bool. 
+    /// After a failure, publish NotPublished to resume, or NotSent to skip the ones that failed.
+    /// Once the messages are ready to be sent it only throws if it is cancelled before the first one: 
+    /// any other failure, even if it is permanent, is in the result. Otherwise it wouldn't be known which ones were published.
+    /// </summary>
+    /// <param name="messages">The objects to publish.</param>
+    /// <param name="mode">Whether to wait for the confirmation of each one before sending the next.</param>
+    /// <param name="cancellationToken">Stops the batch. The ones that were sent, but not confirmed, may have been published.</param>
+    /// <returns>What happened to each one.</returns>
+    /// <exception cref="OperationCanceledException">It was cancelled before any message was sent.</exception>
+    Task<BatchResult<T>> PublishBatchAsync(IEnumerable<T> messages, BatchMode mode = BatchMode.Fast, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Chooses the destination. What it is depends on the broker, and is only known by the configuration: 
     /// for example, an exchange and a routing key in RabbitMQ. 
     /// This publisher doesn't change: publish with the one that is returned, which may be kept and shared.

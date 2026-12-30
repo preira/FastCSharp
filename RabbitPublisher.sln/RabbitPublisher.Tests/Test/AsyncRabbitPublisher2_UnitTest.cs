@@ -303,6 +303,113 @@ public class AsyncRabbitPublisherTests
         Assert.Equal((PublishStatus.Unavailable, "no channel"), (unavailable.Status, unavailable.Error?.Message));
     }
 
+    private static Task Close => Task.FromException(new AlreadyClosedException(new ShutdownEventArgs(ShutdownInitiator.Peer, 406, "PRECONDITION_FAILED - message size 2 is larger than 1")));
+
+    private async Task<(BatchResult<string> Result, int Sent, bool IsStalled)> PublishBatch(BatchMode mode, Func<int, CancellationToken, Task> publish, CancellationToken token = default)
+    {
+        var sent = 0;
+        var channel = Channel((i, t) => { sent = i; return publish(i, t); });
+        channel.SetupProperty(c => c.IsStalled);
+        SetChannel(channel);
+        var result = await new AsyncRabbitPublisher<string>(exchanges, loggerFactory).To("TO_ROUTE").PublishBatchAsync(["a", "b", "c", "d"], mode, token).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(["a", "b", "c", "d"], result.Messages.Select(m => m.Message));
+        Assert.Equal([0, 1, 2, 3], result.Messages.Select(m => m.Index));
+        return (result, sent, channel.Object.IsStalled);
+    }
+
+    [Theory]
+    [InlineData(BatchMode.Fast)]
+    [InlineData(BatchMode.OneByOne)]
+    public async Task ABatchTellsThatAllWerePublished(BatchMode mode)
+    {
+        var (result, sent, isStalled) = await PublishBatch(mode, (_, _) => Task.CompletedTask);
+        Assert.True(result);
+        Assert.Equal((4, false, null), (sent, isStalled, result.Error));
+        Assert.Empty(result.NotPublished);
+    }
+
+    [Fact]
+    public async Task OneByOneStopsAtTheOneThatFails()
+    {
+        var (result, sent, isStalled) = await PublishBatch(BatchMode.OneByOne, (i, _) => i == 2 ? Refuse : Task.CompletedTask);
+        Assert.False(result);
+        Assert.Equal((2, false), (sent, isStalled));
+        var failed = Assert.Single(result.Failed);
+        Assert.Equal((1, "b", PublishStatus.Refused), (failed.Index, failed.Message, failed.Status));
+        Assert.IsType<PublishException>(failed.Error);
+        Assert.Equal(["c", "d"], result.NotSent);
+        Assert.Equal(["b", "c", "d"], result.NotPublished);
+
+        // It is certain that this one closed the channel, and that it wasn't published.
+        (result, sent, isStalled) = await PublishBatch(BatchMode.OneByOne, (i, _) => i == 2 ? Close : Task.CompletedTask);
+        failed = Assert.Single(result.Failed);
+        Assert.Equal((2, true, "b", PublishStatus.Refused), (sent, isStalled, failed.Message, failed.Status));
+        Assert.IsType<PermanentFailureException>(failed.Error);
+        Assert.IsType<PermanentFailureException>(result.Error);
+    }
+
+    [Fact]
+    public async Task OneByOneOnlySendsAfterTheConfirmation()
+    {
+        var confirmed = new TaskCompletionSource();
+        var sent = 0;
+        var result = PublishBatch(BatchMode.OneByOne, (i, _) => { sent = i; return i == 2 ? confirmed.Task : Task.CompletedTask; });
+        await Task.Delay(50);
+        Assert.Equal((2, false), (sent, result.IsCompleted));
+        confirmed.SetResult();
+        Assert.True((await result).Result);
+    }
+
+    [Fact]
+    public async Task AFastBatchTellsWhatIsKnownOfEachMessage()
+    {
+        var (result, sent, isStalled) = await PublishBatch(BatchMode.Fast, (i, _) => i == 2 ? Refuse : Task.CompletedTask);
+        Assert.Equal((4, false), (sent, isStalled));
+        Assert.Equal(["b"], result.NotPublished);
+
+        // Any of them may have closed the channel, so none may be thrown away.
+        (result, _, isStalled) = await PublishBatch(BatchMode.Fast, (i, _) => i == 1 ? Task.CompletedTask : Close);
+        Assert.True(isStalled);
+        Assert.Equal(["b", "c", "d"], result.Failed.Select(m => m.Message));
+        Assert.All(result.Failed, m => { Assert.True(m.MayHaveBeenPublished); Assert.IsNotType<PermanentFailureException>(m.Error); });
+        Assert.IsType<PermanentFailureException>(result.Error);
+    }
+
+    [Fact]
+    public async Task ABatchCancelledHalfwayTellsWhatWasPublished()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var (result, _, isStalled) = await PublishBatch(BatchMode.OneByOne, (i, token) =>
+        {
+            if (i == 1) return Task.CompletedTask;
+            cancellation.Cancel();
+            return Task.Delay(-1, token);
+        }, cancellation.Token);
+        Assert.True(isStalled);
+        Assert.Equal([PublishStatus.Published, PublishStatus.Unconfirmed, PublishStatus.Unavailable, PublishStatus.Unavailable], result.Messages.Select(m => m.Status));
+        Assert.IsAssignableFrom<OperationCanceledException>(result.Error);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => PublishBatch(BatchMode.OneByOne, (_, _) => Task.CompletedTask, cancellation.Token));
+    }
+
+    [Fact]
+    public async Task ABatchThatCannotBeSentIsInTheResult()
+    {
+        async Task<BatchResult<int>> Publish(Exception error, params int[] messages)
+        {
+            poolMock.Setup(p => p.GetChannelAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ThrowsAsync(error);
+            return await new AsyncRabbitPublisher<int>(exchanges, loggerFactory).To("TO_ROUTE").PublishBatchAsync(messages);
+        }
+        var result = await Publish(new TimeoutException("no channel"), 1, 2);
+        Assert.Equal("no channel", result.Error?.Message);
+        Assert.Empty(result.Failed);
+        Assert.Equal([1, 2], result.NotSent);
+        result = await Publish(new OperationInterruptedException(new ShutdownEventArgs(ShutdownInitiator.Peer, 404, "NOT_FOUND - no exchange 'ex'")), 1, 2);
+        Assert.IsType<PermanentFailureException>(result.Error);
+        Assert.Equal([1, 2], result.NotSent);
+        Assert.True(await Publish(new TimeoutException("not used")));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => new AsyncRabbitPublisher<int>(exchanges, loggerFactory).To("TO_ROUTE").PublishBatchAsync([1], (BatchMode)9));
+    }
+
     [Fact]
     public async Task TheTimeoutOfABatchStartsAgainWithEachConfirmation()
     {

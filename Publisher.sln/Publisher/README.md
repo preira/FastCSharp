@@ -39,7 +39,39 @@ public class Orders(IAsyncPublisher<Order> publisher)
 * An empty batch is `Published`, without contacting the broker.
 * Return a `bool` from an endpoint, and not the `PublishResult`, which would be written as a JSON object.
 
+## Batches
+`PublishAsync(messages)` is enough if the whole batch may be published again when it fails. To know what happened to each message, use `PublishBatchAsync`:  
+```csharp
+var result = await publisher.To("NEW_ORDERS").PublishBatchAsync(orders, BatchMode.OneByOne, cancellationToken);
+if (!result)
+{
+    foreach (var failed in result.Failed) logger.LogWarning(failed.Error, "{Order}: {Status}", failed.Message, failed.Status);
+    // Goes on without the ones that failed.
+    result = await publisher.To("NEW_ORDERS").PublishBatchAsync(result.NotSent, BatchMode.OneByOne, cancellationToken);
+}
+```
+| `BatchMode` | |
+|---|---|
+| `Fast`, by default | Sends the messages without waiting for the confirmation of the previous ones. When one fails, others were already sent, and it may not be possible to tell which one caused it |
+| `OneByOne` | Waits for the confirmation of each one, and stops at the first that fails, which is known. **It is much slower** |
+
+| `BatchResult` | |
+|---|---|
+| `Messages` | All of them, in order, with `Index`, `Message`, `Status` and `Error` |
+| `Failed` | The ones that were refused or not confirmed |
+| `NotSent` | The ones that weren't sent. Publish them to **skip** the ones that failed |
+| `NotPublished` | The ones that failed and the ones that weren't sent. Publish them to **resume** |
+| `Error` | Why the batch stopped |
+
+* **It doesn't throw when a message or the destination fails**, not even a `PermanentFailureException`: it is in `Error`. Otherwise you wouldn't know which ones were published. Don't resume if `Error` is one: correct the problem or skip the message.
+* A message whose own `Error` is a `PermanentFailureException` will fail again.
+* Only the `Unconfirmed` ones may be duplicated when published again: at most one with `OneByOne`.
+* If it is cancelled after sending the first message, it returns what happened to each one. Before that, it throws an `OperationCanceledException`.
+* It still throws, before sending anything, if a message can't be serialized or a handler fails. The handlers run again for the messages that are published again.
+* `Message` is the object that you gave, and not what the handlers returned.
+
 ## Migrating to 4.0
+* `PublishBatchAsync` is new. Mocks and other implementations of the interface need it.
 * `IPublisher` is now `IAsyncPublisher`, and `Publish` is `PublishAsync`.
 * `ForExchange`, `ForQueue` and `ForRouting` are obsolete, but still work. Use `To`. See [how to migrate](https://github.com/preira/FastCSharp/blob/main/RabbitPublisher.sln/RabbitPublisher/README.md#from-exchanges-to-destinations). Mocks and other implementations of the interface need it.
 * `PublishAsync` returns a `PublishResult` instead of a `bool`. Code such as `if (await publisher.PublishAsync(message))` doesn't change. What must change:

@@ -203,6 +203,19 @@ The publisher doesn't try again by itself. Limit the attempts and wait between t
 | `Unhealthy` | There is no connection to the broker |
 
 ## Batch Publishing
+| | `PublishAsync(messages)` | `PublishBatchAsync(messages)` | `PublishBatchAsync(messages, BatchMode.OneByOne)` |
+|---|---|---|---|
+| Waits for the confirmation | Of up to 1000 at the same time | Of up to 1000 at the same time | Of each message |
+| Messages of 1 KB per second, in a test with a quorum queue | About 9000 | About 9000 | About 120 |
+| Tells | What happened to the batch | What happened to each message | What happened to each message |
+| When one fails | Others were already sent | Others were already sent | Stops: no other is sent |
+| Permanent error | Throws | Is in the result | Is in the result |
+
+See how to resume a batch, or skip the message that failed, in [FastCSharp.Publisher](https://github.com/preira/FastCSharp/blob/main/Publisher.sln/Publisher/README.md#batches).  
+
+When a message is larger than the broker accepts, or the exchange was deleted, RabbitMQ closes the channel and doesn't tell because of which message. So in `Fast` mode all the ones that were waiting for the confirmation are `Unconfirmed`, and `Error`, of the batch, tells why. Publish them with `OneByOne` to find which one it is, knowing that some may be duplicated.  
+
+### PublishAsync
 Send an IEnumerable of messages and they will be published in a single batch, in order. The publisher doesn't wait for the confirmation of each message before sending the next one, up to 1000 unconfirmed, so it is much faster than publishing one by one.  
 
 * It returns `Published` when the broker has confirmed all the messages, or if there are none.
@@ -223,6 +236,7 @@ Send an IEnumerable of messages and they will be published in a single batch, in
 
 ### Other changes
 * `PublishAsync` returns a `PublishResult` instead of a `bool`. **An endpoint that returns it directly must convert it first.** See [Migrating FastCSharp.Publisher](https://github.com/preira/FastCSharp/blob/main/Publisher.sln/Publisher/README.md#migrating-to-40).
+* `PublishBatchAsync` is new: it tells what happened to each message.
 * `PublishAsync`, and `IRabbitConnectionPool.GetChannelAsync`, accept a `CancellationToken`.
 * `ForQueue` with a queue that isn't in the configuration throws an `ArgumentException`, as `ForRouting` does, instead of a `KeyNotFoundException`.
 * `PublishAsync` throws when trying again is useless, instead of returning `false`. See [When publishing fails](#when-publishing-fails).
