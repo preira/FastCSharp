@@ -26,18 +26,21 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     // The one that was injected, which the container disposes.
     private readonly AsyncRabbitPublisher<T>? injected;
     private readonly RabbitExchanges exchanges;
-    private readonly IList<Handler<T>>? handlers;
+    private readonly IReadOnlyList<Handler<T>> handlers;
     private readonly ILogger logger;
     private bool disposed = false;
 
+    /// <param name="handlerList">The ones registered as a list, which was the only way. They run after the others.</param>
+    /// <param name="handlers">The ones registered one by one, in the order in which they were registered.</param>
     public AsyncRabbitPublisher(
         RabbitExchanges exchanges,
         ILoggerFactory loggerFactory,
-        IList<Handler<T>>? handlers = null)
+        IList<Handler<T>>? handlerList = null,
+        IEnumerable<Handler<T>>? handlers = null)
     {
         logger = loggerFactory.CreateLogger<AsyncRabbitPublisher<T>>();
         this.exchanges = exchanges;
-        this.handlers = handlers;
+        this.handlers = [.. handlers ?? [], .. handlerList ?? []];
     }
 
     private AsyncRabbitPublisher(AsyncRabbitPublisher<T> source, RabbitExchange exchange, string? queue = null, string? routingKey = null, string? destinationKey = null)
@@ -163,8 +166,7 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
 
     private async Task<byte[]> SerializeAsync(T? message)
     {
-        if (handlers != null)
-            foreach (var handler in handlers) message = await handler(message);
+        foreach (var handler in handlers) message = await handler(message);
 
         return JsonSerializer.SerializeToUtf8Bytes(message);
     }

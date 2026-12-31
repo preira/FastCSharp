@@ -6,6 +6,7 @@ using FastCSharp.Publisher;
 using FastCSharp.RabbitPublisher.Common;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Xunit;
 
 namespace FastCSharp.RabbitPublisher.Tests;
@@ -69,6 +70,103 @@ public class InjectionTests
         var error = Assert.Throws<IncorrectInitializationException>(() => scope.ServiceProvider.GetRequiredService<IAsyncPublisher<string>>());
         Assert.Contains("TWO:billing [EX_2]", error.Message);
         Assert.Contains("'0 25 * * *'", error.Message);
+    }
+
+    private static ServiceProvider Services(Dictionary<string, string?> settings, Action<IServiceCollection, IConfiguration> register)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        register(services, new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
+        return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+    }
+
+    [Theory]
+    [InlineData("RabbitConfig:Publishers:0:Connection", "NOPE", "'NOPE'")]
+    [InlineData("RabbitConfig:Publishers:1:Pool:StatsLog:Schedule", "0 25 * * *", "'0 25 * * *'")]
+    public async Task AWrongConfigurationIsNoticedWhenTheHostStarts(string key, string value, string message)
+    {
+        async Task Start(Dictionary<string, string?> settings)
+        {
+            var builder = Host.CreateEmptyApplicationBuilder(new());
+            builder.Configuration.AddInMemoryCollection(settings);
+            builder.Services.AddRabbitPublisher<string>(builder.Configuration);
+            using var host = builder.Build();
+            await host.StartAsync();
+            await host.StopAsync();
+        }
+
+        // The broker isn't there, but it doesn't matter, even if the connections are opened.
+        var settings = Settings();
+        settings["RabbitConfig:Publishers:0:Pool:Initialize"] = "true";
+        settings["RabbitConfig:Publishers:1:Pool:GatherStats"] = "true";
+        await Start(settings);
+
+        settings[key] = value;
+        var error = await Assert.ThrowsAsync<IncorrectInitializationException>(() => Start(settings));
+        Assert.Contains(message, error.Message);
+    }
+
+    [Fact]
+    public void ThereIsOnlyOneSection()
+    {
+        using var same = Services(Settings(), (services, configuration) => services.AddRabbitPublisher<string>(configuration).AddRabbitPublisher<int>(configuration, "rabbitconfig"));
+        var error = Assert.Throws<IncorrectInitializationException>(() => 
+            Services(Settings(), (services, configuration) => services.AddRabbitPublisher<string>(configuration).AddRabbitPublisher<int>(configuration, "Other")));
+        Assert.Contains("'RabbitConfig'", error.Message);
+        Assert.Contains("'Other'", error.Message);
+    }
+
+    private sealed class Worker(IAsyncPublisher<string> publisher)
+    {
+        public IAsyncPublisher<string> Publisher => publisher;
+    }
+
+    [Fact]
+    public void APublisherMayBeInjectedInASingleton()
+    {
+        using var services = Services(Settings(), (services, configuration) => services.AddRabbitPublisher<string>(configuration).AddSingleton<Worker>());
+        var publisher = services.GetRequiredService<Worker>().Publisher;
+        using (var scope = services.CreateScope()) Assert.NotSame(publisher, scope.ServiceProvider.GetRequiredService<IAsyncPublisher<string>>());
+        Assert.NotNull(publisher.To("EX_1"));
+    }
+
+    private sealed record Tenant(string Name);
+
+    [Fact]
+    public async Task HandlersRunInTheOrderInWhichTheyWereRegistered()
+    {
+        List<string> ran = new();
+        Handler<string> Note(string name) => message => { ran.Add($"{name}:{message}"); return Task.FromResult<string?>(message + name); };
+        using var services = Services(Settings(), (services, configuration) => services
+            .AddSingleton<IList<Handler<string>>>([Note("3")])
+            .AddRabbitPublisher<string>(configuration)
+            .AddSingleton(Note("1"))
+            .AddScoped(_ => new Tenant("2"))
+            .AddScoped(sp => Note(sp.GetRequiredService<Tenant>().Name)));
+        using var scope = services.CreateScope();
+        // There is no broker, but they run before.
+        Assert.False(await scope.ServiceProvider.GetRequiredService<IAsyncPublisher<string>>().To("EX_1").PublishAsync("m"));
+        Assert.Equal(["1:m", "2:m1", "3:m12"], ran);
+    }
+
+    [Fact]
+    public async Task AHandlerMayBeRegisteredAsInTheReadme()
+    {
+        using var services = Services(Settings(), (services, _) => services
+            .AddSingleton<Handler<string>>(message => Task.FromResult(message?.Trim())));
+        Assert.Equal("m", await services.GetRequiredService<Handler<string>>()(" m "));
+    }
+
+    [Fact]
+    public void ThePoolOfAnUnknownDestinationTellsTheOnesThatExist()
+    {
+        using var services = Services(Settings());
+        foreach (var key in new object[] { "NOPE", 5 })
+        {
+            var error = Assert.Throws<ArgumentException>(() => services.GetRequiredKeyedService<IRabbitConnectionPool>(key));
+            Assert.Contains($"'{key}'", error.Message);
+            Assert.Contains("the destinations are EX_1, EX_2, OLD", error.Message);
+        }
     }
 
     [Fact]

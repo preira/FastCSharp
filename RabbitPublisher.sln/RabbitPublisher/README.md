@@ -85,6 +85,28 @@ public record Order(int Id);
 public record Express(int Id, string Within) : Order(Id);
 ```
 
+### Handlers
+To change or check the messages before they are published, register one or more `Handler<T>`, of `FastCSharp.Publisher`. They run in the order in which they were registered, and each one gets what the previous one returned:  
+```csharp
+builder.Services.AddSingleton<Handler<Order>>(order => Task.FromResult(order with { CreatedAt = DateTime.UtcNow }));
+
+// When it needs other services:
+builder.Services.AddScoped<Handler<Order>>(services =>
+{
+    var tenant = services.GetRequiredService<ITenant>();
+    return order => Task.FromResult(order with { Tenant = tenant.Name });
+});
+```
+* If one throws, nothing is published and `PublishAsync` throws that exception. In a batch, they run for all the messages before the first one is sent.
+* If they are registered as scoped, a publisher injected in a singleton, such as a `BackgroundService`, can't use them, and the container says so.
+
+## Dependency injection
+`AddRabbitPublisher<T>` registers `IAsyncPublisher<T>` for a type of message. Call it for each type. It may be injected anywhere, including in a `BackgroundService`. All the publishers share the same connections.  
+
+**The configuration is checked when the application starts**: if it is wrong, the application doesn't start, and the exception tells what to correct. The broker isn't checked, so the application starts even if it is down.  
+
+There is a single configuration for all the publishers and subscribers. It is in the section `RabbitConfig`, unless you choose another one with `sectionName`, which must be the same in all the calls.  
+
 ## Configuration
 
 Each entry in `Publishers` has its own connections, and may also set `Timeout` (10 seconds by default), `ClientName` and `Pool`. See [Connections and channels](#connections-and-channels).  
@@ -142,7 +164,7 @@ So by default up to 50 messages, or batches, are published at the same time.
 
 **Growing.** A message uses an available channel. If there is none, a channel is created in a connection that has room for it. Another connection is only opened when all of them are full.  
 
-**Balancing.** Both are chosen from the open connection with fewer channels in use, rotating among equals. A connection that is down is the last choice. To balance from the first message, open the connections when the publisher is first used, with `"Initialize": true`. Otherwise they are only opened when the others are full.  
+**Balancing.** Both are chosen from the open connection with fewer channels in use, rotating among equals. A connection that is down is the last choice. To balance from the first message, open the connections when the application starts, with `"Initialize": true`. Otherwise they are only opened when the others are full.  
 
 **Shrinking.** The strategy in `Shrink` decides how many connections would have been enough for the channels that were in use. The newest ones in excess stop being used: their available channels are closed at once, the others when they finish publishing, and the connection after its last channel. **A connection is never closed while one of its channels is publishing.** If the load increases meanwhile, it is used again instead of opening another. Channels aren't closed on their own, since an idle one costs little.  
 
@@ -236,6 +258,8 @@ Send an IEnumerable of messages and they will be published in a single batch, in
 
 ### Other changes
 * `PublishAsync` returns a `PublishResult` instead of a `bool`. **An endpoint that returns it directly must convert it first.** See [Migrating FastCSharp.Publisher](https://github.com/preira/FastCSharp/blob/main/Publisher.sln/Publisher/README.md#migrating-to-40).
+* The configuration is checked when the application starts, instead of when it is first used.
+* `IAsyncPublisher<T>` is transient instead of scoped, so it may be injected in a singleton. Handlers may be registered as `Handler<T>`: only `IList<Handler<T>>` was accepted, and any other way was ignored.
 * `PublishBatchAsync` is new: it tells what happened to each message.
 * `PublishAsync`, and `IRabbitConnectionPool.GetChannelAsync`, accept a `CancellationToken`.
 * `ForQueue` with a queue that isn't in the configuration throws an `ArgumentException`, as `ForRouting` does, instead of a `KeyNotFoundException`.

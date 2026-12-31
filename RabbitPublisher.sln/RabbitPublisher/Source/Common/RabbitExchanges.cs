@@ -52,16 +52,29 @@ internal sealed class RabbitExchanges : IDisposable, IAsyncDisposable
     public RabbitDestination GetDestination(string key)
     {
         if (destinations.TryGetValue(key, out var destination)) return destination;
+        throw NotFound(key, destinations.Keys);
+    }
 
-        var existing = destinations.Count == 0 ? "none" : string.Join(", ", destinations.Keys);
-        throw new ArgumentException($"Could not find the destination '{key}' in the Publishers of section {nameof(RabbitConfig)}. " +
+    private static ArgumentException NotFound(object? key, IReadOnlyCollection<string> keys)
+    {
+        var existing = keys.Count == 0 ? "none" : string.Join(", ", keys);
+        return new ArgumentException($"Could not find the destination '{key}' in the Publishers of section {nameof(RabbitConfig)}. " +
             $"Please check your configuration: the destinations are {existing}.", nameof(key));
     }
 
     /// <summary>
     /// The pool used by a destination or, if there is none with that key, by an exchange.
     /// </summary>
-    public IRabbitConnectionPool GetPool(string key) => destinations.TryGetValue(key, out var destination) ? destination.Exchange.Pool : Get(key).Pool;
+    /// <param name="key">What was used to inject the pool, which may be anything.</param>
+    public IRabbitConnectionPool GetPool(object? key)
+    {
+        if (key is string name)
+        {
+            if (destinations.TryGetValue(name, out var destination)) return destination.Exchange.Pool;
+            if (exchanges.TryGetValue(name, out var exchange)) return exchange.Pool;
+        }
+        throw NotFound(key, [.. destinations.Keys.Union(exchanges.Keys)]);
+    }
 
     public RabbitExchange Get(string key) => exchanges.TryGetValue(key, out var exchange) 
         ? exchange

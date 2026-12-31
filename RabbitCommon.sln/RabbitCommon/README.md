@@ -41,7 +41,7 @@ Configuration and connection management shared by FastCSharp.RabbitPublisher and
 * When `VHost` is omitted, the default one (`/`) is used.
 * Your code refers to destinations and queues by key (e.g. `NEW_ORDERS`), so each key must be unique in the whole configuration.
 * A destination has an `Exchange` and, optionally, either a `RoutingKey` or a `Queue`. See [FastCSharp.RabbitPublisher](https://github.com/preira/FastCSharp/blob/main/RabbitPublisher.sln/RabbitPublisher/README.md#destinations).
-* The configuration is checked when the first publisher or subscriber is injected. An unknown setting, an invalid value or an inconsistency, such as a `UserName` without `Password`, throws an `IncorrectInitializationException` that tells what to correct. Only what is inside `Options` is up to you.
+* The configuration is checked when the application starts, or when the first publisher or subscriber is injected if there is no host. There is one per application: registering publishers or subscribers with different sections throws. An unknown setting, an invalid value or an inconsistency, such as a `UserName` without `Password`, throws an `IncorrectInitializationException` that tells what to correct. Only what is inside `Options` is up to you.
 * Write the durations as `hh:mm:ss`: `"00:00:10"` is 10 seconds, but `"10"` is **10 days**.
 
 ## TLS
