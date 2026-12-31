@@ -42,6 +42,7 @@ public sealed class RabbitConnector
     private async Task<IConnection> OpenAsync(RabbitClientConfig client, string clientName)
     {
         var factory = NewConnectionFactory(client, clientName);
+        var requested = Stopwatch.GetTimestamp();
         var connection = await factory.CreateConnectionAsync();
         connection.ConnectionRecoveryErrorAsync += (_, args) =>
         {
@@ -51,7 +52,7 @@ public sealed class RabbitConnector
         };
         if (factory.CredentialsProvider != null)
         {
-            _ = RenewCredentialsAsync(connection, factory.CredentialsProvider, factory.AutomaticRecoveryEnabled);
+            _ = RenewCredentialsAsync(connection, factory.CredentialsProvider, factory.AutomaticRecoveryEnabled, requested);
         }
         return connection;
     }
@@ -94,7 +95,8 @@ public sealed class RabbitConnector
     /// The broker closes the connection when its token expires. For credentials with an expiration, 
     /// this sends new ones after two thirds of their validity and until the connection is closed for good.
     /// </summary>
-    internal async Task RenewCredentialsAsync(IConnection connection, ICredentialsProvider provider, bool automaticRecovery)
+    /// <param name="requested">When the connection started to open, which may take long. The ones that it used were issued after it.</param>
+    internal async Task RenewCredentialsAsync(IConnection connection, ICredentialsProvider provider, bool automaticRecovery, long requested)
     {
         using var closed = new CancellationTokenSource();
         connection.ConnectionShutdownAsync += (_, args) =>
@@ -105,19 +107,19 @@ public sealed class RabbitConnector
         };
 
         TimeSpan? wait = null;
-        long received = 0;
         TimeSpan? validity = null;
         while (true)
         {
             try
             {
                 if (wait != null) await Task.Delay((TimeSpan)wait, closed.Token);
+                var asked = wait == null ? requested : Stopwatch.GetTimestamp();
                 var current = await provider.GetCredentialsAsync(closed.Token);
                 // The first credentials were already used for opening the connection.
                 if (wait != null) await connection.UpdateSecretAsync(current.Password, "Credentials renewed", closed.Token);
                 if (current.ValidUntil == null) return;
-                (validity, received) = (current.ValidUntil, Stopwatch.GetTimestamp());
-                wait = Min((TimeSpan)validity * 2 / 3, MaxRenewalInterval);
+                (validity, requested) = (current.ValidUntil, asked);
+                wait = Max(Min((TimeSpan)validity * 2 / 3, MaxRenewalInterval) - Stopwatch.GetElapsedTime(asked), TimeSpan.Zero);
             }
             catch (Exception e) when (e is ObjectDisposedException || closed.IsCancellationRequested)
             {
@@ -125,7 +127,7 @@ public sealed class RabbitConnector
             }
             catch (Exception e)
             {
-                wait = RetryInterval(validity - Stopwatch.GetElapsedTime(received));
+                wait = RetryInterval(validity - Stopwatch.GetElapsedTime(requested));
                 logger.LogError(e, "Could not renew the credentials '{Name}'. Retrying in {Interval}.", provider.Name, wait);
             }
         }

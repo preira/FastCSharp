@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -190,7 +191,7 @@ public class RabbitConfigTests
             .Callback(() => renewedTwice.TrySetResult()).Returns(Task.CompletedTask);
 
         using var services = Services(Json, provider.Object);
-        var renewal = services.GetRequiredService<RabbitConnector>().RenewCredentialsAsync(connection.Object, provider.Object, automaticRecovery: false);
+        var renewal = services.GetRequiredService<RabbitConnector>().RenewCredentialsAsync(connection.Object, provider.Object, automaticRecovery: false, Stopwatch.GetTimestamp());
 
         await renewedTwice.Task.WaitAsync(TimeSpan.FromSeconds(10));
         connection.Verify(c => c.UpdateSecretAsync("token-1", It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
@@ -213,8 +214,30 @@ public class RabbitConfigTests
             .Callback(() => renewed.TrySetResult()).Returns(Task.CompletedTask);
 
         using var services = Services(Json, provider.Object);
-        _ = services.GetRequiredService<RabbitConnector>().RenewCredentialsAsync(connection.Object, provider.Object, automaticRecovery: false);
+        _ = services.GetRequiredService<RabbitConnector>().RenewCredentialsAsync(connection.Object, provider.Object, automaticRecovery: false, Stopwatch.GetTimestamp());
         await renewed.Task.WaitAsync(TimeSpan.FromSeconds(5.9));
+        await connection.RaiseAsync(c => c.ConnectionShutdownAsync += null, connection.Object, new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "closed"));
+    }
+
+    [Fact]
+    public async Task TheTimeToOpenTheConnectionCountsForTheRenewal()
+    {
+        var count = 0;
+        var provider = new Mock<ICredentialsProvider>();
+        provider.Setup(p => p.GetCredentialsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new Credentials("token", "", $"token-{++count}", TimeSpan.FromMinutes(1)));
+        var renewed = new TaskCompletionSource();
+        var connection = new Mock<IConnection>();
+        connection.Setup(c => c.UpdateSecretAsync("token-2", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback(() => renewed.TrySetResult()).Returns(Task.CompletedTask);
+
+        using var services = Services(Json, provider.Object);
+        // It took 50 of the 60 seconds of the first one, so there are 10 left. The next one is only renewed after 40.
+        var requested = Stopwatch.GetTimestamp() - 50 * Stopwatch.Frequency;
+        _ = services.GetRequiredService<RabbitConnector>().RenewCredentialsAsync(connection.Object, provider.Object, automaticRecovery: false, requested);
+        await renewed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(200);
+        Assert.Equal(2, count);
         await connection.RaiseAsync(c => c.ConnectionShutdownAsync += null, connection.Object, new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "closed"));
     }
 
@@ -227,7 +250,7 @@ public class RabbitConfigTests
         var connection = new Mock<IConnection>();
 
         using var services = Services(Json, provider.Object);
-        var renewal = services.GetRequiredService<RabbitConnector>().RenewCredentialsAsync(connection.Object, provider.Object, automaticRecovery: false);
+        var renewal = services.GetRequiredService<RabbitConnector>().RenewCredentialsAsync(connection.Object, provider.Object, automaticRecovery: false, Stopwatch.GetTimestamp());
         await Task.Delay(200);
         Assert.False(renewal.IsCompleted);
         await connection.RaiseAsync(c => c.ConnectionShutdownAsync += null, connection.Object, new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "closed"));
@@ -242,7 +265,7 @@ public class RabbitConfigTests
         var connection = new Mock<IConnection>();
 
         using var services = Services(Json, provider.Object);
-        await services.GetRequiredService<RabbitConnector>().RenewCredentialsAsync(connection.Object, provider.Object, automaticRecovery: true)
+        await services.GetRequiredService<RabbitConnector>().RenewCredentialsAsync(connection.Object, provider.Object, automaticRecovery: true, Stopwatch.GetTimestamp())
             .WaitAsync(TimeSpan.FromSeconds(10));
 
         connection.Verify(c => c.UpdateSecretAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
