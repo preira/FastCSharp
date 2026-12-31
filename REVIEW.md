@@ -12,8 +12,8 @@ As alterações ficam por commitar até serem revistas.
 - [x] 2. CircuitBreaker: 2.1 estados, 2.2 variantes, 2.3 estratégias, 2.4 configuração
 - [x] 3. Pool: 3.1 contrato, 3.2 empréstimo, 3.3 devolução e fecho, 3.4 redução, 3.5 estatísticas
 - [x] 4. RabbitCommon: 4.1 configuração, 4.2 ligação, 4.3 erros
-- [ ] 5. Publicação: 5.1 interface (feita), 5.2 ligações (feita), 5.3 canal (feita), 5.4 publisher (feita), **5.5 injeção (em curso)**
-- [ ] 6. Subscrição: 6.1 interface, 6.2 arranque e pausa, 6.3 ack e nack, 6.4 saúde, 6.5 injeção
+- [x] 5. Publicação: 5.1 interface, 5.2 ligações, 5.3 canal, 5.4 publisher, 5.5 injeção
+- [ ] 6. Subscrição: **6.1 interface (em curso)**, 6.2 arranque e pausa, 6.3 ack e nack, 6.4 saúde, 6.5 injeção
 - [ ] 7. Testes de integração e balanço
 
 ## Decisões
@@ -59,7 +59,7 @@ As alterações ficam por commitar até serem revistas.
 | `Type` do exchange | Obsoleto, mas aceite. Desde outubro de 2023 (`4d0dc2a`) que nenhum código o usa: o tipo é da topologia. |
 | `PrefetchSize` | Removido. Existe no protocolo AMQP 0-9-1, e por isso no cliente, mas, que se saiba, o RabbitMQ nunca o suportou: recusa qualquer valor diferente de 0 com `NOT_IMPLEMENTED - prefetch_size!=0`. [Já era assim em 2010](https://lists.rabbitmq.com/pipermail/rabbitmq-discuss/2010-March/006757.html) e [continua a ser](https://www.rabbitmq.com/docs/specification). Estava na biblioteca desde abril de 2023 (`86e7188`) e só funcionava com 0. |
 | `ChannelMax` e `MaxChannels` | Vale o menor dos dois, com um aviso no log, em vez de um erro: só se perde capacidade. O mesmo com o limite do broker, que só se sabe ao abrir a ligação: o que não couber vai para outra ligação e, com todas cheias, espera. |
-| Renovação de tokens | Se falhar, repete várias vezes antes de o token expirar, e nunca espera mais de um dia. A ligação não guarda o contexto de quem a abriu. |
+| Renovação de tokens | O prazo conta desde que se começa a abrir a ligação. Antes contava depois de aberta: se demorasse mais de um terço da validade, o token expirava e a ligação caía. Era a causa do teste `TokensAreRenewedWhileTheConnectionIsOpen` falhar às vezes. Se falhar, repete várias vezes antes de o token expirar, e nunca espera mais de um dia. A ligação não guarda o contexto de quem a abriu. |
 | `Heartbeat` e `NetworkRecoveryInterval` | Até 1 hora. O segundo tem de ser positivo. |
 | Ligação que não consegue recuperar | Cada tentativa falhada fica no log, com a causa. No publisher, se o erro for permanente, a ligação é dada por perdida e a mensagem seguinte abre outra, que lança o erro certo. Antes, com a password mudada, devolvia `false` sem nunca dizer porquê. |
 | Erros de TLS | Permanentes, se todos os hosts falharem por isso. Um erro igual vindo do fornecedor de credenciais é temporário. |
@@ -75,6 +75,10 @@ As alterações ficam por commitar até serem revistas.
 | `Timeout` num lote | É o tempo sem nenhuma confirmação, e não desde a última mensagem. Antes, um lote grande numa ligação lenta falhava sempre, mesmo a avançar. |
 | Tipo da mensagem | Conta o tipo do publisher, como é normal no `System.Text.Json`: uma classe derivada perde as suas propriedades, exceto com `[JsonDerivedType]`. Está no README. |
 | Lotes | `PublishBatchAsync` diz o que aconteceu a cada mensagem, para retomar (`NotPublished`) ou saltar a que falhou (`NotSent`). `Fast` envia até 1000 sem esperar; `OneByOne` confirma cada uma e para na primeira que falhar. Medido: cerca de 9000 e 120 mensagens por segundo. O modo escolhe-se no código, porque muda o que ele faz a seguir. Ao contrário do `PublishAsync`, o erro permanente e o cancelamento a meio vêm no resultado, para não se perder o que já foi publicado. |
+| `Handler` do publisher | Registam-se como `Handler<T>`, e correm pela ordem de registo. `IList<Handler<T>>` continua a funcionar, depois desses. Antes, qualquer outra forma era ignorada sem aviso. |
+| Registo do publisher | `Transient` em vez de `Scoped`: pode ser injetado num `BackgroundService`, e os `Handler` podem depender do âmbito. |
+| Verificação no arranque | A aplicação não arranca com a configuração errada, em vez de falhar no primeiro uso. O broker não é verificado. Com `Initialize`, as ligações abrem no arranque. |
+| Secção da configuração | Uma por aplicação. Registar com outra lança, porque era ignorada. |
 | Broker sem memória ou disco | O aviso do broker passa a ser ouvido: dá logo `Unavailable`, sem enviar, e a saúde fica `Degraded`. A primeira mensagem de cada ligação dá `Unconfirmed`, porque o aviso só chega depois dela. |
 | Logs de uma falha de ligação | Dois em vez de três: o do pool, com o nome dele, e o da mensagem. Resolve o S2139. |
 
@@ -84,7 +88,6 @@ As alterações ficam por commitar até serem revistas.
 | 1.2 | `Summarize` não inclui as descrições, por isso não diz a razão do problema: acrescentar? |
 | 1.2 | `HealthReport` e `HealthStatus` têm os mesmos nomes que no ASP.NET Core, e não há ligação aos health checks dele |
 | 2.1 | O breaker usa `DateTime.UtcNow`: passar a `TimeProvider`, para não depender do acerto do relógio e para os testes não esperarem (anotado, para mais tarde) |
-| 5.5 | Os `Handler` do publisher só funcionam registados como `IList<Handler<T>>`, o que não está documentado |
 | 6.2 | `PrefetchCount` sem limite por omissão: pode trazer a fila inteira para memória |
 | 6.2 | S6966 em `RabbitSubscriberImpl.cs` (`Cancel` ou `CancelAsync`) |
 | 6.2 | S6667: três logs de interrupções normais não passam a exceção. Já existiam, mas o `LogUtils` escondia-os do Sonar |
@@ -92,7 +95,6 @@ As alterações ficam por commitar até serem revistas.
 | 6.2 | O `UnSubscribeAsync` e o `ResetAsync` usam o canal enquanto um callback pode estar a fazer o ack no mesmo canal: confirmar se há exclusão mútua, como o RabbitMQ pede |
 | 6.3 | S6667 no log do circuito aberto; `MessageId` sempre vazio nos logs |
 | 7 | Teste de integração com uma ligação TLS completa: o broker de testes não tem certificado. Os unitários só confirmam a porta, o nome do servidor e que a ligação começa cifrada |
-| 7 | `TokensAreRenewedWhileTheConnectionIsOpen` falha às vezes com a máquina carregada, também com o código anterior à 4.2. Em 29/12/2026 a ligação foi substituída a meio do teste. Não é o relógio: o do WSL e o do Windows coincidem. Causa por confirmar: só desde então é que todas as verificações mostram o log |
 
 ## Depois da revisão
 | Tema | O quê |
@@ -144,3 +146,5 @@ As alterações ficam por commitar até serem revistas.
 | `fb1e9d6` | Publisher: o `Timeout` de um lote recomeça a cada confirmação; saúde de todas as ligações ao mesmo tempo, com o tipo e o destino; nada é feito se já estiver cancelado; README sobre o JSON e os tipos derivados |
 | `5ed8e43` | Publisher: `PublishBatchAsync`, com o resultado de cada mensagem e os modos `Fast` e `OneByOne` |
 | `01ec3ef` | Teste de integração de um lote que continua depois da mensagem que falhou |
+| `08541d1` | RabbitMQ: a renovação de tokens conta o prazo desde que a ligação começa a abrir |
+| `6764517` | Publisher: configuração verificada no arranque; `Handler<T>` registados um a um; `Transient`; uma só secção; erros do pool de um destino |
