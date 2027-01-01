@@ -2,7 +2,7 @@
 
 * Status: accepted
 * Date: 2027-01-01
-* Applies to: the versions in the Unreleased section of the [changelog](../../CHANGELOG.md)
+* Applies to: the versions of 2027-01-01 in the [changelog](../../CHANGELOG.md)
 
 ## Context
 These versions change several behaviours that an application didn't choose. Each one solves a problem, and most follow a common practice. That isn't enough: a common practice may be wrong for an application, and who updates a library doesn't expect it to work differently.

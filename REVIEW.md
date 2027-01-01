@@ -50,7 +50,7 @@ As alterações ficam por commitar até serem revistas.
 | Pool de terceiros | Mantém-se o nosso. O da Microsoft não limita o número de objetos, e os outros com espera e limite são projetos pequenos. Nenhum junta o equilíbrio entre ligações e a redução que temos. |
 | Partilha de canais | O RabbitMQ exige que só uma tarefa de cada vez publique num canal. O publisher garante-o, com um canal por chamada. O Pool não impede que um dono partilhe o seu: os padrões a seguir e a evitar estão nos README do Pool e do RabbitPublisher. |
 | CA1816 em `Individual.cs` | Suprimido no código: `DisposeAsync` devolve o objeto ao pool, e sem finalizador não se dava por ele perdido. O S3971 resolveu-se tirando a chamada, que era só uma otimização. |
-| S3415 em `RabbitConfig_UnitTest.cs` | Falso positivo: trocar os argumentos faz falhar os 5 casos. Falta marcá-lo no SonarCloud. |
+| S3415 em `RabbitConfig_UnitTest.cs` | Era um falso positivo. O teste passou a comparar a configuração antes e depois da alteração, e o aviso desaparece. |
 | Configuração do RabbitMQ | Definições desconhecidas, valores inválidos e dados em falta lançam uma exceção que diz o que corrigir. Antes, um valor inválido apagava a entrada inteira, sem aviso. O conteúdo de `Options` é livre. |
 | TLS | `Ssl` na ligação, com a porta 5671 e o nome do servidor por omissão. Antes, com `HostName`, era ignorado e a ligação não era cifrada. |
 | `Type` do exchange | Obsoleto, mas aceite. Desde outubro de 2023 (`4d0dc2a`) que nenhum código o usa: o tipo é da topologia. |
@@ -196,3 +196,6 @@ Nada, de momento.
 | `967ac53` | `content-type`: o publisher indica `application/json`, e o subscriber rejeita outros formatos; testes de integração sem filas repetidas |
 | `98c939e` | Circuito: o mesmo circuito aplicado duas vezes conta uma só; exemplo com o Polly |
 | `6368b39` | Circuito escolhido na configuração da fila |
+| `85a4314` | Circuito: mudar a duração de um backoff em curso já não perde o `OnReset`; dois testes que falhavam às vezes numa máquina lenta |
+| `16b70d0` | Issues do SonarCloud, exceto as do código obsoleto (S1133); um teste do publisher que falhava às vezes numa máquina lenta |
+| Depois do PR 13 | Data no `CHANGELOG.md` |
