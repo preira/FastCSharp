@@ -390,6 +390,7 @@ sequenceDiagram
 * An `InvalidMessageException`, which is new, doesn't count as a failure.
 * `CircuitException` and `OpenCircuitException` are a `ResourceUnavailableException`. **In a subscriber, they no longer count towards the delivery limit of the queue.** See [Migrating FastCSharp.RabbitSubscriber](https://github.com/preira/FastCSharp/blob/main/RabbitSubscriber.sln/RabbitSubscriber/README.md#migrating-to-40).
 * `WrapAsync` of a `BlockingCircuitBreaker` no longer blocks the thread while the circuit is open, so it returns at once: await its result. It also waits while the resource is being tested, instead of failing.
+* The backoff doesn't depend on the clock of the machine. Before, if it was set back one hour, an open circuit stayed open for one more hour.
 * Unknown settings in the configuration throw an exception, including any comment written as a setting. They used to be ignored.
 * An unknown `Type` of circuit breaker throws an exception. It used to be replaced by a `CircuitBreaker`.
 * The health report has the name of the configuration section, instead of the name of the class.

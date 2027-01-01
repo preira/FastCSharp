@@ -18,15 +18,15 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     // The strategy is being called, with the lock.
     private bool isRegistering;
     private CircuitStatus status = CircuitStatus.CLOSED;
-    private DateTime closeTimestamp;
+    private TimeSpan backoffEnd;
     private TimeSpan backoff;
     // When it first opened since it was last closed. Null if it is closed.
-    private DateTime? openSince;
+    private (DateTime Time, TimeSpan Elapsed)? openSince;
     // How many times the circuit opened. Tells which calls started before the last time it did.
     private long openings;
     // The attempt that decides whether a half closed circuit closes or opens again.
     private TaskCompletionSource? probe;
-    private DateTime probeDeadline;
+    private TimeSpan probeDeadline;
 
     protected AbstractBreaker(BreakerStrategy strategy) : base(strategy)
     {
@@ -42,12 +42,17 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
 
     internal bool CountCancellations { get; set; }
 
+    internal TimeProvider Time { get; set; } = TimeProvider.System;
+
+    // Only moves forward, at a constant pace. The time of day doesn't: when the clock is corrected, a backoff could last for hours, or end at once.
+    private TimeSpan Elapsed => Time.GetElapsedTime(0);
+
     public override bool Open(TimeSpan duration)
     {
         lock (stateLock)
         {
             backoff = duration;
-            closeTimestamp = DateTime.UtcNow + duration;
+            backoffEnd = Elapsed + duration;
             if (!ChangeStatus(CircuitStatus.OPEN)) return false;
             openings++;
         }
@@ -76,7 +81,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     {
         lock (stateLock)
         {
-            if (status != CircuitStatus.OPEN || DateTime.UtcNow < closeTimestamp) return;
+            if (status != CircuitStatus.OPEN || Elapsed < backoffEnd) return;
             ChangeStatus(CircuitStatus.HALF_CLOSED);
         }
         Notify();
@@ -151,16 +156,16 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     // With the lock, since it may have changed again when the handler is called.
     private Func<Task>? NewHandler(CircuitStatus newStatus)
     {
-        var now = DateTime.UtcNow;
+        var now = (Time: Time.GetUtcNow().UtcDateTime, Elapsed);
         switch (newStatus)
         {
             case CircuitStatus.OPEN:
-                var opened = new CircuitOpened(Name, openSince != null, openSince ?? now, backoff);
-                openSince = opened.Since;
+                var opened = new CircuitOpened(Name, openSince != null, (openSince ?? now).Time, backoff);
+                openSince ??= now;
                 return () => HandleOpenedAsync(opened);
             case CircuitStatus.CLOSED when openSince is { } since:
                 openSince = null;
-                return () => HandleClosedAsync(new CircuitClosed(Name, since, now - since));
+                return () => HandleClosedAsync(new CircuitClosed(Name, since.Time, now.Elapsed - since.Elapsed));
             case CircuitStatus.HALF_CLOSED:
                 return OnHalfClosedAsync;
             default:
@@ -210,7 +215,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
         {
             lock (stateLock)
             {
-                var remaining = closeTimestamp - DateTime.UtcNow;
+                var remaining = backoffEnd - Elapsed;
                 return status == CircuitStatus.OPEN && remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
             }
         }
@@ -218,7 +223,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
 
     protected void EndBackoff()
     {
-        lock (stateLock) closeTimestamp = DateTime.UtcNow;
+        lock (stateLock) backoffEnd = Elapsed;
     }
 
     private OpenCircuitException NewOpenCircuitException() =>
@@ -323,13 +328,13 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
             if (IsProbing) return null;
 
             probe = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            probeDeadline = DateTime.UtcNow + backoff;
+            probeDeadline = Elapsed + backoff;
             return new(openings, probe);
         }
     }
 
     // A probe that never ends must not block the circuit forever: after another backoff, a new one is allowed.
-    private bool IsProbing => status == CircuitStatus.HALF_CLOSED && probe?.Task.IsCompleted == false && DateTime.UtcNow < probeDeadline;
+    private bool IsProbing => status == CircuitStatus.HALF_CLOSED && probe?.Task.IsCompleted == false && Elapsed < probeDeadline;
 
     /// <summary>
     /// While a half closed circuit is being tested, waits for the result instead of failing.
@@ -353,15 +358,15 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
         {
             if (!IsProbing) return false;
             current = probe!.Task;
-            limit = probeDeadline - DateTime.UtcNow;
+            limit = probeDeadline - Elapsed;
         }
         await Task.WhenAny(current, Delay(limit));
         return true;
     }
 
     // Rounded up, since a delay is truncated at milliseconds and would end too soon.
-    private protected static Task Delay(TimeSpan interval, CancellationToken cancellationToken = default) => 
-        Task.Delay((int)Math.Clamp(Math.Ceiling(interval.TotalMilliseconds), 0, int.MaxValue), cancellationToken);
+    private protected Task Delay(TimeSpan interval, CancellationToken cancellationToken = default) => 
+        Task.Delay(TimeSpan.FromMilliseconds(Math.Clamp(Math.Ceiling(interval.TotalMilliseconds), 0, int.MaxValue)), Time, cancellationToken);
 
     private void Register(Call call, Exception? failure)
     {

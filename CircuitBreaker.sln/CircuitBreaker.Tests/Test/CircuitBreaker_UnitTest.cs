@@ -39,8 +39,43 @@ internal static class Util
     }
 }
 
+/// <summary>
+/// The time of day and the elapsed time change separately, as when the clock of the machine is corrected.
+/// </summary>
+internal sealed class CorrectedClock : TimeProvider
+{
+    private static readonly DateTimeOffset Start = new(2030, 1, 1, 12, 0, 0, TimeSpan.Zero);
+    public TimeSpan Elapsed { get; set; }
+    public TimeSpan Correction { get; set; }
+    public override DateTimeOffset GetUtcNow() => Start + Elapsed + Correction;
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+    public override long GetTimestamp() => Elapsed.Ticks;
+}
+
 public class CircuitBreaker_UnitTest
 {
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    public async Task CorrectingTheClockOfTheMachineDoesNotChangeTheBackoff(int hours)
+    {
+        var clock = new CorrectedClock();
+        var circuit = new EventDrivenCircuitBreaker(new FailuresThresholdBreakerStrategy(0, new FixedBackoff(TimeSpan.FromSeconds(5)))) { Time = clock };
+        var closed = new TaskCompletionSource<CircuitClosed>();
+        circuit.OnClose += change => { closed.SetResult(change); return Task.CompletedTask; };
+        Util.ExecuteThrowingCircuitException(circuit, false);
+
+        clock.Correction = TimeSpan.FromHours(hours);
+        clock.Elapsed = TimeSpan.FromSeconds(4);
+        Assert.True(circuit.IsOpen);
+        Assert.Equal(TimeSpan.FromSeconds(1), Assert.Throws<OpenCircuitException>(() => circuit.Wrap(() => true)()).RetryAfter);
+
+        clock.Elapsed = TimeSpan.FromSeconds(5);
+        Assert.False(circuit.IsOpen);
+        Assert.True(circuit.Wrap(() => true)());
+        Assert.Equal(TimeSpan.FromSeconds(5), (await closed.Task.WaitAsync(TimeSpan.FromSeconds(5))).Duration);
+    }
+
     [Fact]
     public void CreateNonNullCircuit()
     {
