@@ -713,8 +713,8 @@ where K : class, IDisposable
         await _lock.WaitAsync().ConfigureAwait(false);
         try
         {
-            var status = inUse.Count >= MaxSize ? HealthStatus.Saturated : HealthStatus.Healthy;
-            return new HealthReport(name, status, $"There are {count} individuals of a maximum of {MaxSize}: {inUse.Count} in use, {available.Count} available, " +
+            var status = inUse.Count >= MaxSize ? FastHealthStatus.Saturated : FastHealthStatus.Healthy;
+            return new FastHealthReport(name, status, $"There are {count} individuals of a maximum of {MaxSize}: {inUse.Count} in use, {available.Count} available, " +
                 $"{creating} being created and {closing} being closed.");
         }
         finally

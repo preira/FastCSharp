@@ -127,7 +127,7 @@ internal sealed class RabbitConnectionPool : IRabbitConnectionPool
     {
         var report = await channels.ReportHealthStatusAsync();
         return connections.BlockedReason is { } reason
-            ? new HealthReport(report.Name, HealthStatus.Degraded, $"The broker isn't accepting messages: {reason}. {report.Description}")
+            ? new FastHealthReport(report.Name, FastHealthStatus.Degraded, $"The broker isn't accepting messages: {reason}. {report.Description}")
             : report;
     }
 

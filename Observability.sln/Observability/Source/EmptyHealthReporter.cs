@@ -9,6 +9,6 @@ public class EmptyHealthReporter : IHealthReporter
         this.Name = name;
         this.Message = message;
     }
-    public Task<IHealthReport> ReportHealthStatusAsync() => Task.FromResult((IHealthReport) new HealthReport(Name, HealthStatus.Inexistent, Message));
+    public Task<IHealthReport> ReportHealthStatusAsync() => Task.FromResult((IHealthReport) new FastHealthReport(Name, FastHealthStatus.Inexistent, Message));
 }
 

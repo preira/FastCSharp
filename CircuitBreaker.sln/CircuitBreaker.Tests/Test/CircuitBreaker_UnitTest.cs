@@ -573,8 +573,8 @@ public class EventDrivenCircuitBreaker_UnitTest
         circuit.Open(TimeSpan.FromDays(1));
         var open = await circuit.ReportHealthStatusAsync();
 
-        Assert.Equal((HealthStatus.Healthy, "Circuit is closed"), (closed.Status, closed.Description));
-        Assert.Equal((HealthStatus.Unhealthy, "Circuit is open"), (open.Status, open.Description));
+        Assert.Equal((FastHealthStatus.Healthy, "Circuit is closed"), (closed.Status, closed.Description));
+        Assert.Equal((FastHealthStatus.Unhealthy, "Circuit is open"), (open.Status, open.Description));
     }
 
     [Fact]
@@ -587,8 +587,8 @@ public class EventDrivenCircuitBreaker_UnitTest
         circuit.Wrap(() => true)();
         var closed = await circuit.ReportHealthStatusAsync();
 
-        Assert.Equal((HealthStatus.Degraded, "Circuit is half closed"), (halfClosed.Status, halfClosed.Description));
-        Assert.Equal((HealthStatus.Healthy, "Circuit is closed"), (closed.Status, closed.Description));
+        Assert.Equal((FastHealthStatus.Degraded, "Circuit is half closed"), (halfClosed.Status, halfClosed.Description));
+        Assert.Equal((FastHealthStatus.Healthy, "Circuit is closed"), (closed.Status, closed.Description));
     }
 
     [Fact]

@@ -414,11 +414,11 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
             // Read once: it may change meanwhile.
             var (health, state) = Status switch
             {
-                CircuitStatus.OPEN => (HealthStatus.Unhealthy, "open"),
-                CircuitStatus.HALF_CLOSED => (HealthStatus.Degraded, "half closed"),
-                _ => (HealthStatus.Healthy, "closed")
+                CircuitStatus.OPEN => (FastHealthStatus.Unhealthy, "open"),
+                CircuitStatus.HALF_CLOSED => (FastHealthStatus.Degraded, "half closed"),
+                _ => (FastHealthStatus.Healthy, "closed")
             };
-            return new HealthReport(Name, health) { Description = $"Circuit is {state}" };
+            return new FastHealthReport(Name, health) { Description = $"Circuit is {state}" };
         });
     }
 }

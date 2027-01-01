@@ -7,9 +7,9 @@ namespace FastCSharp.Observability.Tests
         [Fact]
         public void Constructor_SetsProperties()
         {
-            var report = new HealthReport("service", HealthStatus.Healthy, "desc");
+            var report = new FastHealthReport("service", FastHealthStatus.Healthy, "desc");
             Assert.Equal("service", report.Name);
-            Assert.Equal(HealthStatus.Healthy, report.Status);
+            Assert.Equal(FastHealthStatus.Healthy, report.Status);
             Assert.Equal("desc", report.Description);
             Assert.Empty(report.Dependencies);
         }
@@ -17,17 +17,17 @@ namespace FastCSharp.Observability.Tests
         [Fact]
         public void AddDependency_AddsDependency()
         {
-            var main = new HealthReport("main", HealthStatus.Healthy);
-            var dep = new HealthReport("dep", HealthStatus.Degraded, "problem");
+            var main = new FastHealthReport("main", FastHealthStatus.Healthy);
+            var dep = new FastHealthReport("dep", FastHealthStatus.Degraded, "problem");
             main.AddDependency(dep);
             Assert.Single(main.Dependencies);
             Assert.True(main.Dependencies.ContainsKey("dep"));
             Assert.Equal(dep, main.Dependencies["dep"]);
         }
 
-        private static HealthReport Report(string name, HealthStatus status, string? description, params HealthReport[] dependencies)
+        private static FastHealthReport Report(string name, FastHealthStatus status, string? description, params FastHealthReport[] dependencies)
         {
-            var report = new HealthReport(name, status, description);
+            var report = new FastHealthReport(name, status, description);
             foreach (var dependency in dependencies) report.AddDependency(dependency);
             return report;
         }
@@ -35,9 +35,9 @@ namespace FastCSharp.Observability.Tests
         [Fact]
         public void AddDependency_AcceptsTheSameNameTwice()
         {
-            var first = new HealthReport("RabbitSubscriber`1", HealthStatus.Healthy);
-            var second = new HealthReport("RabbitSubscriber`1", HealthStatus.Unhealthy);
-            var main = Report("main", HealthStatus.Healthy, null, first, second);
+            var first = new FastHealthReport("RabbitSubscriber`1", FastHealthStatus.Healthy);
+            var second = new FastHealthReport("RabbitSubscriber`1", FastHealthStatus.Unhealthy);
+            var main = Report("main", FastHealthStatus.Healthy, null, first, second);
             Assert.Same(first, main.Dependencies["RabbitSubscriber`1"]);
             Assert.Same(second, main.Dependencies["RabbitSubscriber`1 (2)"]);
         }
@@ -45,14 +45,14 @@ namespace FastCSharp.Observability.Tests
         [Fact]
         public void AddDependency_NumbersEachRepeatedName()
         {
-            var main = Report("main", HealthStatus.Healthy, null, Report("a", HealthStatus.Healthy, null), Report("a", HealthStatus.Healthy, null), Report("a", HealthStatus.Healthy, null));
+            var main = Report("main", FastHealthStatus.Healthy, null, Report("a", FastHealthStatus.Healthy, null), Report("a", FastHealthStatus.Healthy, null), Report("a", FastHealthStatus.Healthy, null));
             Assert.Equal(["a", "a (2)", "a (3)"], main.Dependencies.Keys.Order());
         }
 
         [Fact]
         public void Summarize_OnlyDescribesWhatIsNotHealthy()
         {
-            var main = Report("main", HealthStatus.Degraded, null, Report("fine", HealthStatus.Healthy, "all good"), Report("queue", HealthStatus.Unhealthy, "no queue"));
+            var main = Report("main", FastHealthStatus.Degraded, null, Report("fine", FastHealthStatus.Healthy, "all good"), Report("queue", FastHealthStatus.Unhealthy, "no queue"));
             var summary = main.Summarize();
             Assert.DoesNotContain("all good", summary);
             Assert.Contains("no queue", summary);
@@ -62,9 +62,9 @@ namespace FastCSharp.Observability.Tests
         [Fact]
         public void ToString_IsAJsonWithTheWholeTree()
         {
-            var main = Report("main", HealthStatus.Healthy, null,
-                Report("first", HealthStatus.Healthy, "fila \"orders\" não existe\n"),
-                Report("second", HealthStatus.Degraded, "problem", Report("third", HealthStatus.Unhealthy, "down")));
+            var main = Report("main", FastHealthStatus.Healthy, null,
+                Report("first", FastHealthStatus.Healthy, "fila \"orders\" não existe\n"),
+                Report("second", FastHealthStatus.Degraded, "problem", Report("third", FastHealthStatus.Unhealthy, "down")));
 
             var json = JsonDocument.Parse(main.ToString()).RootElement;
             Assert.Equal("main", json.GetProperty("name").GetString());
@@ -79,16 +79,16 @@ namespace FastCSharp.Observability.Tests
         [Fact]
         public void Summarize_ReturnsHealthyIfAllHealthy()
         {
-            var main = Report("main", HealthStatus.Healthy, null, Report("dep", HealthStatus.Healthy, null, Report("below", HealthStatus.Healthy, null)));
+            var main = Report("main", FastHealthStatus.Healthy, null, Report("dep", FastHealthStatus.Healthy, null, Report("below", FastHealthStatus.Healthy, null)));
             Assert.Equal("Healthy", main.Summarize());
         }
 
         [Fact]
         public void Summarize_NoticesAProblemAnywhereInTheTree()
         {
-            var main = Report("main", HealthStatus.Healthy, null, 
-                Report("fine", HealthStatus.Healthy, null),
-                Report("publisher", HealthStatus.Healthy, null, Report("pool", HealthStatus.Unhealthy, "down")));
+            var main = Report("main", FastHealthStatus.Healthy, null, 
+                Report("fine", FastHealthStatus.Healthy, null),
+                Report("publisher", FastHealthStatus.Healthy, null, Report("pool", FastHealthStatus.Unhealthy, "down")));
 
             Assert.Equal("""
                 {"name":"main","status":"Healthy","dependencies-count":"2","dependencies":[{"name":"fine","status":"Healthy"},{"name":"publisher","status":"Healthy","dependencies-count":"1","dependencies":[{"name":"pool","status":"Unhealthy","description":"down","dependencies-count":"0","dependencies":[]}]}]}
@@ -105,7 +105,7 @@ namespace FastCSharp.Observability.Tests
             var report = await reporter.ReportHealthStatusAsync();
             Assert.NotNull(report);
             Assert.Equal("Name", report.Name);
-            Assert.Equal(HealthStatus.Inexistent, report.Status);
+            Assert.Equal(FastHealthStatus.Inexistent, report.Status);
         }
     }
 }

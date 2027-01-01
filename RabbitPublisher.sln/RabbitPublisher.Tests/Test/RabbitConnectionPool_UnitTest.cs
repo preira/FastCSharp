@@ -134,7 +134,7 @@ public class RabbitConnectionPoolTests
         Assert.True(await pool.IsConnectedAsync().WaitAsync(Limit));
         var used = await Use(pool, 1);
         Assert.True(await pool.IsConnectedAsync().WaitAsync(Limit));
-        Assert.Equal(HealthStatus.Saturated, (await pool.ReportHealthStatusAsync()).Status);
+        Assert.Equal(FastHealthStatus.Saturated, (await pool.ReportHealthStatusAsync()).Status);
         Assert.Single(connections);
 
         connections[0].Setup(c => c.IsOpen).Returns(false);
@@ -168,7 +168,7 @@ public class RabbitConnectionPoolTests
             Assert.Contains("low on memory", error.Message);
         }
         var report = await pool.ReportHealthStatusAsync();
-        Assert.Equal(HealthStatus.Degraded, report.Status);
+        Assert.Equal(FastHealthStatus.Degraded, report.Status);
         Assert.Contains("low on memory", report.Description);
 
         if (isLost) await connections[0].RaiseAsync(c => c.ConnectionShutdownAsync += null, new object(), new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "lost"));
@@ -176,7 +176,7 @@ public class RabbitConnectionPoolTests
         await Return(await Use(pool, 1));
         // The channel was kept.
         Assert.Single(channels);
-        Assert.Equal(HealthStatus.Healthy, (await pool.ReportHealthStatusAsync()).Status);
+        Assert.Equal(FastHealthStatus.Healthy, (await pool.ReportHealthStatusAsync()).Status);
     }
 
     [Fact]

@@ -38,7 +38,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
         {
             // In another thread, to avoid a deadlock if the caller has a synchronization context.
             // Waiting for a resource isn't a reason to call ResetAsync, which would end the wait.
-            return Task.Run(CheckHealth, CancellationToken.None).GetAwaiter().GetResult().Status != HealthStatus.Unhealthy;
+            return Task.Run(CheckHealth, CancellationToken.None).GetAwaiter().GetResult().Status != FastHealthStatus.Unhealthy;
         }
     }
 
@@ -723,25 +723,25 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
     public override async Task<IHealthReport> ReportHealthStatusAsync()
     {
         var (status, description) = await CheckHealth();
-        return new HealthReport(name, status, description);
+        return new FastHealthReport(name, status, description);
     }
 
-    private async Task<(HealthStatus Status, string Description)> CheckHealth()
+    private async Task<(FastHealthStatus Status, string Description)> CheckHealth()
     {
-        if (disposedValue) return (HealthStatus.Unhealthy, "The subscriber was disposed.");
+        if (disposedValue) return (FastHealthStatus.Unhealthy, "The subscriber was disposed.");
         var start = starting;
-        if (!hasStarted && start == null) return (HealthStatus.Unhealthy, "The subscriber wasn't started: RegisterAsync wasn't called yet, or was cancelled.");
+        if (!hasStarted && start == null) return (FastHealthStatus.Unhealthy, "The subscriber wasn't started: RegisterAsync wasn't called yet, or was cancelled.");
 
         var problem = await FindProblem();
         var wait = waiting;
         var (status, state) = (problem, IsPaused, wait) switch
         {
-            (null, true, _) => (HealthStatus.Healthy, "The subscriber is paused."),
-            (null, _, not null) => (HealthStatus.Degraded, $"The subscriber is waiting until {wait.Until:u} to try again: {wait.Reason}"),
-            (null, _, _) => (HealthStatus.Healthy, "Consuming."),
-            (_, true, _) => (HealthStatus.Unhealthy, $"The subscriber is paused. {problem}"),
-            _ when !hasStarted && start != null => (HealthStatus.Unhealthy, $"Starting since {start.Time:u}. {problem}"),
-            _ => (HealthStatus.Unhealthy, $"Not consuming. {problem}")
+            (null, true, _) => (FastHealthStatus.Healthy, "The subscriber is paused."),
+            (null, _, not null) => (FastHealthStatus.Degraded, $"The subscriber is waiting until {wait.Until:u} to try again: {wait.Reason}"),
+            (null, _, _) => (FastHealthStatus.Healthy, "Consuming."),
+            (_, true, _) => (FastHealthStatus.Unhealthy, $"The subscriber is paused. {problem}"),
+            _ when !hasStarted && start != null => (FastHealthStatus.Unhealthy, $"Starting since {start.Time:u}. {problem}"),
+            _ => (FastHealthStatus.Unhealthy, $"Not consuming. {problem}")
         };
 
         // Only told: what is too long, or too many, is up to the application.

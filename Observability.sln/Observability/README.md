@@ -5,7 +5,7 @@ IHealthReport report = await publisher.ReportHealthStatusAsync();
 ```
 A report has a `Name`, a `Status`, a `Description` and the reports of its `Dependencies`, making a tree. Join the ones of your components in a single report:  
 ```csharp
-var report = new HealthReport("orders-api", HealthStatus.Healthy);
+var report = new FastHealthReport("orders-api", FastHealthStatus.Healthy);
 report.AddDependency(await publisher.ReportHealthStatusAsync());
 report.AddDependency(await subscriber.ReportHealthStatusAsync());
 ```
@@ -32,6 +32,7 @@ If the system makes different questions, as Kubernetes does, give them different
 **A subscriber is `Unhealthy` while the application starts**, until it consumes. The description tells it, and since when. If the broker or the queue don't exist, it stays like that until they do. Decide what your application answers meanwhile, and after how long it is a problem.  
 
 ## Migrating to 2.0
+* `HealthReport` was renamed to `FastHealthReport`, and `HealthStatus` to `FastHealthStatus`, because ASP.NET Core has types with the same names. `IHealthReport` and `IHealthReporter` keep theirs. Replace them in your code. The values, and the text of the reports, are the same.
 * `ReportHealthStatus` was renamed to `ReportHealthStatusAsync`.
 * `ToString()` and `Summarize()` now return a valid JSON, without spaces between names and values. In the summary, a healthy dependency is an object with its name and status, instead of the word `Healthy`.
 * `Summarize()` has the description of what isn't healthy. **Check who can see it**, since it may have names of queues and error messages.

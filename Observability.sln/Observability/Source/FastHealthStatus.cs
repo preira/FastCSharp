@@ -1,6 +1,6 @@
 namespace FastCSharp.Observability;
 
-public enum HealthStatus
+public enum FastHealthStatus
 {
     Healthy,
     Degraded,

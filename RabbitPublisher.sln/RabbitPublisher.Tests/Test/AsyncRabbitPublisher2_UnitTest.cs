@@ -199,27 +199,27 @@ public class AsyncRabbitPublisherTests
     public async Task ReportHealthStatusAsync_HealthyConnection_ReturnsHealthy()
     {
         poolMock.Setup(p => p.IsConnectedAsync()).ReturnsAsync(true);
-        poolMock.Setup(p => p.ReportHealthStatusAsync()).ReturnsAsync(new HealthReport("pool", HealthStatus.Healthy));
+        poolMock.Setup(p => p.ReportHealthStatusAsync()).ReturnsAsync(new FastHealthReport("pool", FastHealthStatus.Healthy));
 
         var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         var report = await publisher.ReportHealthStatusAsync();
-        Assert.Equal(HealthStatus.Healthy, report.Status);
+        Assert.Equal(FastHealthStatus.Healthy, report.Status);
     }
 
     [Theory]
-    [InlineData(HealthStatus.Degraded, true, HealthStatus.Degraded)]
-    [InlineData(HealthStatus.Degraded, false, HealthStatus.Unhealthy)]
-    [InlineData(HealthStatus.Saturated, true, HealthStatus.Healthy)]
-    public async Task ReportHealthStatusAsync_DependsOnThePool(HealthStatus pool, bool isConnected, HealthStatus expected)
+    [InlineData(FastHealthStatus.Degraded, true, FastHealthStatus.Degraded)]
+    [InlineData(FastHealthStatus.Degraded, false, FastHealthStatus.Unhealthy)]
+    [InlineData(FastHealthStatus.Saturated, true, FastHealthStatus.Healthy)]
+    public async Task ReportHealthStatusAsync_DependsOnThePool(FastHealthStatus pool, bool isConnected, FastHealthStatus expected)
     {
         poolMock.Setup(p => p.IsConnectedAsync()).ReturnsAsync(isConnected);
-        poolMock.Setup(p => p.ReportHealthStatusAsync()).ReturnsAsync(new HealthReport("pool", pool, "low on memory"));
+        poolMock.Setup(p => p.ReportHealthStatusAsync()).ReturnsAsync(new FastHealthReport("pool", pool, "low on memory"));
 
         var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         Assert.Equal(expected, (await publisher.ReportHealthStatusAsync()).Status);
         var report = await publisher.To("TO_ROUTE").ReportHealthStatusAsync();
         Assert.Equal(expected, report.Status);
-        if (expected == HealthStatus.Degraded) Assert.Equal("low on memory", report.Description);
+        if (expected == FastHealthStatus.Degraded) Assert.Equal("low on memory", report.Description);
     }
 
     private void SetChannel(Mock<IRabbitChannel> channel) => poolMock
@@ -475,7 +475,7 @@ public class AsyncRabbitPublisherTests
         {
             var pool = new Mock<IRabbitConnectionPool>();
             pool.Setup(p => p.IsConnectedAsync()).Returns(async () => { if (Interlocked.Increment(ref started) == 2) bothStarted.SetResult(); await bothStarted.Task; return true; });
-            pool.Setup(p => p.ReportHealthStatusAsync()).ReturnsAsync(new HealthReport("pool", HealthStatus.Healthy));
+            pool.Setup(p => p.ReportHealthStatusAsync()).ReturnsAsync(new FastHealthReport("pool", FastHealthStatus.Healthy));
             return pool.Object;
         }
         var several = new RabbitExchanges(new() { Publishers = [ 
@@ -566,11 +566,11 @@ public class AsyncRabbitPublisherTests
     public async Task ReportHealthStatusAsync_NotConnected_ReturnsUnhealthy()
     {
         poolMock.Setup(p => p.IsConnectedAsync()).ReturnsAsync(false);
-        poolMock.Setup(p => p.ReportHealthStatusAsync()).ReturnsAsync(new HealthReport("pool", HealthStatus.Healthy));
+        poolMock.Setup(p => p.ReportHealthStatusAsync()).ReturnsAsync(new FastHealthReport("pool", FastHealthStatus.Healthy));
 
         var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         var report = await publisher.ReportHealthStatusAsync();
-        Assert.Equal(HealthStatus.Unhealthy, report.Status);
+        Assert.Equal(FastHealthStatus.Unhealthy, report.Status);
     }
 }
 

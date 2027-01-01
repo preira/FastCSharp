@@ -8,7 +8,7 @@ public interface IHealthReport
 
     public string Name { get; }
 
-    public HealthStatus Status { get; }
+    public FastHealthStatus Status { get; }
 
     public string? Description { get; }
 

@@ -205,7 +205,7 @@ public class InjectionTests
         var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<string>>();
         var report = await publisher.ReportHealthStatusAsync();
 
-        Assert.Equal(HealthStatus.Unhealthy, report.Status);
+        Assert.Equal(FastHealthStatus.Unhealthy, report.Status);
         Assert.Equal(PoolNames, report.Dependencies.Keys.Order(StringComparer.Ordinal));
     }
 

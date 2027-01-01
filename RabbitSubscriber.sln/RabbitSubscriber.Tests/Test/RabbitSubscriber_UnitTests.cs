@@ -133,7 +133,7 @@ public class RabbitSubscriber_UnitTest
 
             var report = await subscriber.ReportHealthStatusAsync();
             Assert.NotNull(report);
-            Assert.Equal(HealthStatus.Healthy, report.Status);
+            Assert.Equal(FastHealthStatus.Healthy, report.Status);
         }
     }
 
@@ -230,7 +230,7 @@ public class RabbitSubscriber_UnitTest
 
             var report = await subscriber.ReportHealthStatusAsync();
             Assert.NotNull(report);
-            Assert.Equal(HealthStatus.Healthy, report.Status);
+            Assert.Equal(FastHealthStatus.Healthy, report.Status);
         }
     }
 
@@ -777,7 +777,7 @@ public class RabbitSubscriber_UnitTest
         Assert.Equal([nameof(IChannel.BasicCancelAsync), nameof(IChannel.BasicNackAsync), nameof(IChannel.BasicNackAsync)],
             channel.Invocations.Select(i => i.Method.Name).Where(n => n is nameof(IChannel.BasicCancelAsync) or nameof(IChannel.BasicNackAsync)));
         var report = await subscriber.ReportHealthStatusAsync();
-        Assert.Equal(HealthStatus.Degraded, report.Status);
+        Assert.Equal(FastHealthStatus.Degraded, report.Status);
         Assert.Contains("the database is down", report.Description);
         // Who resets what isn't healthy would end the wait.
         Assert.True(subscriber.IsHealthy);
@@ -931,35 +931,35 @@ public class RabbitSubscriber_UnitTest
         var (connection, channel) = NewConnection();
         var connecting = new TaskCompletionSource<IConnection>();
         var subscriber = new RabbitSubscriber<string>(() => connecting.Task, new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory, key: "SALES_Q");
-        async Task Check(HealthStatus status, params string[] texts)
+        async Task Check(FastHealthStatus status, params string[] texts)
         {
             var report = await subscriber.ReportHealthStatusAsync();
             Assert.Equal("RabbitSubscriber<String> [SALES_Q]", report.Name);
             Assert.Equal(status, report.Status);
             Assert.All(texts, text => Assert.Contains(text, report.Description));
         }
-        await Check(HealthStatus.Unhealthy, "RegisterAsync wasn't called");
+        await Check(FastHealthStatus.Unhealthy, "RegisterAsync wasn't called");
 
         using var cancellation = new CancellationTokenSource();
         var cancelled = subscriber.RegisterAsync(_ => Task.FromResult(true), cancellation.Token);
-        await Check(HealthStatus.Unhealthy, "Starting since", "no connection");
+        await Check(FastHealthStatus.Unhealthy, "Starting since", "no connection");
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
-        await Check(HealthStatus.Unhealthy, "was cancelled");
+        await Check(FastHealthStatus.Unhealthy, "was cancelled");
 
         channel.Setup(c => c.QueueDeclarePassiveAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ThrowsAsync(new IOException("no queue"));
         connecting.SetResult(connection.Object);
         var registration = subscriber.RegisterAsync(_ => Task.FromResult(true));
         await Task.Delay(200);
-        await Check(HealthStatus.Unhealthy, "Starting since", "'queue.name'", "no queue");
+        await Check(FastHealthStatus.Unhealthy, "Starting since", "'queue.name'", "no queue");
         // The broker closes the channel, and the reason must not be lost.
         channel.Setup(c => c.IsOpen).Returns(false);
-        await Check(HealthStatus.Unhealthy, "Starting since", "channel is closed", "no queue");
+        await Check(FastHealthStatus.Unhealthy, "Starting since", "channel is closed", "no queue");
 
         channel.Setup(c => c.IsOpen).Returns(true);
         channel.Setup(c => c.QueueDeclarePassiveAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(new QueueDeclareOk("queue.name", 0, 0));
         await registration.WaitAsync(TimeSpan.FromSeconds(8));
-        await Check(HealthStatus.Healthy, "Consuming.");
+        await Check(FastHealthStatus.Healthy, "Consuming.");
 
         channel.Setup(c => c.IsOpen).Returns(false);
         var lost = (await subscriber.ReportHealthStatusAsync()).Description;
@@ -967,7 +967,7 @@ public class RabbitSubscriber_UnitTest
         Assert.DoesNotContain("no queue", lost);
 
         subscriber.Dispose();
-        await Check(HealthStatus.Unhealthy, "disposed");
+        await Check(FastHealthStatus.Unhealthy, "disposed");
     }
 
     [Fact]
@@ -979,7 +979,7 @@ public class RabbitSubscriber_UnitTest
         async Task<string> Describe()
         {
             var report = await subscriber.ReportHealthStatusAsync();
-            Assert.Equal(HealthStatus.Healthy, report.Status);
+            Assert.Equal(FastHealthStatus.Healthy, report.Status);
             return report.Description!;
         }
 
@@ -1030,7 +1030,7 @@ public class RabbitSubscriber_UnitTest
         // As when the queue is deleted.
         await consumer!.HandleBasicCancelAsync("tag");
         Assert.False(subscriber.IsHealthy);
-        Assert.Equal(HealthStatus.Unhealthy, (await subscriber.ReportHealthStatusAsync()).Status);
+        Assert.Equal(FastHealthStatus.Unhealthy, (await subscriber.ReportHealthStatusAsync()).Status);
 
         var lost = consumer;
         await subscriber.ResetAsync();

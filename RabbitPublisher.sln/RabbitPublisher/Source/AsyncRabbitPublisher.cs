@@ -317,37 +317,37 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         var name = $"{nameof(AsyncRabbitPublisher<T>)}<{typeof(T).Name}>";
         if (exchange != null) return await ReportHealthStatusAsync($"{name} [{destinationKey ?? exchange.Config.Name}]", exchange.Pool);
 
-        HealthReport report = new(name, HealthStatus.Healthy);
+        FastHealthReport report = new(name, FastHealthStatus.Healthy);
         // At the same time, since each one may wait for a broker that doesn't answer.
         var pools = exchanges.All.Select(e => (e.PoolName, e.Pool)).Distinct();
         foreach (var dependency in await Task.WhenAll(pools.Select(p => ReportHealthStatusAsync(p.PoolName, p.Pool))))
         {
             report.AddDependency(dependency);
-            if (dependency.Status == HealthStatus.Healthy || report.Status == HealthStatus.Unhealthy) continue;
+            if (dependency.Status == FastHealthStatus.Healthy || report.Status == FastHealthStatus.Unhealthy) continue;
             report.Status = dependency.Status;
             report.Description = $"{name} has {dependency.Status.ToString().ToLowerInvariant()} connections.";
         }
         return report;
     }
 
-    private async Task<HealthReport> ReportHealthStatusAsync(string name, IRabbitConnectionPool connectionPool)
+    private async Task<FastHealthReport> ReportHealthStatusAsync(string name, IRabbitConnectionPool connectionPool)
     {
-        HealthReport report;
+        FastHealthReport report;
         try
         {
             report = await connectionPool.IsConnectedAsync()
-                ? new(name, HealthStatus.Healthy)
-                : new(name, HealthStatus.Unhealthy, $"{name} could not connect to the broker.");
+                ? new(name, FastHealthStatus.Healthy)
+                : new(name, FastHealthStatus.Unhealthy, $"{name} could not connect to the broker.");
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Could not get a connection from the pool while reporting health status.");
-            report = new(name, HealthStatus.Unhealthy, $"{name} could not get a connection from the pool.");
+            report = new(name, FastHealthStatus.Unhealthy, $"{name} could not get a connection from the pool.");
         }
 
         var pool = await connectionPool.ReportHealthStatusAsync();
         // The broker isn't accepting messages. A saturated pool is just busy.
-        if (report.Status == HealthStatus.Healthy && pool.Status == HealthStatus.Degraded) report = new(name, pool.Status, pool.Description);
+        if (report.Status == FastHealthStatus.Healthy && pool.Status == FastHealthStatus.Degraded) report = new(name, pool.Status, pool.Description);
         report.AddDependency(pool);
         return report;
     }

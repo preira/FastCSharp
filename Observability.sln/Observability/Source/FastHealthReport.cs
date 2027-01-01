@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace FastCSharp.Observability;
 
-public class HealthReport : IHealthReport
+public class FastHealthReport : IHealthReport
 {
     // For logs: without it, names such as RabbitSubscriber<Order> and accented letters would be hard to read.
     private static readonly JsonWriterOptions jsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -14,11 +14,11 @@ public class HealthReport : IHealthReport
 
     public string Name { get; set; }
 
-    public HealthStatus Status { get; set; }
+    public FastHealthStatus Status { get; set; }
 
     public string? Description { get; set; }
 
-    public HealthReport(string name, HealthStatus status, string? description = null)
+    public FastHealthReport(string name, FastHealthStatus status, string? description = null)
     {
         Name = name;
         Status = status;
@@ -49,7 +49,7 @@ public class HealthReport : IHealthReport
     /// Returns "Healthy" if this report and all the ones below it are healthy. Otherwise, returns a JSON with the descriptions only 
     /// of the ones that aren't, and without what is below the dependencies that are healthy. Descriptions may have names of queues and error messages.
     /// </summary>
-    public string Summarize() => IsAllHealthy(this) ? HealthStatus.Healthy.ToString() : ToJson(writer => WriteSummary(writer, this));
+    public string Summarize() => IsAllHealthy(this) ? FastHealthStatus.Healthy.ToString() : ToJson(writer => WriteSummary(writer, this));
 
     private static void WriteReport(Utf8JsonWriter writer, IHealthReport report)
     {
@@ -68,7 +68,7 @@ public class HealthReport : IHealthReport
         writer.WriteStartObject();
         writer.WriteString("name", report.Name);
         writer.WriteString("status", report.Status.ToString());
-        if (report.Status != HealthStatus.Healthy && !string.IsNullOrEmpty(report.Description)) writer.WriteString("description", report.Description);
+        if (report.Status != FastHealthStatus.Healthy && !string.IsNullOrEmpty(report.Description)) writer.WriteString("description", report.Description);
         if (!IsAllHealthy(report))
         {
             var below = DependenciesOf(report);
@@ -81,11 +81,11 @@ public class HealthReport : IHealthReport
     }
 
     private static bool IsAllHealthy(IHealthReport report) => 
-        report.Status == HealthStatus.Healthy && DependenciesOf(report).All(IsAllHealthy);
+        report.Status == FastHealthStatus.Healthy && DependenciesOf(report).All(IsAllHealthy);
 
     // By the order they were added, which the immutable dictionary doesn't keep.
     private static IReadOnlyCollection<IHealthReport> DependenciesOf(IHealthReport report) => 
-        report is HealthReport known ? known.dependencies.Values : report.Dependencies.Values.ToList();
+        report is FastHealthReport known ? known.dependencies.Values : report.Dependencies.Values.ToList();
 
     private static string ToJson(Action<Utf8JsonWriter> write)
     {
