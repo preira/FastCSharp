@@ -13,7 +13,7 @@ As alterações ficam por commitar até serem revistas.
 - [x] 3. Pool: 3.1 contrato, 3.2 empréstimo, 3.3 devolução e fecho, 3.4 redução, 3.5 estatísticas
 - [x] 4. RabbitCommon: 4.1 configuração, 4.2 ligação, 4.3 erros
 - [x] 5. Publicação: 5.1 interface, 5.2 ligações, 5.3 canal, 5.4 publisher, 5.5 injeção
-- [ ] 6. Subscrição: **6.1 interface (em curso)**, 6.2 arranque e pausa, 6.3 ack e nack, 6.4 saúde, 6.5 injeção
+- [ ] 6. Subscrição: 6.1 interface, **6.2 arranque e pausa (em curso)**, 6.3 ack e nack, 6.4 saúde, 6.5 injeção
 - [ ] 7. Testes de integração e balanço
 
 ## Decisões
@@ -81,6 +81,9 @@ As alterações ficam por commitar até serem revistas.
 | Secção da configuração | Uma por aplicação. Registar com outra lança, porque era ignorada. |
 | Broker sem memória ou disco | O aviso do broker passa a ser ouvido: dá logo `Unavailable`, sem enviar, e a saúde fica `Degraded`. A primeira mensagem de cada ligação dá `Unconfirmed`, porque o aviso só chega depois dela. |
 | Logs de uma falha de ligação | Dois em vez de três: o do pool, com o nome dele, e o da mensagem. Resolve o S2139. |
+| Handlers do subscriber | `MessageHandler<T>`, assíncrono, que se regista na injeção ou com `AddMsgHandler`. O `Handler<T>` síncrono fica obsoleto, mas funciona. São diferentes dos do publisher, porque um cifra e o outro decifra. Acrescentar um depois do `RegisterAsync` lança: antes, as mensagens já na fila chegavam ao callback sem passar por ele. |
+| Cancelar o `RegisterAsync` | `CancellationToken` opcional, que desiste mesmo. Com `WaitAsync`, o subscriber continuava a tentar e recebia mensagens depois do cancelamento. O callback e os handlers também podem receber um token, cancelado no `Dispose` mas não na pausa. |
+| Mensagens rejeitadas de vez | `UnauthorizedAccessException` continua a ser definitivo: o subscriber valida a autorização do pedido, e sem ela a mensagem nunca vai ser aceite sem uma correção. A nova `InvalidMessageException`, no Common, fica para uma mensagem imprópria por validação semântica ou de contexto. Implementar na 6.3. |
 
 ## Por discutir
 | Inspeção | Tema |
@@ -93,6 +96,8 @@ As alterações ficam por commitar até serem revistas.
 | 6.2 | S6667: três logs de interrupções normais não passam a exceção. Já existiam, mas o `LogUtils` escondia-os do Sonar |
 | 6.2, 6.3 | Desligar ordeiramente: o `Dispose` do subscriber espera até 5 s pelo callback em curso, mas o ack dele perde-se e a mensagem é entregue outra vez. Com `UnSubscribeAsync`, esperar e só depois `Dispose`, o ack é feito. O callback também não recebe nenhum `CancellationToken`. |
 | 6.2 | O `UnSubscribeAsync` e o `ResetAsync` usam o canal enquanto um callback pode estar a fazer o ack no mesmo canal: confirmar se há exclusão mútua, como o RabbitMQ pede |
+| 6.3 | `InvalidMessageException` (decidido). Avisar no README que o .NET também lança `UnauthorizedAccessException` ao aceder a ficheiros, e que o callback tem de a apanhar para não perder a mensagem: medido com um ficheiro só de leitura, numa fila sem dead letter |
+| 1.2 | S1994 no ciclo de `HealthReport.cs`, visto só na análise local |
 | 6.3 | S6667 no log do circuito aberto; `MessageId` sempre vazio nos logs |
 | 7 | Teste de integração com uma ligação TLS completa: o broker de testes não tem certificado. Os unitários só confirmam a porta, o nome do servidor e que a ligação começa cifrada |
 
@@ -148,3 +153,4 @@ As alterações ficam por commitar até serem revistas.
 | `01ec3ef` | Teste de integração de um lote que continua depois da mensagem que falhou |
 | `08541d1` | RabbitMQ: a renovação de tokens conta o prazo desde que a ligação começa a abrir |
 | `6764517` | Publisher: configuração verificada no arranque; `Handler<T>` registados um a um; `Transient`; uma só secção; erros do pool de um destino |
+| `b6e9d8a` | Subscriber: `MessageHandler<T>` assíncrono e injetável; `RegisterAsync` cancelável; token no callback; handlers só antes do `RegisterAsync`; README |
