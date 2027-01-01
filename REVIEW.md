@@ -85,6 +85,7 @@ As alterações ficam por commitar até serem revistas.
 | Pausa do subscriber | As mensagens já entregues, mas por começar, voltam à fila com `basic.nack`. Antes ainda eram processadas: 49 com `PrefetchCount` 50. |
 | `PrefetchCount` | Obrigatório. Os 10 por omissão da 6.2 abrandavam em silêncio os callbacks rápidos (565 em vez de 18959 mensagens por segundo), e sem limite o broker entrega 2000 a um só subscriber. |
 | Comportamentos por omissão | Revistos na 7, com medições: o que prejudica em silêncio passa a escolha explícita, ou fica documentado com números e uma saída. Está em `docs/adr/0003`. |
+| Nomes da saúde | `FastHealthReport` e `FastHealthStatus`, para não chocarem com os do ASP.NET Core. As interfaces mantêm o nome. |
 | Ordem das mensagens | Não é garantida, nem faz parte do que a biblioteca oferece. Quem precisar dela tem de a assegurar na aplicação. |
 | Versão do RabbitMQ | 4.3 ou posterior. Antes, cada pausa contava para o limite de entregas. Só está documentado: a biblioteca não verifica a versão. |
 | Cancelamentos no circuito, opção | `CountCancellations`, desligada por omissão, para quem faz timeouts com `CancelAfter`. |
@@ -114,7 +115,6 @@ As alterações ficam por commitar até serem revistas.
 ## Por discutir
 | Inspeção | Tema |
 |---|---|
-| 1.2 | `HealthReport` e `HealthStatus` têm os mesmos nomes que no ASP.NET Core, e não há ligação aos health checks dele |
 | 2.1 | O breaker usa `DateTime.UtcNow`: passar a `TimeProvider`, para não depender do acerto do relógio e para os testes não esperarem (anotado, para mais tarde) |
 
 ## Depois da revisão
@@ -190,3 +190,4 @@ As alterações ficam por commitar até serem revistas.
 | `32356b9` | RabbitSubscriber: ao fechar, não espera duas vezes pelo mesmo callback |
 | `09894b8` | RabbitMQ 4.3 obrigatório; documentadas a ordem, o fecho, a recuperação e as primeiras mensagens |
 | `3ab9d10` | RabbitSubscriber: `PrefetchCount` lido uma só vez, sem `DefaultPrefetchCount` |
+| `e247fc7` | Observability: `FastHealthReport` e `FastHealthStatus` |
