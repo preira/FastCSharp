@@ -49,7 +49,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
             // The answer isn't cancelled, only ignored, since the channel is also used to consume.
             var queue = await current.QueueDeclarePassiveAsync(QConfig.Name!, CancellationToken.None).WaitAsync(HealthTimeout, stopping);
             // When the queue is deleted the consumer is gone, even if the queue is created again.
-            return queue.QueueName == QConfig.Name && (IsPaused || isConsuming);
+            return queue.QueueName == QConfig.Name && (IsPaused || waiting != null || isConsuming);
         }
         catch (Exception e)
         {
@@ -80,6 +80,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
     private static readonly TimeSpan HealthTimeout = TimeSpan.FromSeconds(5);
     // With more, a message may wait for the previous ones longer than the broker allows, 30 minutes by default.
     private const ushort DefaultPrefetchCount = 10;
+    private static readonly TimeSpan MaxRetryAfter = TimeSpan.FromDays(1);
     // Allows only one thread to connect or register at a time.
     private readonly SemaphoreSlim connectionLock = new(1, 1);
     private readonly CancellationTokenSource disposing = new();
@@ -95,6 +96,8 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
     private volatile bool isConsuming;
     // Ends when the messages that were delivered before the consumer was cancelled have been handled.
     private volatile Task handled = Task.CompletedTask;
+    // Set while a resource isn't available. Registering the consumer ends it.
+    private volatile Waiting? waiting;
     private int isRecovering;
     private bool IsLost => consumer != null && consumingChannel != null && !(isConsuming && channel?.IsOpen == true);
 
@@ -233,13 +236,13 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
         }
     }
 
-    private async Task<AsyncEventingBasicConsumer?> RetryRegisterConsumer(OnMessageCallback<T> callback, CancellationToken paused, CancellationToken cancellationToken, bool isOnlyIfLost = false)
+    private async Task<AsyncEventingBasicConsumer?> RetryRegisterConsumer(OnMessageCallback<T> callback, CancellationToken paused, CancellationToken cancellationToken, Func<bool>? isNeeded = null)
     {
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(paused, stopping, cancellationToken);
         AsyncEventingBasicConsumer? registered = null;
         await WithLock(async () =>
         {
-            if (isOnlyIfLost && !IsLost) return;
+            if (isNeeded?.Invoke() == false) return;
             while (!await TryRegisterConsumer(callback, cancellation.Token))
             {
                 await Task.Delay(RetryInterval, cancellation.Token);
@@ -266,7 +269,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
                 // When the connection has just been recovered, the client is still registering the consumer.
                 if (isOpen && wasOpen && IsLost)
                 {
-                    await RetryRegisterConsumer(_callback!, active.Token, CancellationToken.None, isOnlyIfLost: true);
+                    await RetryRegisterConsumer(_callback!, active.Token, CancellationToken.None, () => IsLost);
                     if (logger.IsEnabled(LogLevel.Information))
                     {
                         logger.LogInformation("Consumer '{Tag}' is registered again. Waiting for messages from queue {Queue}.", ConsumerTag, QConfig.Name);
@@ -342,6 +345,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
                                     consumerTag: ConsumerTag,
                                     cancellationToken: CancellationToken.None);
             consumingChannel = channel;
+            waiting = null;
             return true;
         }
         catch (Exception e) when (!cancellation.IsCancellationRequested)
@@ -408,7 +412,12 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
         {
             // Waits for a registration in progress, which now gives up.
             // It may have been resumed meanwhile.
-            await WithLock(() => IsPaused ? StopConsuming() : Task.CompletedTask, stopping);
+            await WithLock(() =>
+            {
+                if (!IsPaused) return Task.CompletedTask;
+                waiting = null;
+                return StopConsuming();
+            }, stopping);
         }
         catch (Exception e) when (stopping.IsCancellationRequested)
         {
@@ -421,6 +430,8 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
 
     private async Task StopConsuming()
     {
+        // It was already stopped.
+        if (consumer == null && consumingChannel == null) return;
         if (channel?.IsOpen == true)
         {
             try
@@ -435,6 +446,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
         }
         // Otherwise the automatic recovery would bring the consumer back. ResetAsync opens another connection.
         consumer = null;
+        consumingChannel = null;
         isConsuming = false;
         connection?.Dispose();
     }
@@ -450,9 +462,19 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
         var redeliveries = Convert.ToInt64(header);
         if (redeliveries > 0 && redeliveries % QConfig.RedeliveriesPerWarning == 0)
         {
-            logger.LogWarning("Message with id: {MessageId} and tag: {Tag} was delivered again {Redeliveries} times from queue '{Queue}'.", 
-                ea.BasicProperties.MessageId, ea.DeliveryTag, redeliveries, QConfig.Name);
+            logger.LogWarning("Message {Tag} of queue '{Queue}' was delivered again {Redeliveries} times.", ea.DeliveryTag, QConfig.Name, redeliveries);
         }
+    }
+
+    private enum Outcome
+    {
+        Processed,
+        /// <summary>It returns to the queue, and counts towards its delivery limit.</summary>
+        Failed,
+        /// <summary>It returns to the queue without counting, because the message isn't to blame.</summary>
+        Returned,
+        /// <summary>It is never delivered again.</summary>
+        Rejected
     }
 
     public AsyncEventHandler<BasicDeliverEventArgs> GetAsyncListener(OnMessageCallback<T> callback)
@@ -463,82 +485,141 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
             var source = (consumer as IAsyncBasicConsumer)?.Channel ?? channel!;
             // It can't be acknowledged, and the broker already delivers it again.
             if (!source.IsOpen) return;
+
+            // Otherwise it was only delivered in advance.
+            var isToProcess = !IsPaused && waiting == null && !stopping.IsCancellationRequested;
+            var outcome = isToProcess ? await Process(ea, callback) : Outcome.Returned;
+            await Settle(source, ea.DeliveryTag, outcome);
+        };
+    }
+
+    private async Task<Outcome> Process(BasicDeliverEventArgs ea, OnMessageCallback<T> callback)
+    {
+        if (logger.IsEnabled(LogLevel.Trace))
+        {
+            logger.LogTrace("Received message {Tag} of queue '{Queue}' in thread {ThreadID}.", ea.DeliveryTag, QConfig.Name, Environment.CurrentManagedThreadId);
+        }
+        WarnAboutRedeliveries(ea);
+
+        try
+        {
+            T? message;
             try
             {
-                if (IsPaused || stopping.IsCancellationRequested)
+                message = JsonSerializer.Deserialize<T>(ea.Body.Span);
+            }
+            catch (JsonException e)
+            {
+                logger.LogError(e, "Message {Tag} of queue '{Queue}' can't be read. " + RejectedForGood, ea.DeliveryTag, QConfig.Name);
+                return Outcome.Rejected;
+            }
+
+            if (await callback(message)) return Outcome.Processed;
+
+            logger.LogWarning("The callback returned false for message {Tag} of queue '{Queue}'. It returns to the queue and counts towards its delivery limit.", ea.DeliveryTag, QConfig.Name);
+            return Outcome.Failed;
+        }
+        catch (Exception e) when (e is InvalidMessageException or UnauthorizedAccessException)
+        {
+            logger.LogError(e, "Message {Tag} of queue '{Queue}' was refused by the callback. " + RejectedForGood, ea.DeliveryTag, QConfig.Name);
+            return Outcome.Rejected;
+        }
+        catch (OperationCanceledException e) when (stopping.IsCancellationRequested)
+        {
+            logger.LogInformation(e, "Message {Tag} returns to queue '{Queue}', without counting as a failure: the subscriber was disposed.", ea.DeliveryTag, QConfig.Name);
+            return Outcome.Returned;
+        }
+        catch (ResourceUnavailableException e)
+        {
+            // Such as an open circuit.
+            await Wait(e, ea.DeliveryTag);
+            return Outcome.Returned;
+        }
+        catch (Exception e)
+        {
+            logger.LogError(e, "Failed to process message {Tag} of queue '{Queue}'. It returns to the queue and counts towards its delivery limit.", ea.DeliveryTag, QConfig.Name);
+            return Outcome.Failed;
+        }
+    }
+
+    private const string RejectedForGood = "It is rejected for good: it goes to the dead letter exchange of the queue or, if there is none, is lost.";
+
+    /// <summary>
+    /// Since RabbitMQ 4.3 a nack doesn't count towards the delivery limit of the queue, and a reject does.
+    /// </summary>
+    private async Task Settle(IChannel source, ulong tag, Outcome outcome)
+    {
+        try
+        {
+            await (outcome switch
+            {
+                Outcome.Processed => source.BasicAckAsync(tag, multiple: false, CancellationToken.None),
+                Outcome.Returned => source.BasicNackAsync(tag, multiple: false, requeue: true, CancellationToken.None),
+                _ => source.BasicRejectAsync(tag, requeue: outcome == Outcome.Failed, CancellationToken.None)
+            });
+        }
+        catch (Exception e)
+        {
+            // Usually, the channel was closed meanwhile.
+            logger.LogWarning(e, "Could not tell the broker the outcome of message {Tag} of queue '{Queue}', which will be delivered again. Outcome: {Outcome}.", tag, QConfig.Name, outcome);
+        }
+    }
+
+    /// <summary>
+    /// A pause that the subscriber decided by itself, and that ends by itself.
+    /// </summary>
+    private sealed record Waiting(string Reason, DateTime Until);
+
+    /// <summary>
+    /// Stops consuming for the time in RetryAfter, which comes from the circuit breaker or from the application. 
+    /// Without it doesn't wait: how many failures justify it, and for how long, isn't for the library to guess. See docs/adr/0001.
+    /// </summary>
+    private async Task Wait(ResourceUnavailableException reason, ulong tag)
+    {
+        var delay = reason.RetryAfter ?? TimeSpan.Zero;
+        if (delay <= TimeSpan.Zero)
+        {
+            logger.LogWarning(reason, "Message {Tag} returns to queue '{Queue}', without counting as a failure: a resource isn't available.", tag, QConfig.Name);
+            return;
+        }
+        if (delay > MaxRetryAfter) delay = MaxRetryAfter;
+        try
+        {
+            await WithLock(async () =>
+            {
+                // Someone else already paused it.
+                if (IsPaused || waiting != null)
                 {
-                    // It was delivered in advance. The message isn't to blame, so this must not count towards the delivery limit.
-                    await source.BasicNackAsync(deliveryTag: ea.DeliveryTag, multiple: false, requeue: true, cancellationToken: CancellationToken.None);
+                    logger.LogWarning(reason, "Message {Tag} returns to queue '{Queue}', without counting as a failure: a resource isn't available.", tag, QConfig.Name);
                     return;
                 }
-                if (logger.IsEnabled(LogLevel.Trace))
-                {
-                    logger.LogTrace(" [Received-Thread:{ThreadID}] Message with delivery tag: {Tag}", Environment.CurrentManagedThreadId, ea.DeliveryTag);
-                }
-                WarnAboutRedeliveries(ea);
+                logger.LogWarning(reason, "Message {Tag} returns to queue '{Queue}', without counting as a failure: a resource isn't available. Consuming again in {Delay}.", tag, QConfig.Name, delay);
+                // Before returning the message, so that it isn't delivered here again.
+                var current = new Waiting(reason.Message, DateTime.UtcNow + delay);
+                waiting = current;
+                await StopConsuming();
+                _ = ResumeAfter(current, delay);
+            }, stopping);
+        }
+        catch (Exception e)
+        {
+            // As expected: the subscriber was disposed.
+            logger.LogDebug(e, "Consumer '{Tag}' wasn't paused.", ConsumerTag);
+        }
+    }
 
-                var body = ea.Body.ToArray();
-
-                T? message;
-                try
-                {
-                    message = JsonSerializer.Deserialize<T>(body);
-                }
-                catch (JsonException e)
-                {
-                    // Deserialization exception is a final exception and removes the message from the queue.
-                    logger.LogError(e, "Discarding unparseable message with id: {MessageId} and tag: {Tag}", ea.BasicProperties.MessageId, ea.DeliveryTag);
-                    await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: false, cancellationToken: CancellationToken.None);
-                    return;
-                }
-
-                var success = await callback(message);
-                if (success)
-                {
-                    if (logger.IsEnabled(LogLevel.Trace))
-                    {
-                        logger.LogTrace(" [Processing] Message with delivery tag: {Tag}", ea.DeliveryTag);
-                    }
-                    await source.BasicAckAsync(deliveryTag: ea.DeliveryTag, multiple: false, cancellationToken: CancellationToken.None);
-                }
-                else
-                {
-                    // Since RabbitMQ 4.3 a nack doesn't count towards the delivery limit of the queue, and a reject does.
-                    if (logger.IsEnabled(LogLevel.Trace))
-                    {
-                        logger.LogTrace(" [Rejecting and requeing] Message with delivery tag: {Tag}", ea.DeliveryTag);
-                    }
-                    await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: true, cancellationToken: CancellationToken.None);
-                }
-            }
-            catch (UnauthorizedAccessException e)
-            {
-                // Unauthorized exception is a final exception and removes the message from the queue hopefully to a DLQ.
-                logger.LogError(e, "Unacking unauthorized message with tag '{Tag}' with requeue set to false. Hope you have DLQ set.", ea.DeliveryTag);
-                await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: false, cancellationToken: CancellationToken.None);
-            }
-            catch (OperationCanceledException e) when (stopping.IsCancellationRequested)
-            {
-                logger.LogInformation(e, "Message with tag: {Tag} returned to queue '{Queue}' without counting as a failure: the subscriber was disposed.", ea.DeliveryTag, QConfig.Name);
-                await source.BasicNackAsync(deliveryTag: ea.DeliveryTag, multiple: false, requeue: true, cancellationToken: CancellationToken.None);
-            }
-            catch (ResourceUnavailableException e)
-            {
-                // Such as an open circuit. The message isn't to blame, so this must not count towards the delivery limit.
-                logger.LogWarning("Message with tag: {Tag} returned to queue '{Queue}' without counting as a failure: {Message}", ea.DeliveryTag, QConfig.Name, e.Message);
-                await source.BasicNackAsync(deliveryTag: ea.DeliveryTag, multiple: false, requeue: true, cancellationToken: CancellationToken.None);
-            }
-            catch (Exception e)
-            {
-                // Any other exception is considered a transient error and the message will be requeued.
-                logger.LogError(e, "Callback error processing message with tag: {Tag}. Message will be requeued until dead letter policy takes action.", ea.DeliveryTag);
-                await source.BasicRejectAsync(deliveryTag: ea.DeliveryTag, requeue: true, cancellationToken: CancellationToken.None);
-            }
-            finally
-            {   
-                logger.LogTrace(" [waiting]");
-            }
-        };
+    private async Task ResumeAfter(Waiting current, TimeSpan delay)
+    {
+        try
+        {
+            await Task.Delay(delay, stopping);
+            await RetryRegisterConsumer(_callback!, active.Token, CancellationToken.None, () => waiting == current);
+        }
+        catch (Exception e)
+        {
+            // As expected: the subscriber was paused or disposed.
+            logger.LogDebug(e, "Consumer '{Tag}' wasn't resumed.", ConsumerTag);
+        }
     }
 
     protected override void Dispose(bool disposing)
@@ -602,9 +683,15 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
     public override async Task<IHealthReport> ReportHealthStatusAsync()
     {
         var status = await IsHealthyAsync() ? HealthStatus.Healthy : HealthStatus.Unhealthy;
+        var pause = (IsPaused, waiting) switch
+        {
+            (true, _) => ". The subscriber is paused.",
+            (_, { } wait) => $". The subscriber is waiting until {wait.Until:u} to try again: {wait.Reason}",
+            _ => ""
+        };
         return new HealthReport(GetType().Name, status)
         {
-            Description = $"RabbitMQ Connection Status: {status}{(IsPaused ? ". The subscriber is paused." : "")}"
+            Description = $"RabbitMQ Connection Status: {status}{pause}"
         };
     }
 }

@@ -9,7 +9,8 @@ The type of the exception tells what to do about it.
 | Exception | Meaning |
 |---|---|
 | `IncorrectInitializationException` | The configuration, or the way that the library is being used, is incorrect |
-| `ResourceUnavailableException` | A resource failed, and not the input: the same input may succeed later. The subscribers return the message to the queue without counting it as a failure |
+| `ResourceUnavailableException` | A resource failed, and not the input: the same input may succeed later. The subscribers return the message to the queue without counting it as a failure. If `RetryAfter` is set, they wait that time before receiving more |
+| `InvalidMessageException` | To be thrown when processing a message that will never be accepted. The subscribers reject it for good, and the circuit breakers ignore it |
 | `PermanentFailureException` | Trying again is useless, until the configuration, the infrastructure or the input is changed |
 
 ## Cryptography

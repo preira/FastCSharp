@@ -1,3 +1,4 @@
+using FastCSharp.Exceptions;
 using FastCSharp.Observability;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -163,6 +164,9 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
         lock (stateLock) closeTimestamp = DateTime.UtcNow;
     }
 
+    private OpenCircuitException NewOpenCircuitException() =>
+        new($"The circuit '{Name}' is open.") { RetryAfter = RemainingBackoff };
+
     public Func<TResult> Wrap<TResult>(Func<TResult> callback)
     {
         return () =>
@@ -171,7 +175,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
             if (call == null)
             {
                 OnRejected();
-                throw new OpenCircuitException();
+                throw NewOpenCircuitException();
             }
             try
             {
@@ -204,7 +208,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
             if (call == null)
             {
                 await OnRejectedAsync();
-                throw new OpenCircuitException();
+                throw NewOpenCircuitException();
             }
             try
             {
@@ -314,8 +318,9 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
                 if (call.Openings != openings) return;
                 // It took too long and was replaced by another probe, which is the one that decides.
                 if (call.Probe != null && call.Probe != probe) return;
-                // Whoever made the call gave up, which says nothing about the resource. If it was the test, the next call is another one.
-                if (IsCancellation(failure)) return;
+                // Whoever made the call gave up, or the input is to blame, which says nothing about the resource. 
+                // If it was the test, the next call is another one.
+                if (IsCancellation(failure) || failure is InvalidMessageException) return;
 
                 isRegistering = true;
                 try

@@ -79,7 +79,8 @@ public interface ISubscriber<T> : IDisposable, IHealthReporter
     public ISubscriber<T> AddMsgHandler(Handler<T> handler);
 
     /// <summary>
-    /// Resumes a subscriber that was paused with UnSubscribeAsync, with the same callback and handlers. 
+    /// Resumes a subscriber that was paused with UnSubscribeAsync, with the same callback and handlers, 
+    /// or that is waiting for a resource after a ResourceUnavailableException, which otherwise resumes by itself. 
     /// It also starts again a subscriber that stopped receiving messages and didn't recover by itself.
     /// RegisterAsync must be called before.
     /// </summary>

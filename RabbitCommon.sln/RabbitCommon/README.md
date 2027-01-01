@@ -104,6 +104,7 @@ FastCSharp.RabbitSubscriber uses this difference:
 |---|---|---|
 | Processing it failed: the callback returned `false` or threw | `basic.reject` | Yes |
 | A resource isn't available: the callback threw a `ResourceUnavailableException`, such as the ones of an open circuit breaker | `basic.nack` | No |
+| It wasn't processed: the subscriber was paused or disposed | `basic.nack` | No |
 | The connection was lost before the message was acknowledged | None | Yes |
 
 * If you have other consumers in the same queues, check which method they use.

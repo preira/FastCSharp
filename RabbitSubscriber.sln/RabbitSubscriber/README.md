@@ -72,13 +72,14 @@ See [FastCSharp.RabbitCommon](https://github.com/preira/FastCSharp/blob/main/Rab
 |---|---|
 | The callback returns `true` | The message is removed from the queue |
 | The callback returns `false`, or throws | The message returns to the queue and counts towards its delivery limit |
-| The callback throws a `ResourceUnavailableException`, including `CircuitException` and `OpenCircuitException` | The message returns to the queue **without** counting towards its delivery limit |
-| The message can't be read, or the callback throws `UnauthorizedAccessException` | The message is rejected for good |
+| The callback throws a `ResourceUnavailableException`, including `CircuitException` and `OpenCircuitException` | The message returns to the queue **without** counting towards its delivery limit, and the subscriber stops consuming for the time in its `RetryAfter`, if it is set, as in an `OpenCircuitException` |
+| The message can't be read, or the callback throws `InvalidMessageException` or `UnauthorizedAccessException` | The message is rejected for good. **.NET also throws `UnauthorizedAccessException` when a file can't be accessed**: catch it there, or the message is lost |
+| The callback succeeds but the message can't be acknowledged, e.g. because the channel was closed | The message is delivered again. A warning tells it |
 | The connection is lost | It is recovered automatically and the subscriber keeps consuming, unless it was unsubscribed |
 | Only the channel is closed, or the queue is deleted | It tries again every 5 seconds, as when starting, unless it was unsubscribed. The health is unhealthy meanwhile |
 | The subscriber is disposed, or the application stops, while the callback is running | It waits for it up to 5 seconds. If the callback is cancelled by its `CancellationToken`, the message returns to the queue **without** counting towards its delivery limit. If it doesn't end in time, the message is delivered again, and counts |
 
-The subscriber doesn't limit the attempts nor waits between them: that is up to the queue. **Set a delivery limit and a dead letter exchange**, as described in [Topology](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#topology).  
+Except when there is a `RetryAfter`, the subscriber doesn't limit the attempts nor waits between them: that is up to the queue. **Set a delivery limit and a dead letter exchange**, as described in [Topology](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#topology).  
 
 A warning is logged every 5 times that a message is delivered again. To change it set `RedeliveriesPerWarning` in the queue to a number lower than its delivery limit, or to 0 to disable it.  
 
@@ -95,6 +96,16 @@ A warning is logged every 5 times that a message is delivered again. To change i
 When the subscriber is paused or disposed, the messages that were delivered in advance return to the queue, without counting towards their delivery limit.  
 
 ## Adding a Circuit Breaker
+**The subscriber has no circuit breaker unless you add one.** Both choices have risks:  
+* **Without it**, while a resource is down the same messages are delivered over and over, about 150 times per second in our test. Those that throw a `ResourceUnavailableException` don't count towards the delivery limit, so it only ends when the resource is back.
+* **With it**, an intermittent failure may stop all the messages, including the ones that don't need that resource. In our test, 10% of failures with a `Threshold` of 0 and a backoff of 5 seconds left 3 messages per second of about 1000. With a `Threshold` of 5 it made no difference.
+
+Choose the settings with the data of your application. See [Should you use one?](https://github.com/preira/FastCSharp/blob/main/CircuitBreaker.sln/CircuitBreaker/README.md#should-you-use-one)  
+
+Without a circuit breaker, the application may also tell how long to wait, e.g. after an HTTP 429:  
+```csharp
+throw new ResourceUnavailableException("The orders API is busy") { RetryAfter = TimeSpan.FromSeconds(10) };
+```
 
 Add the following package to the project:
 ```Console
@@ -104,7 +115,6 @@ dotnet add package FastCSharp.CircuitBreaker
 Add the following configuration to `appsettings.json`.  
 ```json
   "CircuitBreaker": {
-    "Type": "EventDrivenCircuitBreaker",
     "Strategy": { "Type": "FailureThresholdStrategy", "Threshold": 5 },
     "Backoff": { "Type": "FixedBackoff", "Duration": "00:00:05" }
   }
@@ -118,13 +128,10 @@ Replace the code in `Worker.cs` with the one below.
 using FastCSharp.Circuit.Breaker;
 using FastCSharp.Subscriber;
 
-public class Worker(ISubscriber<string> subscriber, IEventDrivenCircuitBreaker circuit, ILogger<Worker> logger) : BackgroundService
+public class Worker(ISubscriber<string> subscriber, ICircuitBreaker circuit, ILogger<Worker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        circuit.OnOpen += async (sender) => await subscriber.UnSubscribeAsync();
-        circuit.OnReset += async (sender) => await subscriber.ResetAsync();
-
         var onMessage = circuit.WrapAsync<bool, string?>((message) =>
         {
             logger.LogInformation("Received {Message}", message);
@@ -134,6 +141,21 @@ public class Worker(ISubscriber<string> subscriber, IEventDrivenCircuitBreaker c
     }
 }
 ```
+
+While the circuit is open the subscriber stops consuming, and resumes by itself at the end of the backoff. You don't need its events. If only some messages need that resource, catch the `OpenCircuitException` and throw a `ResourceUnavailableException` without `RetryAfter`: the others don't wait, but those are delivered over and over.  
+
+#### Choosing the exception
+**If you notice problems by the dead letter queue, a `CircuitException` hides them**: its message never gets there. Both open the circuit, so the choice is yours:  
+
+| The callback throws | Opens the circuit | Counts towards the delivery limit |
+|---|---|---|
+| `CircuitException`, or another `ResourceUnavailableException` | Yes | No: the message waits in the queue as long as it takes |
+| Any other, such as the original `HttpRequestException` | Yes | Yes: after the limit it goes to the dead letter exchange or, if there is none, **is lost** |
+| `InvalidMessageException` | No | It is rejected at once |
+
+While the circuit is open the messages aren't tried, so they don't count in any case.  
+
+If you choose `CircuitException`, notice the problem in another way: the health of the circuit, its `OnOpen` event, the number of messages in the queue, or the warnings in the log. The warning about messages that are delivered again doesn't help, since it uses the same count.  
 
 #### Don't lose messages while the resource is down
 Every time that the circuit tests the resource, a message is delivered and, if the resource is still down, returns to the queue. Throw a `CircuitException` when the resource is to blame, so that a long failure doesn't exhaust the delivery limit of that message:  
@@ -152,7 +174,8 @@ var onMessage = circuit.WrapAsync<bool, Order?>(async (order) =>
 });
 ```
 * Any other exception counts towards the limit, since the message itself may be the cause. With a limit of 20 and a backoff of 5 seconds, that is less than 2 minutes.
-* Don't throw it for errors caused by the message: it would be delivered forever.
+* Don't throw it for errors caused by the message: it would be delivered forever. If the message will never be accepted, throw an `InvalidMessageException`, which the circuit ignores.
+* A timeout of your own, or of `HttpClient`, counts towards the limit like any other exception, since the message may be the cause.
 * Don't return `false` when the resource is to blame. It counts towards the limit, and the circuit breaker takes it as a success, so the circuit doesn't open and the message is delivered again at once. When the limit is exceeded, the message goes to the dead letter exchange or, if there is none, is lost.
 * While the circuit is open the messages aren't processed, so they never count.
 * This needs RabbitMQ 4.3 or later. See [What counts towards the delivery limit](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#what-counts-towards-the-delivery-limit).
@@ -163,7 +186,7 @@ The subscriber can be stopped by calling:
 ```csharp 
 await subscriber.UnSubscribeAsync();
 ```
-This is a useful callback when a circuit breaker is triggered and the ```OnOpen``` event is fired.  
+This is useful to stop a subscriber that doesn't use the circuit breaker itself, when the ```OnOpen``` event is fired.  
 
 The subscriber stays stopped until `ResetAsync` is called, even if it was still waiting for the queue or recovering the connection. In that case, the pending `RegisterAsync` ends.  
 
@@ -171,28 +194,41 @@ The subscriber can be reset by calling:
 ```csharp 
 await subscriber.ResetAsync();
 ```
-This is a useful callback when a circuit breaker is triggered and the ```OnReset``` event is fired.  
+This is useful when the ```OnReset``` event is fired. It also ends the wait for a resource.  
 
 
 Check the FastCSharp.CircuitBreaker package for more information on circuit breakers.  
 
 ## Health
-`ReportHealthStatusAsync` is healthy while the subscriber is consuming, or paused with `UnSubscribeAsync`, which is told in the description. It is unhealthy without a connection, without the queue, or if the broker cancelled the consumer, until the subscriber recovers. It waits 5 seconds at most for the broker.  
+`ReportHealthStatusAsync` is healthy while the subscriber is consuming, paused with `UnSubscribeAsync`, or waiting for a resource, which is told in the description. It is unhealthy without a connection, without the queue, or if the broker cancelled the consumer, until the subscriber recovers. It waits 5 seconds at most for the broker.  
 
 `IsHealthy` does the same but blocks the thread meanwhile.  
 
 ## Migrating to 4.0
+### What counts towards the delivery limit
+**Check this if you count on the dead letter queue to notice problems.** What changes depends on the version of RabbitMQ, which changed `basic.nack` in 4.3:  
+
+| What the callback does | Before, RabbitMQ up to 4.2 | Before, RabbitMQ 4.3 or later | Now, RabbitMQ up to 4.2 | Now, RabbitMQ 4.3 or later |
+|---|---|---|---|---|
+| Throws a `CircuitException` or an `OpenCircuitException` | Counts | Doesn't count | Counts | **Doesn't count** |
+| Fails in any other way | Counts | Doesn't count | Counts | Counts |
+
+So, when you update the library and RabbitMQ, the messages that fail with a `CircuitException` **no longer get to the dead letter queue**. To keep it, throw another exception. See [Choosing the exception](#choosing-the-exception).  
+
+### Other changes
 * `RegisterAsync` accepts a `CancellationToken`, handlers are now `MessageHandler<T>`, and must be added before `RegisterAsync`. See [Migrating FastCSharp.Subscriber](https://github.com/preira/FastCSharp/blob/main/Subscriber.sln/Subscriber/README.md#migrating-to-40).
 * `IsHealthy` is `false` when the subscriber isn't paused and isn't consuming, such as after the queue was deleted.
 * **`PrefetchCount` is 10 by default, instead of unlimited.** Set it to 0 to keep the previous behaviour.
 * The subscriber also recovers when only the channel is closed, or the queue is deleted and created again.
 * Disposing a subscriber waits up to 5 seconds for the message that is being processed, and acknowledges it. Before, it was delivered again.
+* While a circuit is open, the subscriber stops consuming by itself, instead of receiving the same message over and over. Pausing it with the events of the circuit breaker still works, but isn't needed.
+* An `InvalidMessageException` rejects the message for good.
 * Pausing stops at once: the messages that were delivered in advance return to the queue, instead of being processed.
 * Subscribers are only available through dependency injection and there is no factory: replace `new RabbitSubscriberFactory(...)` and `NewSubscriber<T>("QUEUE")` with `services.AddRabbitSubscriber<T>(configuration, "QUEUE")`, and inject `ISubscriber<T>`. The container disposes it.
 * The section `RabbitSubscriberConfig` was replaced with `RabbitConfig`. Move the hosts and credentials to `Connections`, `VirtualHost` to `VHost` in `Subscribers`, and the queues to `Subscribers`.
 * `ChannelMax` was being ignored when set in the configuration and is now applied.
 * The subscriber recovers from a lost connection by itself. If you had a watch dog calling `ResetAsync`, you may remove it, or set `"AutomaticRecoveryEnabled": false` in the connection to keep it in charge.
-* Failed messages return to the queue with `basic.reject` instead of `basic.nack`, which stopped counting towards the delivery limit in RabbitMQ 4.3. Only a `ResourceUnavailableException` still uses `basic.nack`.
+* Failed messages return to the queue with `basic.reject` instead of `basic.nack`, which stopped counting towards the delivery limit in RabbitMQ 4.3. Only a `ResourceUnavailableException` still uses `basic.nack`. See above what changes.
 * A `JsonException` thrown by the callback returns the message to the queue, like any other error. Only a message that can't be read itself is rejected for good.
 * Only quorum queues are supported.
 * `NetworkRecoveryInterval` defaults to the RabbitMQ.Client value, 5 seconds, instead of 10.

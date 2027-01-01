@@ -22,7 +22,14 @@ public class Worker(ISubscriber<Order> subscriber, IOrders orders) : BackgroundS
 ```
 Where the messages come from, such as a queue in RabbitMQ, is only known by the configuration.  
 
-**The callback** tells whether the message was processed. If it returns `false`, or throws, the message is delivered again. What each exception does, and how many times a message is delivered, depends on the broker: see the package that implements it.  
+**The callback** tells whether the message was processed. If it returns `false`, or throws, the message is delivered again. How many times a message is delivered depends on the broker: see the package that implements it. These exceptions, of `FastCSharp.Exceptions`, tell more:  
+
+| Exception | What the subscriber does |
+|---|---|
+| `InvalidMessageException` | Rejects the message for good. Throw it when a message will never be accepted, e.g. because it fails a validation |
+| `UnauthorizedAccessException`, of .NET | The same, for a message that isn't authorized. **.NET also throws it when a file can't be accessed**: catch it there, or the message is lost |
+| `ResourceUnavailableException` | Returns the message without counting it as a failure, and stops receiving messages for the time in `RetryAfter`, if it is set. Throw it when a resource is to blame, and not the message |
+
 * The same message may be delivered more than once, even after being processed. Processing it again must be harmless.
 * It receives `null` if that is what was published.
 * The `CancellationToken` is optional: `subscriber.RegisterAsync(order => ...)` also works. It is cancelled when the subscriber is disposed, such as when the application stops, but not when the subscriber is paused.
@@ -46,6 +53,8 @@ builder.Services.AddSingleton<MessageHandler<Order>>(services =>
 
 ## Pausing
 `UnSubscribeAsync` stops receiving messages, e.g. while a database is down, and `ResetAsync` resumes, with the same callback and handlers. It stays paused until then, even if the connection is lost and recovered.  
+
+After a `ResourceUnavailableException` with a `RetryAfter`, such as the one of an open circuit breaker, the subscriber pauses and resumes by itself. `UnSubscribeAsync` still pauses it until you call `ResetAsync`, and `ResetAsync` resumes at once.  
 
 ## Health
 `ReportHealthStatusAsync` tells whether it is receiving messages, or paused and able to. `IsHealthy` does the same, but blocks the thread meanwhile.  

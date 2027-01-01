@@ -1,3 +1,4 @@
+using FastCSharp.Exceptions;
 using FastCSharp.Observability;
 using Xunit;
 using FastCSharp.Circuit.Breaker;
@@ -622,6 +623,25 @@ public class EventDrivenCircuitBreaker_UnitTest
         Assert.Throws<OperationCanceledException>(() => circuit.Wrap<bool>(() => throw new OperationCanceledException())());
 
         Assert.True(circuit.IsClosed);
+    }
+
+    [Fact]
+    public async Task InvalidMessagesCountNeitherAsFailuresNorAsSuccesses()
+    {
+        var circuit = new CircuitBreaker(
+            new FailuresThresholdBreakerStrategy(1, new FixedBackoff(TimeSpan.FromDays(1)), isShouldOpenImmediately: true));
+        var invalid = circuit.WrapAsync<bool>(() => throw new InvalidMessageException("no lines"));
+
+        Util.ExecuteThrowingCircuitException(circuit, false);
+        await Assert.ThrowsAsync<InvalidMessageException>(() => invalid());
+        Assert.True(circuit.IsClosed);
+        // Otherwise the consecutive failures would start again from 0.
+        Util.ExecuteThrowingCircuitException(circuit, false);
+        Assert.True(circuit.IsOpen);
+
+        circuit.Closing();
+        await Assert.ThrowsAsync<InvalidMessageException>(() => invalid());
+        Assert.True(circuit.IsHalfclosed);
     }
 
     [Fact]

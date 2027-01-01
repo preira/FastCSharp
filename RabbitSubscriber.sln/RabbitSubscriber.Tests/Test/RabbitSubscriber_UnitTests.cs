@@ -653,6 +653,129 @@ public class RabbitSubscriber_UnitTest
         channel.Verify(c => c.BasicRejectAsync(It.IsAny<ulong>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    public static TheoryData<Exception, bool> Refusals => new()
+    {
+        { new InvalidMessageException("no lines"), false },
+        { new UnauthorizedAccessException("not yours"), false },
+        // Of HttpClient, for example: the message may be the cause, and would otherwise be delivered forever.
+        { new TaskCanceledException("timeout", new TimeoutException()), true },
+        { new PermanentFailureException("no exchange"), true },
+    };
+
+    [Theory]
+    [MemberData(nameof(Refusals), DisableDiscoveryEnumeration = true)]
+    public async Task Test_OnlyRefusedMessagesAreRejectedForGood(Exception error, bool isRequeued)
+    {
+        var (connection, channel) = NewConnection();
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        await subscriber.RegisterAsync(_ => Task.FromResult(true));
+        await subscriber.GetAsyncListener(_ => throw error)(channel.Object, Delivery(1));
+        channel.Verify(c => c.BasicRejectAsync(1, isRequeued, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    public abstract class Unreadable;
+
+    [Fact]
+    public async Task Test_ATypeThatCanNotBeReadIsAFailure()
+    {
+        var (connection, channel) = NewConnection();
+        using var subscriber = new RabbitSubscriber<Unreadable>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        await subscriber.RegisterAsync(_ => Task.FromResult(true));
+        await subscriber.GetAsyncListener(_ => Task.FromResult(true))(channel.Object,
+            new("tag", 1, false, "", "", Mock.Of<IReadOnlyBasicProperties>(), "{}"u8.ToArray()));
+        channel.Verify(c => c.BasicRejectAsync(1, true, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Test_AFailedAckIsNotAFailureOfTheCallback()
+    {
+        var logger = new Mock<ILogger>();
+        logger.Setup(l => l.IsEnabled(It.IsAny<LogLevel>())).Returns(true);
+        var factory = new Mock<ILoggerFactory>();
+        factory.Setup(f => f.CreateLogger(It.IsAny<string>())).Returns(logger.Object);
+        var (connection, channel) = NewConnection();
+        channel.Setup(c => c.BasicAckAsync(It.IsAny<ulong>(), It.IsAny<bool>(), It.IsAny<CancellationToken>())).Throws(new IOException("closed"));
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, factory.Object);
+        await subscriber.RegisterAsync(_ => Task.FromResult(true));
+
+        await subscriber.GetAsyncListener(_ => Task.FromResult(true))(channel.Object, Delivery(1));
+
+        channel.Verify(c => c.BasicRejectAsync(It.IsAny<ulong>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+        logger.Verify(l => l.Log(LogLevel.Error, It.IsAny<EventId>(), It.IsAny<It.IsAnyType>(), It.IsAny<Exception?>(), It.IsAny<Func<It.IsAnyType, Exception?, string>>()), Times.Never);
+        logger.Verify(l => l.Log(LogLevel.Warning, It.IsAny<EventId>(), It.Is<It.IsAnyType>((state, _) => $"{state}".Contains("Outcome: Processed")),
+            It.IsAny<IOException>(), It.IsAny<Func<It.IsAnyType, Exception?, string>>()), Times.Once);
+    }
+
+    private static int Registrations(Mock<IChannel> channel) => channel.Invocations.Count(i => i.Method.Name == nameof(IChannel.BasicConsumeAsync));
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    public async Task Test_DoesNotWaitIfNoOneTellsHowLong(int? retryAfter)
+    {
+        var (connection, channel) = NewConnection();
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        await subscriber.RegisterAsync(_ => Task.FromResult(true));
+        var calls = 0;
+        // An intermittent failure must not delay the next messages.
+        var listener = subscriber.GetAsyncListener(_ => ++calls > 1 ? Task.FromResult(true) :
+            throw new ResourceUnavailableException("down") { RetryAfter = retryAfter is { } ms ? TimeSpan.FromMilliseconds(ms) : null });
+
+        await listener(channel.Object, Delivery(1));
+        await listener(channel.Object, Delivery(2));
+        channel.Verify(c => c.BasicNackAsync(1, false, true, It.IsAny<CancellationToken>()), Times.Once);
+        channel.Verify(c => c.BasicAckAsync(2, false, It.IsAny<CancellationToken>()), Times.Once);
+        channel.Verify(c => c.BasicCancelAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Test_StopsConsumingWhileAResourceIsNotAvailable()
+    {
+        var (connection, channel) = NewConnection();
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        await subscriber.RegisterAsync(_ => Task.FromResult(true));
+        var calls = 0;
+        var listener = subscriber.GetAsyncListener(_ =>
+        {
+            calls++;
+            throw new ResourceUnavailableException("the database is down") { RetryAfter = TimeSpan.FromMilliseconds(500) };
+        });
+
+        await listener(channel.Object, Delivery(1));
+        // Already delivered in advance.
+        await listener(channel.Object, Delivery(2));
+        Assert.Equal(1, calls);
+        // Otherwise it would be delivered here again.
+        Assert.Equal([nameof(IChannel.BasicCancelAsync), nameof(IChannel.BasicNackAsync), nameof(IChannel.BasicNackAsync)],
+            channel.Invocations.Select(i => i.Method.Name).Where(n => n is nameof(IChannel.BasicCancelAsync) or nameof(IChannel.BasicNackAsync)));
+        var report = await subscriber.ReportHealthStatusAsync();
+        Assert.Equal(HealthStatus.Healthy, report.Status);
+        Assert.Contains("the database is down", report.Description);
+        Assert.Equal(1, Registrations(channel));
+
+        await Task.Delay(900);
+        Assert.Equal(2, Registrations(channel));
+        Assert.DoesNotContain("waiting", (await subscriber.ReportHealthStatusAsync()).Description);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Test_TheApplicationDecidesWhenToResume(bool isReset)
+    {
+        var (connection, channel) = NewConnection();
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        await subscriber.RegisterAsync(_ => Task.FromResult(true));
+        await subscriber.GetAsyncListener(_ => throw new ResourceUnavailableException("down") { RetryAfter = TimeSpan.FromMilliseconds(500) })(channel.Object, Delivery(1));
+
+        // Resumes at once, or stays paused.
+        await (isReset ? subscriber.ResetAsync() : subscriber.UnSubscribeAsync());
+        Assert.Equal(isReset ? 2 : 1, Registrations(channel));
+        await Task.Delay(900);
+        Assert.Equal(isReset ? 2 : 1, Registrations(channel));
+        Assert.True(subscriber.IsHealthy);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -671,6 +794,8 @@ public class RabbitSubscriber_UnitTest
         await Task.Delay(6000);
         Assert.Equal(isPaused ? 1 : 2, consumers.Count);
         Assert.True(subscriber.IsHealthy);
+        // Otherwise the dispose would wait for it.
+        await consumers[^1].HandleBasicCancelOkAsync("tag");
     }
 
     [Fact]

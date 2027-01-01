@@ -52,7 +52,10 @@ public class Injection_UnitTest
 
         var other = services.GetRequiredService<ICircuitBreaker>();
         Assert.True(other.IsOpen);
-        Assert.Throws<OpenCircuitException>(() => other.Wrap(() => { })());
+        var error = Assert.Throws<OpenCircuitException>(() => other.Wrap(() => { })());
+        // So that a subscriber knows how long to wait.
+        Assert.InRange(error.RetryAfter!.Value, TimeSpan.FromTicks(1), TimeSpan.FromHours(1));
+        Assert.Contains("is open", error.Message);
     }
 
     [Theory]

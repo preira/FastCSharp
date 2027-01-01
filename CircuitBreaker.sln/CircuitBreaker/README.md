@@ -3,6 +3,21 @@ Circuit breaker implements a circuit breaker that releafs the de developer from 
 
 It is a flexible implementation using BreakerStrategies and BackoffStrategies to provide multiple choices when implementing a breaker for your circuit.
 
+## Should you use one?
+No FastCSharp package uses a circuit breaker unless you do, because the library can't tell which failures matter in your application, nor how many are normal. See [why](https://github.com/preira/FastCSharp/blob/main/docs/adr/0001-circuit-breakers-are-chosen-by-the-application.md). **Choose the strategy with your own data**: how often the resource fails when it is healthy, how long its failures last, and how much it costs to try.  
+
+| | Without a circuit breaker | With one |
+|---|---|---|
+| Intermittent failures | Each one costs only its own attempt | With a low `Threshold`, each one may stop everything. In our test, with 10% of failures and a backoff of 5 seconds, a subscriber went from about 1000 messages per second to **3** with a `Threshold` of 0. With 5 it made no difference |
+| The resource is down | It gets all the attempts, which may prevent it from recovering. In a subscriber, the same message is delivered over and over, about 150 times per second in our test | It gets one attempt per backoff |
+| Recovery | Noticed by the next attempt | Noticed only at the end of the backoff |
+| Calls that don't need the resource | Not affected | They fail as well if they use the same circuit. In a subscriber, all the messages wait |
+| Noticing the failure | By the errors of each call | By the health, `OnOpen` and the log. The calls that aren't made don't leave errors of the resource |
+
+* The failures that count are the **consecutive** ones of everyone who shares the circuit. With many calls at the same time, one success among them starts again from 0.
+* Use one circuit for each resource. Otherwise one that is down stops the calls to the others.
+* To compare, set `"Enabled": false`: the code doesn't change.
+
 ## Usage
 Describe the circuit breaker in `appsettings.json`:  
 ```json
@@ -36,9 +51,12 @@ Any exception thrown by the wrapped code counts as a failure and is rethrown, an
 
 * Returning `false` is a normal completion, so it counts as a success. If the resource is to blame, throw a `CircuitException` instead.
 * A cancelled call, which throws an `OperationCanceledException`, counts neither as a failure nor as a success: whoever made the call gave up, and the resource may be fine.
+* An `InvalidMessageException`, of `FastCSharp.Exceptions`, counts neither as a failure nor as a success: the message is to blame, and not the resource.
 * A timeout of `HttpClient` counts as a failure, since its exception has a `TimeoutException` inside. If you make your own timeout with `CancelAfter`, it looks like any other cancellation: catch it and throw a `CircuitException`.
 
-Throw a `CircuitException` when the protected resource fails. Like `OpenCircuitException`, it is a `ResourceUnavailableException`, which tells FastCSharp.RabbitSubscriber that the message isn't to blame.  
+Throw a `CircuitException` when the protected resource fails. Like `OpenCircuitException`, it is a `ResourceUnavailableException`, which tells FastCSharp.RabbitSubscriber that the message isn't to blame, so it **doesn't count towards the delivery limit** of the queue. Any other exception also opens the circuit, and does count. See [Choosing the exception](https://github.com/preira/FastCSharp/blob/main/RabbitSubscriber.sln/RabbitSubscriber/README.md#choosing-the-exception).  
+
+The `RetryAfter` of an `OpenCircuitException` is what remains of the backoff. The subscribers of FastCSharp stop receiving messages until then, by themselves, so you don't need to pause them with the events.  
 
 A circuit breaker is a singleton: everyone who injects it shares the same circuit. Register one for each resource you want to protect, giving the name of its configuration section, and choose it with that name:  
 ```csharp
@@ -208,6 +226,7 @@ builder.Services.AddCircuitBreaker(builder.Configuration);
 circuit.OnOpen += async _ => await subscriber.UnSubscribeAsync();
 circuit.OnReset += async _ => await subscriber.ResetAsync();
 ```
+This example pauses a subscriber that doesn't use the circuit itself. The ones that do already wait.  
 * They are called in the order of the changes, but the circuit breaker doesn't wait for them to end. A slow one, such as a subscriber waiting for its queue, doesn't delay the others.
 * `OnReset` may be called before the listeners of `OnOpen` end, if they take longer than the backoff. The subscribers of FastCSharp handle it: the last call wins. If yours can't overlap, synchronize them.
 * If one fails, the error is logged, and neither the other listeners nor the circuit are affected.
@@ -349,6 +368,8 @@ sequenceDiagram
 ```
 
 ## Migrating to 4.0
+* An `InvalidMessageException`, which is new, doesn't count as a failure.
+* `CircuitException` and `OpenCircuitException` are a `ResourceUnavailableException`. **In a subscriber, they no longer count towards the delivery limit of the queue.** See [Migrating FastCSharp.RabbitSubscriber](https://github.com/preira/FastCSharp/blob/main/RabbitSubscriber.sln/RabbitSubscriber/README.md#migrating-to-40).
 * `WrapAsync` of a `BlockingCircuitBreaker` no longer blocks the thread while the circuit is open, so it returns at once: await its result. It also waits while the resource is being tested, instead of failing.
 * Unknown settings in the configuration throw an exception, including any comment written as a setting. They used to be ignored.
 * An unknown `Type` of circuit breaker throws an exception. It used to be replaced by a `CircuitBreaker`.

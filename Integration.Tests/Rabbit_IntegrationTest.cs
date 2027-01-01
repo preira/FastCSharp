@@ -869,6 +869,60 @@ public class Rabbit_IntegrationTest
         Assert.DoesNotContain(warnings.Messages, m => m.Contains("unexpectedly closed") || m.Contains("close-"));
     }
 
+    [IntegrationTheory]
+    [InlineData("waitcircuit", true)]
+    [InlineData("waitresource", false)]
+    public async Task ASubscriberWaitsForTheResourceByItself(string name, bool hasCircuit)
+    {
+        await Broker.DeclareAsync(name);
+        var configuration = Broker.Configuration(name, extra: """
+            , "CircuitBreaker": { "Strategy": { "Threshold": 0 }, "Backoff": { "Type": "FixedBackoff", "Duration": "00:00:02" } }
+            """);
+        var collection = new ServiceCollection();
+        collection.AddLogging();
+        collection.AddRabbitPublisher<Order>(configuration);
+        collection.AddRabbitSubscriber<Order>(configuration, "SALES_Q");
+        collection.AddCircuitBreaker(configuration);
+        await using var services = collection.BuildServiceProvider();
+        int deliveries = 0;
+        var isWorking = false;
+        OnMessageCallback<Order> process = _ => Volatile.Read(ref isWorking) ? Task.FromResult(true) : throw new ResourceUnavailableException("resource is down")
+        {
+            // Without a circuit, it is up to the application.
+            RetryAfter = hasCircuit ? null : TimeSpan.FromSeconds(1)
+        };
+        var wrapped = services.GetRequiredService<ICircuitBreaker>().WrapAsync<bool, Order?>(order => process(order));
+        await services.GetRequiredService<ISubscriber<Order>>().RegisterAsync(order =>
+        {
+            Interlocked.Increment(ref deliveries);
+            return hasCircuit ? wrapped(order) : process(order);
+        });
+
+        Assert.True(await Publish(services, "SALES", 1));
+        await Task.Delay(5000);
+        // Without waiting there were about 150 each second.
+        Assert.InRange(deliveries, 2, 10);
+        Volatile.Write(ref isWorking, true);
+        await Broker.Eventually(async () => await Broker.MessagesAsync(name) == 0, "the message is processed");
+    }
+
+    [IntegrationFact]
+    public async Task AnInvalidMessageIsDeliveredOnlyOnce()
+    {
+        await Broker.DeclareAsync("invalid");
+        await using var services = Services(Broker.Configuration("invalid"));
+        ConcurrentQueue<int> received = new();
+        await services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q").RegisterAsync(order =>
+        {
+            received.Enqueue(order!.Id);
+            return order.Id == 1 ? throw new InvalidMessageException("no lines") : Task.FromResult(true);
+        });
+        Assert.True(await Publish(services, "SALES", 1));
+        Assert.True(await Publish(services, "SALES", 2));
+        await Broker.Eventually(async () => received.Contains(2) && await Broker.MessagesAsync("invalid") == 0, "the queue is empty");
+        Assert.Equal([1, 2], received);
+    }
+
     [IntegrationFact]
     public async Task CircuitBreakerPausesAndResumesTheSubscriber()
     {
