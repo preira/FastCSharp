@@ -60,6 +60,8 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
         _consumerTag = Guid.NewGuid().ToString();
     }
 
+    // No limit. The configuration requires a value, so it only applies to a queue that wasn't validated.
+    private const ushort DefaultPrefetchCount = 0;
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan HealthTimeout = TimeSpan.FromSeconds(5);
@@ -327,8 +329,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
             await channel!.QueueDeclarePassiveAsync(queue: QConfig.Name!, CancellationToken.None);
 
             // BasicQos configuration setting from config read.
-            // The configuration rejects a queue without it.
-            await channel.BasicQosAsync(prefetchSize: 0, QConfig.PrefetchCount ?? 0, global: false, CancellationToken.None);
+            await channel.BasicQosAsync(prefetchSize: 0, QConfig.PrefetchCount ?? DefaultPrefetchCount, global: false, CancellationToken.None);
 
             // It may have been paused meanwhile.
             cancellation.ThrowIfCancellationRequested();
