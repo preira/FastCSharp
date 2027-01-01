@@ -30,9 +30,9 @@ internal sealed class PoolPeriod : IPoolStats
 
     public PoolPeriod Copy() => new(this);
 
-    public void Add(PoolEvent poolEvent, int size, DateTime now)
+    public void Add(PoolEvent poolEvent, int count, int size, DateTime now)
     {
-        counts[(int)poolEvent]++;
+        counts[(int)poolEvent] += count;
         minSize = Math.Min(minSize, size);
         maxSize = Math.Max(maxSize, size);
         lastEvent = now;

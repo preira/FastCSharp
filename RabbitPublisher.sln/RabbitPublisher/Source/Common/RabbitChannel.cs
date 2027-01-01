@@ -1,3 +1,4 @@
+using FastCSharp.Exceptions;
 using FastCSharp.Pool;
 using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
@@ -5,6 +6,11 @@ using RabbitMQ.Client;
 
 namespace FastCSharp.RabbitPublisher.Common;
 
+/// <summary>
+/// A channel lent by <see cref="IRabbitConnectionPool"/>. It must not be shared: RabbitMQ requires that only one task uses it at a time, 
+/// and the pool can't notice when several do, if they have the same owner. Borrow one for each task, and wait for everything 
+/// that was published before returning it.
+/// </summary>
 public interface IRabbitChannel : IAsyncDisposable
 {
     /// <summary>
@@ -21,12 +27,10 @@ public interface IRabbitChannel : IAsyncDisposable
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Returns the next publish sequence number for the given owner.
+    /// Set it before returning the channel if a message wasn't confirmed, e.g. because of a timeout, a cancellation or a lost connection. 
+    /// The channel is then closed instead of lent again. Otherwise the next owner could get an error that isn't about its messages.
+    /// It isn't necessary when the broker refused the message (<see cref="RabbitMQ.Client.Exceptions.PublishException"/>).
     /// </summary>
-    /// <param name="owner"></param>
-    /// <returns></returns>
-    public Task<ulong?> NextPublishSeqNoAsync(object owner);
-
     public bool IsStalled { get; set;  }
 }
 
@@ -56,6 +60,8 @@ internal sealed class RabbitChannel : Individual<IChannel>, IRabbitChannel
         var connection = await connections.ReserveAsync();
         try
         {
+            // It would wait for an answer until the broker accepts messages again.
+            connection.ThrowIfBlocked();
             var channel = await (await connection.Opening).CreateChannelAsync(
                 new CreateChannelOptions(publisherConfirmationsEnabled: true, publisherConfirmationTrackingEnabled: true));
             return new RabbitChannel(channel, connection, connections, logger);
@@ -68,15 +74,27 @@ internal sealed class RabbitChannel : Individual<IChannel>, IRabbitChannel
     }
 
     public bool IsConnected => connection.IsOpen;
+
+    /// <summary>
+    /// What is sent while the broker doesn't accept messages is only published when it does, maybe long after the publisher gave up.
+    /// </summary>
+    public void ThrowIfBlocked() => connection.ThrowIfBlocked();
+
     internal long ConnectionNumber => connection.Number;
 
     /// <summary>
     /// A channel that is in use when its connection isn't needed anymore works until it is returned. Then it is closed.
+    /// One that the broker closed never works again. But if it was closed with the connection, it recovers with it.
     /// </summary>
     public override bool IsStalled
     {
-        get => base.IsStalled || connection.IsDraining || connection.IsLost;
-        set => base.IsStalled = value;
+        get => base.IsStalled || connection.IsDraining || connection.IsLost || (connection.IsOpen && value.CloseReason != null);
+        set
+        {
+            base.IsStalled = value;
+            // It may have failed because a destination was deleted. Not when closing, which is in the background: the next request must check it.
+            if (value) connection.Destinations.Clear();
+        }
     }
 
     /// <summary>
@@ -89,22 +107,28 @@ internal sealed class RabbitChannel : Individual<IChannel>, IRabbitChannel
     /// <summary>
     /// Chooses where to publish to. Checks that it exists, once per connection.
     /// </summary>
-    public async Task SetDestinationAsync(object owner, string exchange, string? queue, string? key, TimeSpan timeout)
+    public async Task SetDestinationAsync(object owner, string exchange, string? queue, string? key, TimeSpan timeout, CancellationToken cancellationToken)
     {
         var channel = GetValue(owner);
+        // Usually because the connection was lost. Failing before sending tells that nothing was published. 
+        // Whatever the reason was, it isn't about this message, so it can't be a permanent error.
+        if (channel.CloseReason is { } reason) throw new ResourceUnavailableException($"The channel was closed before it was used: {reason.ReplyText}");
         exchangeName = exchange;
         routingKey = queue ?? key ?? "";
         if (string.IsNullOrWhiteSpace(queue)) queue = null;
         isQueueExpected = queue != null;
         if (connection.Destinations.ContainsKey((exchange, queue))) return;
 
-        using var cancellation = new CancellationTokenSource(timeout);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cancellation.CancelAfter(timeout);
         try
         {
+            // Only once per connection: checking for each message wouldn't guarantee more, since they may be deleted just after it.
+            // Later, the broker tells if the exchange doesn't exist, or if a message that is mandatory reaches no queue.
             await channel.ExchangeDeclarePassiveAsync(exchange, cancellation.Token);
             if (queue != null) await channel.QueueDeclarePassiveAsync(queue, cancellation.Token);
         }
-        catch (OperationCanceledException e) when (cancellation.IsCancellationRequested)
+        catch (OperationCanceledException e) when (cancellation.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             throw new TimeoutException($"The broker did not confirm that the exchange '{exchange}' exists within {timeout.TotalMilliseconds} ms.", e);
         }
@@ -123,20 +147,16 @@ internal sealed class RabbitChannel : Individual<IChannel>, IRabbitChannel
             mandatory: isQueueExpected, 
             // Quorum queues always store the messages on disk, but a queue is only a quorum queue if declared as such.
             // One for each message: the client writes the headers of the message in it, such as the ones used for tracing.
-            new BasicProperties { Persistent = true }, 
+            // The publisher always writes JSON.
+            new BasicProperties { Persistent = true, ContentType = "application/json" }, 
             body, 
             cancellationToken);
-
-    /// <inheritdoc/>
-    public async Task<ulong?> NextPublishSeqNoAsync(object owner) => await GetValue(owner)!.GetNextPublishSequenceNumberAsync();
 
     /// <summary>
     /// Closes the channel and, if it is the last one of a connection that isn't needed anymore, the connection.
     /// </summary>
     protected override async ValueTask CloseValueAsync()
     {
-        // It may have failed because a destination was deleted.
-        if (base.IsStalled) connection.Destinations.Clear();
         try
         {
             await value.DisposeAsync().AsTask().WaitAsync(CloseTimeout);

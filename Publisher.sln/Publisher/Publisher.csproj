@@ -7,7 +7,7 @@
     <PackageId>FastCSharp.Publisher</PackageId>
     <version>4.0.0</version>
 
-    <Author>João Pereira</Author>
+    <Authors>João Pereira</Authors>
     <AssemblyName>FastCSharp.Publisher</AssemblyName>
   
     <Description>Package containing Message Queue Publisher SDK.</Description>
@@ -17,10 +17,11 @@
       <![CDATA[Copyright © FastCSharp 2023]]>
     </Copyright>
 
-    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/Publisher</ProjectUrl>
+    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/Publisher.sln/Publisher</ProjectUrl>
 
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageReleaseNotes>https://github.com/preira/FastCSharp/blob/main/CHANGELOG.md</PackageReleaseNotes>
 
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -33,7 +34,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\Pool.sln\Pool\Pool.csproj" />
+    <ProjectReference Include="..\..\Common.sln\Common\Common.csproj" />
     <ProjectReference Include="..\..\Observability.sln\Observability\Observability.csproj" />
   </ItemGroup>
 </Project>

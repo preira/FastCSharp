@@ -7,20 +7,21 @@
     <PackageId>FastCSharp.Pool</PackageId>
     <version>3.0.0</version>
 
-    <Author>João Pereira</Author>
+    <Authors>João Pereira</Authors>
     <AssemblyName>FastCSharp.Pool</AssemblyName>
 
-    <Description>Package containing Message Queue Publisher SDK.</Description>
-    <PackageTags>FastCSharp Pool SDK</PackageTags>
+    <Description>Asynchronous object pool that creates, lends, checks and closes expensive objects, such as connections.</Description>
+    <PackageTags>FastCSharp Pool ObjectPool Async</PackageTags>
 
    <Copyright>
       <![CDATA[Copyright © FastCSharp 2023]]>
     </Copyright>
 
-    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/Pool</ProjectUrl>
+    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/Pool.sln/Pool</ProjectUrl>
 
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageReleaseNotes>https://github.com/preira/FastCSharp/blob/main/CHANGELOG.md</PackageReleaseNotes>
 
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>

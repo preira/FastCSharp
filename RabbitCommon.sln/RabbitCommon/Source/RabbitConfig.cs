@@ -11,6 +11,9 @@ namespace FastCSharp.RabbitCommon;
 /// </summary>
 public class RabbitConfig
 {
+    internal const string DurationFormat = "Write the durations as hh:mm:ss, e.g. 00:00:05 for 5 seconds.";
+    private static readonly TimeSpan MaxInterval = TimeSpan.FromHours(1);
+
     public Dictionary<string, RabbitConnectionConfig> Connections { get; set; } = new();
     public List<RabbitPublisherConfig> Publishers { get; set; } = new();
     public List<RabbitSubscriberConfig> Subscribers { get; set; } = new();
@@ -22,28 +25,56 @@ public class RabbitConfig
     {
         foreach (var (name, connection) in Connections)
         {
-            Ensure(connection.HostName != null || connection.Hosts?.Count > 0, $"Connection '{name}' has no HostName nor Hosts.");
+            Ensure(!string.IsNullOrWhiteSpace(connection.HostName) || connection.Hosts?.Count > 0, $"Connection '{name}' has no HostName nor Hosts.");
             Ensure(connection.Credential == null || (connection.UserName == null && connection.Password == null), 
                 $"Connection '{name}' must have either a Credential or a UserName and Password, not both.");
+            Ensure((connection.UserName == null) == (connection.Password == null), 
+                $"Connection '{name}' must have both a UserName and a Password. If the password comes from another source, such as an environment variable, it is missing there.");
+            Ensure(connection.Heartbeat == null || (connection.Heartbeat >= TimeSpan.Zero && connection.Heartbeat <= MaxInterval),
+                $"The Heartbeat '{connection.Heartbeat}' of the connection '{name}' must be from 0, which leaves it up to the broker, to 1 hour. {DurationFormat}");
+            Ensure(connection.NetworkRecoveryInterval == null || (connection.NetworkRecoveryInterval > TimeSpan.Zero && connection.NetworkRecoveryInterval <= MaxInterval),
+                $"The NetworkRecoveryInterval '{connection.NetworkRecoveryInterval}' of the connection '{name}' must be positive and up to 1 hour. {DurationFormat}");
         }
 
-        foreach (var client in Publishers.Concat<RabbitClientConfig>(Subscribers))
+        foreach (var connection in Publishers.Concat<RabbitClientConfig>(Subscribers).Select(client => client.Connection))
         {
-            Ensure(client.Connection != null && Connections.ContainsKey(client.Connection), 
-                $"There is a publisher or subscriber using the connection '{client.Connection}', which is not in Connections.");
+            Ensure(connection != null && Connections.ContainsKey(connection), 
+                $"There is a publisher or subscriber using the connection '{connection}', which is not in Connections.");
         }
 
+        foreach (var publisher in Publishers)
+        {
+            var keys = string.Join(", ", publisher.Keys);
+            Ensure(publisher.Timeout > TimeSpan.Zero && publisher.Timeout.TotalMilliseconds < int.MaxValue,
+                $"The Timeout '{publisher.Timeout}' of the publisher of '{keys}' must be positive and less than 24 days. {DurationFormat}");
+        }
+
+        var destinations = Publishers.SelectMany(p => p.Destinations).ToList();
+        ValidateNames("Destination", destinations.Select(d => (d.Key, d.Value?.Exchange)), nameof(DestinationConfig.Exchange));
+        foreach (var (key, destination) in destinations)
+        {
+            Ensure(destination.RoutingKey == null || destination.Queue == null, $"Destination '{key}' must have either a RoutingKey or a Queue, not both.");
+            Ensure(destination.Queue == null || !string.IsNullOrWhiteSpace(destination.Queue), $"The Queue of the destination '{key}' is empty.");
+        }
+#pragma warning disable CS0618 // It is obsolete, but still accepted.
         ValidateNames("Exchange", Publishers.SelectMany(p => p.Exchanges).Select(e => (e.Key, e.Value?.Name)));
+#pragma warning restore CS0618
         ValidateNames("Queue", Subscribers.SelectMany(s => s.Queues).Select(q => (q.Key, q.Value?.Name)));
+        foreach (var (key, queue) in Subscribers.SelectMany(s => s.Queues))
+        {
+            // Any default would be wrong for someone, and they wouldn't notice. See docs/adr/0003.
+            Ensure(queue.PrefetchCount != null, $"Queue '{key}' has no PrefetchCount, which is how many messages the broker delivers in advance. " +
+                "Use 1 if they take long to process, more if they are fast or the broker is far, or 0 for no limit, which was the default before version 3.");
+        }
         return this;
     }
 
-    private static void ValidateNames(string kind, IEnumerable<(string Key, string? Name)> items)
+    private static void ValidateNames(string kind, IEnumerable<(string Key, string? Name)> items, string setting = "Name")
     {
         HashSet<string> keys = new();
         foreach (var (key, name) in items)
         {
-            Ensure(!string.IsNullOrWhiteSpace(name), $"{kind} '{key}' has no Name.");
+            Ensure(!string.IsNullOrWhiteSpace(name), $"{kind} '{key}' has no {setting}.");
             Ensure(keys.Add(key), $"{kind} '{key}' is declared more than once. The key must be unique, even across connections and virtual hosts.");
         }
     }
@@ -68,6 +99,13 @@ public class RabbitConnectionConfig
     /// </summary>
     public IList<AmqpTcpEndpoint>? Hosts { get; set; }
 
+    /// <summary>
+    /// To use TLS, for HostName and for the Hosts that don't have their own. The default port becomes 5671, 
+    /// and the certificate of the server must be valid for the ServerName, by default the name of the host.
+    /// </summary>
+    /// <seealso href="https://www.rabbitmq.com/docs/ssl"/>
+    public SslOption? Ssl { get; set; }
+
     public string? UserName { get; set; }
     public string? Password { get; set; }
     /// <summary>
@@ -76,13 +114,23 @@ public class RabbitConnectionConfig
     /// </summary>
     public string? Credential { get; set; }
 
+    /// <summary>
+    /// How long without news from the broker until the connection is considered lost, 60 seconds by default. 
+    /// The lowest between this and the one of the broker applies. With 0, it is the one of the broker.
+    /// </summary>
     /// <seealso href="https://www.rabbitmq.com/heartbeats.html"/>
     public TimeSpan? Heartbeat { get; set; }
+    /// <summary>
+    /// How long to wait between attempts to recover a lost connection, 5 seconds by default.
+    /// </summary>
     public TimeSpan? NetworkRecoveryInterval { get; set; }
     /// <summary>
     /// Whether publishers and subscribers recover by themselves when the connection is lost. Enabled by default.
     /// </summary>
     public bool AutomaticRecoveryEnabled { get; set; } = true;
+    /// <summary>
+    /// The maximum number of channels in each connection, 0 if unlimited. It also limits the MaxChannels of the publishers.
+    /// </summary>
     /// <seealso href="https://www.rabbitmq.com/channels.html"/>
     public ushort? ChannelMax { get; set; }
 }
@@ -111,7 +159,38 @@ public class RabbitPublisherConfig : RabbitClientConfig
     /// </summary>
     public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(10);
     public RabbitPoolConfig? Pool { get; set; }
+    /// <summary>
+    /// Where to publish to. The application chooses one by its key, without knowing what it is.
+    /// </summary>
+    public Dictionary<string, DestinationConfig> Destinations { get; set; } = new();
+    [Obsolete("Use Destinations. See the README of FastCSharp.RabbitPublisher.")]
     public Dictionary<string, ExchangeConfig> Exchanges { get; set; } = new();
+
+    /// <summary>
+    /// The keys of its destinations and exchanges.
+    /// </summary>
+#pragma warning disable CS0618 // They are obsolete, but still accepted.
+    internal IEnumerable<string> Keys => Destinations.Keys.Concat(Exchanges.Keys).Distinct();
+#pragma warning restore CS0618
+}
+
+/// <summary>
+/// An exchange, optionally with a routing key or a queue.
+/// </summary>
+public class DestinationConfig
+{
+    /// <summary>
+    /// The name of the exchange.
+    /// </summary>
+    public string? Exchange { get; set; }
+    /// <summary>
+    /// Who receives the message is up to the topology, and may be no one.
+    /// </summary>
+    public string? RoutingKey { get; set; }
+    /// <summary>
+    /// The name of the queue, which is also the routing key. Publishing fails if the message doesn't reach any queue.
+    /// </summary>
+    public string? Queue { get; set; }
 }
 
 /// <summary>
@@ -119,6 +198,8 @@ public class RabbitPublisherConfig : RabbitClientConfig
 /// </summary>
 public class RabbitPoolConfig : PoolConfig
 {
+    public const int DefaultMaxChannels = 10;
+
     /// <summary>
     /// How many channels each connection may have, 10 by default. Another connection is only opened when the others reach it.
     /// Each channel publishes one message, or one batch, at a time.
@@ -129,6 +210,10 @@ public class RabbitPoolConfig : PoolConfig
 public class ExchangeConfig
 {
     public string? Name { get; set; }
+    /// <summary>
+    /// It isn't used: the type of an exchange is up to the topology. Accepted so that the existing configurations remain valid.
+    /// </summary>
+    [Obsolete("It isn't used. The type of an exchange is up to the topology.")]
     public string? Type { get; set; }
     public IDictionary<string, string?>? Queues { get; set; }
     public IList<string>? RoutingKeys { get; set; }
@@ -144,15 +229,11 @@ public class QueueConfig
     public string? Name { get; set; }
 
     /// <summary>
-    /// The maximum number of messages that the server will deliver, 0 if unlimited.
+    /// The maximum number of messages that the server delivers in advance, before the previous ones are acknowledged. 
+    /// Required. 0 to leave it to the server.
     /// </summary>
     /// <seealso href="https://www.rabbitmq.com/consumer-prefetch.html"/>
     public ushort? PrefetchCount { get; set; }
-
-    /// <summary>
-    /// Prefetch window in octets. May be set to zero, meaning "no specific limit".
-    /// </summary>
-    public ushort? PrefetchSize { get; set; }
 
     /// <summary>
     /// Logs a warning every time a message is delivered again this number of times, 0 to disable. 
@@ -160,6 +241,11 @@ public class QueueConfig
     /// </summary>
     /// <seealso href="https://www.rabbitmq.com/docs/quorum-queues#poison-message-handling"/>
     public int RedeliveriesPerWarning { get; set; } = 5;
+
+    /// <summary>
+    /// The name of a registered circuit breaker, which wraps the callback. By default there is none, and the callback may also be wrapped by the code.
+    /// </summary>
+    public string? CircuitBreaker { get; set; }
 
     public IConfigurationSection? Options { get; set; }
 }

@@ -3,5 +3,8 @@ namespace FastCSharp.Pool;
 internal interface IReturnable<T>
 where T : class, IDisposable
 {
-    Task<bool> ReturnAsync(Individual<T> individual);
+    /// <summary>
+    /// Takes the individual back, to be lent again or closed.
+    /// </summary>
+    Task ReturnAsync(Individual<T> individual);
 }

@@ -7,7 +7,7 @@
     <PackageId>FastCSharp.Subscriber</PackageId>
     <version>4.0.0</version>
 
-    <Author>João Pereira</Author>
+    <Authors>João Pereira</Authors>
     <AssemblyName>FastCSharp.Subscriber</AssemblyName>
 
     <Description>Package containing Message Queue Subscriber SDK.</Description>
@@ -17,10 +17,11 @@
       <![CDATA[Copyright © FastCSharp 2023]]>
     </Copyright>
 
-    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/Subscriber</ProjectUrl>
+    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/Subscriber.sln/Subscriber</ProjectUrl>
 
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageReleaseNotes>https://github.com/preira/FastCSharp/blob/main/CHANGELOG.md</PackageReleaseNotes>
     
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -34,6 +35,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\Observability.sln\Observability\Observability.csproj" />
+    <ProjectReference Include="..\..\CircuitBreaker.sln\CircuitBreaker\CircuitBreaker.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -7,7 +7,7 @@
     <PackageId>FastCSharp.RabbitSubscriber</PackageId>
     <version>4.0.0</version>
 
-    <Author>João Pereira</Author>
+    <Authors>João Pereira</Authors>
     <AssemblyName>FastCSharp.RabbitSubscriber</AssemblyName>
 
     <Description>Package containing RabbitMQ simplified Subscriber.</Description>
@@ -17,10 +17,11 @@
       <![CDATA[Copyright © FastCSharp 2023]]>
     </Copyright>
 
-    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/RabbitSubscriber</ProjectUrl>
+    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/RabbitSubscriber.sln/RabbitSubscriber</ProjectUrl>
 
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageReleaseNotes>https://github.com/preira/FastCSharp/blob/main/CHANGELOG.md</PackageReleaseNotes>
 
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>

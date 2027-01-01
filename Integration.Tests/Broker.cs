@@ -37,12 +37,14 @@ public sealed class LogCollector : ILoggerProvider, ILogger
 {
     public ConcurrentQueue<string> Warnings { get; } = new();
     public ConcurrentQueue<string> Information { get; } = new();
+    public ConcurrentQueue<string> Errors { get; } = new();
     public ILogger CreateLogger(string categoryName) => this;
     public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-    public bool IsEnabled(LogLevel logLevel) => logLevel is LogLevel.Warning or LogLevel.Information;
+    public bool IsEnabled(LogLevel logLevel) => logLevel is LogLevel.Error or LogLevel.Warning or LogLevel.Information;
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
     {
-        if (IsEnabled(logLevel)) (logLevel == LogLevel.Warning ? Warnings : Information).Enqueue(formatter(state, exception));
+        if (logLevel == LogLevel.Error) Errors.Enqueue($"{DateTime.UtcNow:HH:mm:ss.fff} {formatter(state, exception)} {exception}");
+        else if (IsEnabled(logLevel)) (logLevel == LogLevel.Warning ? Warnings : Information).Enqueue(formatter(state, exception));
     }
     public void Dispose() { /* nothing to dispose */ }
 }
@@ -91,6 +93,15 @@ public static class Broker
         await Send(HttpMethod.Post, $"bindings/{Sales}/e/{name}.ex/q/{name}.twin", new { routing_key = $"{name}.q" });
     }
 
+    /// <summary>
+    /// Creates a queue that refuses all the messages, and is the only one that gets the ones with the routing key "nobody".
+    /// </summary>
+    public static async Task DeclareFullQueueAsync(string name)
+    {
+        await Send(HttpMethod.Put, $"queues/{Sales}/{name}.full", new { durable = true, arguments = new Dictionary<string, object> { ["x-max-length"] = 0, ["x-overflow"] = "reject-publish" } });
+        await Send(HttpMethod.Post, $"bindings/{Sales}/e/{name}.ex/q/{name}.full", new { routing_key = "nobody" });
+    }
+
     public static Task DeleteTwinQueueAsync(string name) => Send(HttpMethod.Delete, $"queues/{Sales}/{name}.twin");
 
     public static Task DeleteQueueAsync(string name) => Send(HttpMethod.Delete, $"queues/{Sales}/{name}.q");
@@ -107,8 +118,17 @@ public static class Broker
         return vhost;
     }
 
-    public static Task PublishRawAsync(string name, string payload) => Send(HttpMethod.Post, $"exchanges/{Sales}/{name}.ex/publish", 
-        new { properties = new { }, routing_key = "new", payload, payload_encoding = "string" });
+    /// <summary>
+    /// Creates the user, or changes its password.
+    /// </summary>
+    public static async Task DeclareUserAsync(string name, string password)
+    {
+        await Send(HttpMethod.Put, $"users/{name}", new { password, tags = "" });
+        await Send(HttpMethod.Put, $"permissions/{Sales}/{name}", new { configure = ".*", write = ".*", read = ".*" });
+    }
+
+    public static Task PublishRawAsync(string name, string payload, string? contentType = null) => Send(HttpMethod.Post, $"exchanges/{Sales}/{name}.ex/publish", 
+        new { properties = contentType == null ? (object)new { } : new { content_type = contentType }, routing_key = "new", payload, payload_encoding = "string" });
 
     public static async Task<string[]> ConnectionsAsync(string clientName)
     {
@@ -175,21 +195,23 @@ public static class Broker
         if (!mayFail) Assert.True(response.IsSuccessStatusCode, $"{method} {path}: {response.StatusCode} {await response.Content.ReadAsStringAsync()}");
     }
 
-    public static IConfiguration Configuration(string name, string auth = "\"UserName\": \"guest\", \"Password\": \"guest\"", string extra = "")
+    public static IConfiguration Configuration(string name, string auth = "\"UserName\": \"guest\", \"Password\": \"guest\"", string extra = "", string queueExtra = "")
     {
-        var exchange = (string key) => $$"""{ "{{key}}": { "Name": "{{name}}.ex", "RoutingKeys": [ "new", "nobody" ], "Queues": { "Q": "{{name}}.q" } } }""";
+        var destinations = (string key) => $$"""
+            { "{{key}}": { "Exchange": "{{name}}.ex", "RoutingKey": "new" }, "{{key}}_NOBODY": { "Exchange": "{{name}}.ex", "RoutingKey": "nobody" }, "{{key}}_QUEUE": { "Exchange": "{{name}}.ex", "Queue": "{{name}}.q" } }
+            """;
         var pool = """{ "MinSize": 1, "MaxSize": 2, "DefaultWaitTimeout": "00:00:05" }""";
         var json = $$"""
         {
           "RabbitConfig": {
             "Connections": { "MAIN": { "Hosts": [ { "HostName": "127.0.0.1", "Port": 45672 } ], {{auth}} } },
             "Publishers": [
-              { "Connection": "MAIN", "VHost": "{{Sales}}", "ClientName": "{{name}}-pub", "Pool": {{pool}}, "Exchanges": {{exchange("SALES")}} },
-              { "Connection": "MAIN", "VHost": "{{Billing}}", "ClientName": "{{name}}-pub", "Pool": {{pool}}, "Exchanges": {{exchange("BILLING")}} }
+              { "Connection": "MAIN", "VHost": "{{Sales}}", "ClientName": "{{name}}-pub", "Pool": {{pool}}, "Destinations": {{destinations("SALES")}} },
+              { "Connection": "MAIN", "VHost": "{{Billing}}", "ClientName": "{{name}}-pub", "Pool": {{pool}}, "Destinations": {{destinations("BILLING")}} }
             ],
             "Subscribers": [
-              { "Connection": "MAIN", "VHost": "{{Sales}}", "ClientName": "{{name}}-sub", "Queues": { "SALES_Q": { "Name": "{{name}}.q", "PrefetchCount": 1 } } },
-              { "Connection": "MAIN", "VHost": "{{Billing}}", "ClientName": "{{name}}-sub", "Queues": { "BILLING_Q": { "Name": "{{name}}.q" } } }
+              { "Connection": "MAIN", "VHost": "{{Sales}}", "ClientName": "{{name}}-sub", "Queues": { "SALES_Q": { "Name": "{{name}}.q", "PrefetchCount": 1 {{queueExtra}} } } },
+              { "Connection": "MAIN", "VHost": "{{Billing}}", "ClientName": "{{name}}-sub", "Queues": { "BILLING_Q": { "Name": "{{name}}.q", "PrefetchCount": 10 } } }
             ]
           }
           {{extra}}

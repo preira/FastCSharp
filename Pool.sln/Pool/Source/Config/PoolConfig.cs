@@ -3,11 +3,11 @@ namespace FastCSharp.Pool;
 public class PoolConfig
 {
     /// <summary>
-    /// Identifies the pool in the log.
+    /// Identifies the pool in the log of the statistics and in the health report.
     /// </summary>
     public string? Name { get; set; }
     /// <summary>
-    /// How many individuals to keep. By default 0, or 1 for the connections of a publisher.
+    /// How many individuals to keep when reducing the pool. There may be fewer, if they break or weren't needed yet. By default 0, or 1 for the connections of a publisher.
     /// </summary>
     public int? MinSize { get; set; }
     /// <summary>

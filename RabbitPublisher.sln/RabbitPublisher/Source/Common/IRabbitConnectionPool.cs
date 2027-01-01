@@ -10,11 +10,13 @@ namespace FastCSharp.RabbitPublisher.Common;
 public interface IRabbitConnectionPool : IDisposable, IAsyncDisposable, IHealthReporter
 {
     /// <summary>
-    /// Borrows a channel to publish to a destination, which must exist. Always dispose it, to return it to the pool.
+    /// Borrows a channel to publish to a destination, which must exist. Always dispose it, to return it to the pool. 
+    /// Borrow one for each task, since a channel must not be used by several at the same time.
     /// </summary>
-    /// <param name="owner">Who will use the channel. No one else can.</param>
+    /// <param name="owner">Who will use the channel, usually <c>this</c>. No other object can, but several tasks of the same owner are not told apart.</param>
+    /// <exception cref="OperationCanceledException">It was cancelled.</exception>
     /// <exception cref="TimeoutException">There was no channel available within the timeout of the pool.</exception>
-    Task<IRabbitChannel> GetChannelAsync(object owner, string exchangeName, string? queue = null, string? routingKey = null);
+    Task<IRabbitChannel> GetChannelAsync(object owner, string exchangeName, string? queue = null, string? routingKey = null, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Checks that there is a connection to the broker, opening one if there is none.

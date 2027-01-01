@@ -8,7 +8,7 @@
     <version>2.0.0</version>
 
     <Authors>João Pereira</Authors>
-    <AssemblyName>FastCSharp.Obervability</AssemblyName>
+    <AssemblyName>FastCSharp.Observability</AssemblyName>
 
     <Description>Package containing functions to implement observability into FastCSharp libraries.</Description>
     <PackageTags>FastCSharp Observability Functions</PackageTags>
@@ -17,10 +17,11 @@
       <![CDATA[Copyright © FastCSharp 2023]]>
     </Copyright>
 
-    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/Observability</ProjectUrl>
+    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/Observability.sln/Observability</ProjectUrl>
 
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageReleaseNotes>https://github.com/preira/FastCSharp/blob/main/CHANGELOG.md</PackageReleaseNotes>
 
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>

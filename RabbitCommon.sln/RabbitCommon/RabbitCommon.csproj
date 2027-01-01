@@ -7,7 +7,7 @@
     <PackageId>FastCSharp.RabbitCommon</PackageId>
     <version>3.0.0</version>
 
-    <Author>João Pereira</Author>
+    <Authors>João Pereira</Authors>
     <AssemblyName>FastCSharp.RabbitCommon</AssemblyName>
 
     <Description>Package shared assets for RabbitPublisher and RabbitSubscriber.</Description>
@@ -17,10 +17,11 @@
       <![CDATA[Copyright © FastCSharp 2023]]>
     </Copyright>
 
-    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/RabbitCommon</ProjectUrl>
+    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/RabbitCommon.sln/RabbitCommon</ProjectUrl>
 
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageReleaseNotes>https://github.com/preira/FastCSharp/blob/main/CHANGELOG.md</PackageReleaseNotes>
 
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>

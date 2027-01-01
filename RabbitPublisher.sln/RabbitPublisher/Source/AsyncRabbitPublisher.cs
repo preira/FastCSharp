@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using FastCSharp.Exceptions;
 using FastCSharp.Publisher;
 using System.Text.Json;
 using FastCSharp.RabbitPublisher.Common;
@@ -20,24 +21,29 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     private readonly string? routingKey;
     private readonly string? queue;
     private readonly RabbitExchange? exchange;
+    // Null if the exchange was chosen instead.
+    private readonly string? destinationKey;
     // The one that was injected, which the container disposes.
     private readonly AsyncRabbitPublisher<T>? injected;
     private readonly RabbitExchanges exchanges;
-    private readonly IList<Handler<T>>? handlers;
+    private readonly IReadOnlyList<Handler<T>> handlers;
     private readonly ILogger logger;
     private bool disposed = false;
 
+    /// <param name="handlerList">The ones registered as a list, which was the only way. They run after the others.</param>
+    /// <param name="handlers">The ones registered one by one, in the order in which they were registered.</param>
     public AsyncRabbitPublisher(
         RabbitExchanges exchanges,
         ILoggerFactory loggerFactory,
-        IList<Handler<T>>? handlers = null)
+        IList<Handler<T>>? handlerList = null,
+        IEnumerable<Handler<T>>? handlers = null)
     {
         logger = loggerFactory.CreateLogger<AsyncRabbitPublisher<T>>();
         this.exchanges = exchanges;
-        this.handlers = handlers;
+        this.handlers = [.. handlers ?? [], .. handlerList ?? []];
     }
 
-    private AsyncRabbitPublisher(AsyncRabbitPublisher<T> source, RabbitExchange exchange, string? queue = null, string? routingKey = null)
+    private AsyncRabbitPublisher(AsyncRabbitPublisher<T> source, RabbitExchange exchange, string? queue = null, string? routingKey = null, string? destinationKey = null)
     {
         injected = source.injected ?? source;
         exchanges = source.exchanges;
@@ -46,6 +52,14 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         this.exchange = exchange;
         this.queue = queue;
         this.routingKey = routingKey;
+        this.destinationKey = destinationKey;
+    }
+
+    /// <inheritdoc/>
+    public IAsyncPublisher<T> To(string destination)
+    {
+        var chosen = exchanges.GetDestination(destination);
+        return new AsyncRabbitPublisher<T>(this, chosen.Exchange, chosen.Queue, chosen.RoutingKey, destination);
     }
 
     /// <inheritdoc/>
@@ -54,8 +68,10 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     /// <inheritdoc/>
     public IAsyncPublisher<T> ForQueue(string queue)
     {
-        var name = Exchange.Config.Queues?[queue] 
-            ?? throw new ArgumentException($"Could not find the queue for '{queue}' in the Queues of section {nameof(RabbitConfig)}. Please check your configuration.");
+        // The indexer would throw an exception that doesn't tell what to correct.
+        string? name = null;
+        Exchange.Config.Queues?.TryGetValue(queue, out name);
+        if (name == null) throw new ArgumentException($"Could not find the queue for '{queue}' in the Queues of section {nameof(RabbitConfig)}. Please check your configuration.");
         return new AsyncRabbitPublisher<T>(this, Exchange, queue: name);
     }
 
@@ -73,17 +89,11 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     /// Will publish the object passed as argument in JSon format, according to
     /// the underlaying implementation.
     /// </remarks>
-    public async Task<bool> PublishAsync(T? message)
+    public async Task<PublishResult> PublishAsync(T? message, CancellationToken cancellationToken = default)
     {
-        byte[] body = [];
-        return await PublishAsync(
-            async () => {
-                if(handlers != null)
-                    foreach (var handler in handlers) message = await handler(message);
-                body = JsonSerializer.SerializeToUtf8Bytes(message);
-            },
-            (channel, timeout) => channel.BasicPublishAsync(this, body, timeout.Token)
-        );
+        var destination = Destination();
+        cancellationToken.ThrowIfCancellationRequested();
+        return await SendAsync(destination, [await SerializeAsync(message)], cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -91,90 +101,193 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     /// Will publish the whole list of messages passed as argument and await for confirmation at the
     /// end of the batch.
     /// </remarks>
-    public async Task<bool> PublishAsync(IEnumerable<T> messages)
+    public async Task<PublishResult> PublishAsync(IEnumerable<T> messages, CancellationToken cancellationToken = default)
     {
-        // All are serialized before publishing the first one, so that an invalid message does not leave the batch half way.
-        var bodies = new List<byte[]>();
-        return await PublishAsync(
-            async () => {
-                foreach (var message in messages)
-                {
-                    var msg = message;
-                    if (handlers != null)
-                        foreach (var handler in handlers) msg = await handler(msg);
-                    
-                    bodies.Add(JsonSerializer.SerializeToUtf8Bytes(msg));
-                }
-                
-            },
-            (channel, timeout) => SendBatchAsync(channel, bodies, timeout)
-        );
+        var destination = Destination();
+        ArgumentNullException.ThrowIfNull(messages);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var bodies = await SerializeAsync(messages);
+        return bodies.Count == 0 ? new(PublishStatus.Published) : await SendAsync(destination, bodies, cancellationToken);
     }
 
-    /// <summary>
-    /// Sends the messages, in order, without waiting for the confirmation of each one, and then waits for all.
-    /// </summary>
-    private async Task SendBatchAsync(IRabbitChannel channel, List<byte[]> bodies, CancellationTokenSource timeout)
+    /// <inheritdoc/>
+    public async Task<BatchResult<T>> PublishBatchAsync(IEnumerable<T> messages, BatchMode mode = BatchMode.Fast, CancellationToken cancellationToken = default)
     {
-        // Each task ends when the broker confirms its message.
-        var unconfirmed = new Queue<Task>();
+        var destination = Destination();
+        ArgumentNullException.ThrowIfNull(messages);
+        if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown mode.");
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var originals = messages.ToList();
+        var bodies = await SerializeAsync(originals);
+        if (bodies.Count == 0) return new([]);
+
+        IRabbitChannel channel;
         try
         {
-            foreach (var body in bodies)
-            {
-                if (unconfirmed.Count == MaxUnconfirmed) await unconfirmed.Dequeue();
-                // The timeout is for the broker to confirm, however long the batch is.
-                timeout.CancelAfter(Exchange.Timeout);
-                unconfirmed.Enqueue(channel.BasicPublishAsync(this, body, timeout.Token));
-            }
-        }
-        finally
-        {
-            // Even if one failed, none may still be using the channel when it is returned.
-            await Task.WhenAll(unconfirmed);
-        }
-        logger.LogTrace("Exchange='{Exchange}', {Count} messages confirmed.", Exchange.Config.Name, bodies.Count);
-    }
-
-    private async Task<bool> PublishAsync(Func<Task> PreProcess, Func<IRabbitChannel, CancellationTokenSource, Task> Send)
-    {
-        ObjectDisposedException.ThrowIf(disposed || injected?.disposed == true, this);
-        var exchange = Exchange;
-
-        await PreProcess();
-        
-        try
-        {
-            await using var channel = await exchange.Pool.GetChannelAsync(this, exchange.Config.Name!, queue, routingKey);
-            try
-            {
-                using var timeout = new CancellationTokenSource(exchange.Timeout);
-                await Send(channel, timeout);
-
-                return true;
-            }
-            catch (OperationInterruptedException)
-            {
-                // The channel was closed.
-                channel.IsStalled = true;
-                throw;
-            }
+            channel = await GetChannelAsync(destination, cancellationToken);
         }
         catch (Exception ex)
         {
-            var failure = RabbitErrors.AsPermanent(ex, $"Could not publish to exchange '{exchange.Config.Name}'{(queue == null ? "" : $", queue '{queue}'")}");
-            if (failure != null) throw failure;
-
-            if (logger.IsEnabled(LogLevel.Error))
-            {
-                logger.LogError(ex, "[ERROR PUBLISHING] {Exception}: {Message}", ex.GetType().FullName, ex.Message);
-            }
+            cancellationToken.ThrowIfCancellationRequested();
+            return BatchResult(originals, new PublishResult[originals.Count], ex, destination);
         }
-        return false;
+
+        PublishResult[] results;
+        await using (channel) results = await SendAsync(channel, destination, bodies, mode == BatchMode.OneByOne ? 1 : MaxUnconfirmed, cancellationToken);
+
+        for (var i = 0; i < results.Length; i++)
+        {
+            // When the broker closes the channel, it tells why but not because of which message. It is only known if there was a single one.
+            var isKnown = results[i].Status == PublishStatus.Refused || mode == BatchMode.OneByOne || results.Length == 1;
+            if (isKnown && results[i].Error is { } error && Permanent(error, destination) is { } permanent) results[i] = new(PublishStatus.Refused, permanent);
+        }
+        return BatchResult(originals, results, results.FirstOrDefault(r => r.Error != null).Error, destination);
+    }
+
+    private BatchResult<T> BatchResult(List<T> messages, PublishResult[] results, Exception? error, RabbitExchange destination)
+    {
+        // It isn't thrown, as when publishing without the result of each message, because that information would be lost.
+        if (error is not (null or PermanentFailureException)) error = Permanent(error, destination) ?? error;
+        if (error is not (null or OperationCanceledException) && logger.IsEnabled(LogLevel.Error))
+        {
+            logger.LogError(error, "[ERROR PUBLISHING] {Published} of {Count} messages published, {Target}. {Exception}: {Message}", 
+                results.Count(r => r), results.Length, Target(destination), error.GetType().FullName, error.Message);
+        }
+        return new([.. messages.Select((message, i) => new MessageResult<T>(i, message, results[i].Status, results[i].Error))], error);
+    }
+
+    private RabbitExchange Destination()
+    {
+        ObjectDisposedException.ThrowIf(disposed || injected?.disposed == true, this);
+        return Exchange;
+    }
+
+    private async Task<byte[]> SerializeAsync(T? message)
+    {
+        foreach (var handler in handlers) message = await handler(message);
+
+        return JsonSerializer.SerializeToUtf8Bytes(message);
+    }
+
+    /// <summary>
+    /// All are serialized before publishing the first one, so that an invalid message does not leave the batch half way.
+    /// </summary>
+    private async Task<List<byte[]>> SerializeAsync(IEnumerable<T> messages)
+    {
+        var bodies = new List<byte[]>();
+        foreach (var message in messages) bodies.Add(await SerializeAsync(message));
+        return bodies;
+    }
+
+    private Task<IRabbitChannel> GetChannelAsync(RabbitExchange destination, CancellationToken cancellationToken) =>
+        destination.Pool.GetChannelAsync(this, destination.Config.Name!, queue, routingKey, cancellationToken);
+
+    private async Task<PublishResult> SendAsync(RabbitExchange destination, List<byte[]> bodies, CancellationToken cancellationToken)
+    {
+        IRabbitChannel channel;
+        try
+        {
+            channel = await GetChannelAsync(destination, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Failure(PublishStatus.Unavailable, ex, destination);
+        }
+
+        PublishResult[] results;
+        await using (channel) results = await SendAsync(channel, destination, bodies, MaxUnconfirmed, cancellationToken);
+
+        var error = results.FirstOrDefault(r => r.Error != null).Error;
+        if (error == null) return new(PublishStatus.Published);
+        if (error is OperationCanceledException) cancellationToken.ThrowIfCancellationRequested();
+        // Only when the broker refused all of them it is sure that none was published.
+        var mayBePublished = results.Any(r => r.Status is PublishStatus.Published or PublishStatus.Unconfirmed);
+        return Failure(mayBePublished ? PublishStatus.Unconfirmed : PublishStatus.Refused, error, destination);
+    }
+
+    /// <summary>
+    /// Sends the messages, in order, with up to a maximum waiting for the broker to confirm them. Stops when it notices that one failed.
+    /// </summary>
+    /// <returns>The result of each one. The ones that weren't sent have no error.</returns>
+    private async Task<PublishResult[]> SendAsync(IRabbitChannel channel, RabbitExchange destination, List<byte[]> bodies, int maxUnconfirmed, CancellationToken cancellationToken)
+    {
+        // By default they weren't sent.
+        var results = new PublishResult[bodies.Count];
+        var answered = 0;
+        var isAnyFailed = false;
+        // Each task ends when the broker confirms its message.
+        var unconfirmed = new Queue<Task>();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        foreach (var body in bodies)
+        {
+            if (unconfirmed.Count == maxUnconfirmed) await WaitForOldestAsync();
+            if (isAnyFailed) break;
+            timeout.CancelAfter(destination.Timeout);
+            unconfirmed.Enqueue(channel.BasicPublishAsync(this, body, timeout.Token));
+        }
+        // Even if one failed, none may still be using the channel when it is returned.
+        while (unconfirmed.Count > 0) await WaitForOldestAsync();
+
+        // The channel was closed, or may still be: the answer that is missing can't go to the next messages.
+        if (results.Any(r => r.MayHaveBeenPublished)) channel.IsStalled = true;
+
+        if (!isAnyFailed && logger.IsEnabled(LogLevel.Trace))
+        {
+            logger.LogTrace("Exchange='{Exchange}', {Count} messages confirmed.", destination.Config.Name, results.Length);
+        }
+        return results;
+
+        async Task WaitForOldestAsync()
+        {
+            try
+            {
+                await unconfirmed.Dequeue();
+                results[answered] = new(PublishStatus.Published);
+            }
+            catch (Exception ex)
+            {
+                isAnyFailed = true;
+                if (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+                    ex = new TimeoutException($"The broker did not confirm any message within {destination.Timeout}.", ex);
+                results[answered] = new(ex is PublishException ? PublishStatus.Refused : PublishStatus.Unconfirmed, ex);
+            }
+            answered++;
+            // The messages are still being sent after the last one was queued. While there are answers, the broker isn't late.
+            timeout.CancelAfter(destination.Timeout);
+        }
+    }
+
+    /// <summary>
+    /// The key is what the code knows, and the others are what the broker knows.
+    /// </summary>
+    private string Target(RabbitExchange destination) =>
+        $"{(destinationKey == null ? "" : $"destination '{destinationKey}', ")}exchange '{destination.Config.Name}'{(queue == null ? "" : $", queue '{queue}'")}";
+
+    /// <summary>
+    /// Null if publishing again may work.
+    /// </summary>
+    private PermanentFailureException? Permanent(Exception error, RabbitExchange destination) => RabbitErrors.AsPermanent(error, $"Could not publish to {Target(destination)}");
+
+    /// <summary>
+    /// Throws if publishing again is useless.
+    /// </summary>
+    private PublishResult Failure(PublishStatus status, Exception error, RabbitExchange destination)
+    {
+        if (Permanent(error, destination) is { } permanent) throw permanent;
+
+        if (logger.IsEnabled(LogLevel.Error))
+        {
+            logger.LogError(error, "[ERROR PUBLISHING] {Status}, {Target}. {Exception}: {Message}", status, Target(destination), error.GetType().FullName, error.Message);
+        }
+        return new(status, error);
     }
 
     private RabbitExchange Exchange => exchange 
-        ?? throw new InvalidOperationException($"Choose an exchange with {nameof(ForExchange)}, and use the publisher that it returns.");
+        ?? throw new InvalidOperationException($"Choose a destination with {nameof(To)}, and use the publisher that it returns.");
 
     protected virtual void Dispose(bool disposing)
     {
@@ -196,44 +309,46 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     }
 
     /// <summary>
-    /// Reports the health of the connection used by the selected exchange. If no exchange was selected, 
-    /// reports the health of the connections of all the configured exchanges.
+    /// Reports the health of the connection used by the selected destination. If none was selected, 
+    /// reports the health of the connections of all the configured destinations.
     /// </summary>
     public async Task<IHealthReport> ReportHealthStatusAsync()
     {
-        string name = GetType().Name;
-        if (exchange != null) return await ReportHealthStatusAsync(name, exchange.Pool);
+        var name = $"{nameof(AsyncRabbitPublisher<T>)}<{typeof(T).Name}>";
+        if (exchange != null) return await ReportHealthStatusAsync($"{name} [{destinationKey ?? exchange.Config.Name}]", exchange.Pool);
 
-        HealthReport report = new(name, HealthStatus.Healthy);
-        foreach (var (poolName, pool) in exchanges.All.Select(e => (e.PoolName, e.Pool)).Distinct())
+        FastHealthReport report = new(name, FastHealthStatus.Healthy);
+        // At the same time, since each one may wait for a broker that doesn't answer.
+        var pools = exchanges.All.Select(e => (e.PoolName, e.Pool)).Distinct();
+        foreach (var dependency in await Task.WhenAll(pools.Select(p => ReportHealthStatusAsync(p.PoolName, p.Pool))))
         {
-            var dependency = await ReportHealthStatusAsync(poolName, pool);
-            if (dependency.Status != HealthStatus.Healthy)
-            {
-                report.Status = HealthStatus.Unhealthy;
-                report.Description = $"{name} has unhealthy connections.";
-            }
             report.AddDependency(dependency);
+            if (dependency.Status == FastHealthStatus.Healthy || report.Status == FastHealthStatus.Unhealthy) continue;
+            report.Status = dependency.Status;
+            report.Description = $"{name} has {dependency.Status.ToString().ToLowerInvariant()} connections.";
         }
         return report;
     }
 
-    private async Task<HealthReport> ReportHealthStatusAsync(string name, IRabbitConnectionPool connectionPool)
+    private async Task<FastHealthReport> ReportHealthStatusAsync(string name, IRabbitConnectionPool connectionPool)
     {
-        HealthReport report;
+        FastHealthReport report;
         try
         {
             report = await connectionPool.IsConnectedAsync()
-                ? new(name, HealthStatus.Healthy)
-                : new(name, HealthStatus.Unhealthy, $"{name} could not connect to the broker.");
+                ? new(name, FastHealthStatus.Healthy)
+                : new(name, FastHealthStatus.Unhealthy, $"{name} could not connect to the broker.");
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Could not get a connection from the pool while reporting health status.");
-            report = new(name, HealthStatus.Unhealthy, $"{name} could not get a connection from the pool.");
+            report = new(name, FastHealthStatus.Unhealthy, $"{name} could not get a connection from the pool.");
         }
 
-        report.AddDependency(await connectionPool.ReportHealthStatusAsync());
+        var pool = await connectionPool.ReportHealthStatusAsync();
+        // The broker isn't accepting messages. A saturated pool is just busy.
+        if (report.Status == FastHealthStatus.Healthy && pool.Status == FastHealthStatus.Degraded) report = new(name, pool.Status, pool.Description);
+        report.AddDependency(pool);
         return report;
     }
 }

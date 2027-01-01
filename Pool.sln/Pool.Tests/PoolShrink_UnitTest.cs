@@ -179,6 +179,58 @@ public class PoolShrink_UnitTest
     }
 
     [Fact]
+    public async Task ClosesTheOnesThatWouldBeLentLast()
+    {
+        await using var pool = NewPool(2, 5, new() { Strategy = "Unused" });
+        var items = await Use(pool, 5);
+        foreach (var (item, rank) in items.Zip([2, 1, 3, 2, 2])) item.Rank = rank;
+        await Return(items);
+        await PassPeriod();
+        await PassPeriod();
+
+        // Among those with 2, the ones that were returned first.
+        Assert.Equal([1, 0, 1, 1, 0], items.Select(i => i.Inner.Closing));
+    }
+
+    [Fact]
+    public async Task StopsClosingIfTheLoadRisesMeanwhile()
+    {
+        var close = new TaskCompletionSource();
+        await using var pool = NewPool(1, 10, new() { Strategy = "Unused" }, close.Task);
+        var items = await Use(pool, 10);
+        await Return(items);
+        await PassPeriod();
+        await PassPeriod();
+        Assert.Equal(1, items.Sum(i => i.Inner.Closing));
+
+        await Return(await Use(pool, 6));
+        close.SetResult();
+        await Task.Delay(Background);
+        Assert.Equal(6, pool.Count);
+        await Return(await Use(pool, 6));
+        Assert.Equal(10, created);
+    }
+
+    [Fact]
+    public async Task APoolWhereAllBreakRecoversWithTheNextRequests()
+    {
+        await using var pool = NewPool(2, 2);
+        var items = await Use(pool, 2);
+        items[0].IsStalled = true;
+        await Return(items);
+        items[1].IsStalled = true;
+        await PassPeriod();
+        // The one that broke while available is only found when it is needed.
+        Assert.Equal((1, 0), (pool.Count, items[1].Inner.Closing));
+
+        var others = await Use(pool, 2);
+        Assert.Empty(items.Intersect(others));
+        Assert.Equal((2, 4), (pool.Count, created));
+        Assert.All(items, i => Assert.Equal(1, i.Inner.Closing));
+        await Return(others);
+    }
+
+    [Fact]
     public async Task ALostIndividualIsClosedBeforeBeingReplaced()
     {
         var close = new TaskCompletionSource();
@@ -432,6 +484,11 @@ public class PoolShrink_UnitTest
         Assert.Equal(6, strategy.GetExcess(new(4, 10, 10, 1)));
         Assert.Equal(0, strategy.GetExcess(new(4, 10, 10, 2)));
         Assert.Throws<IncorrectInitializationException>(() => config.NewStrategy());
+        services.AddPoolShrinkStrategy("Unused", (_, _) => new LowLoadShrinkStrategy(1));
+        using var repeated = services.BuildServiceProvider();
+        Assert.Contains("Give yours another name", Assert.Throws<IncorrectInitializationException>(() => new PoolShrinkConfig { Strategy = "Unused" }.NewStrategy(repeated)).Message);
+        Assert.IsType<CombinedShrinkStrategy>(new PoolShrinkConfig().NewStrategy(repeated));
+        Assert.Contains("Combined, LowLoad or Unused", Assert.Throws<IncorrectInitializationException>(() => new PoolShrinkConfig { Strategy = "lowload" }.NewStrategy()).Message);
         Assert.Throws<IncorrectInitializationException>(() => new PoolShrinkConfig { Period = TimeSpan.Zero }.NewStrategy());
         Assert.Throws<IncorrectInitializationException>(() => new PoolShrinkConfig { LoadThreshold = 80 }.NewStrategy());
     }

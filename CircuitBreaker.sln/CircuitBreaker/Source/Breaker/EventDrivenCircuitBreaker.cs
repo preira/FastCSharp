@@ -9,20 +9,58 @@ public class EventDrivenCircuitBreaker : AbstractBreaker, IEventDrivenCircuitBre
     public const string TypeName = "EventDrivenCircuitBreaker";
     private volatile CancellationTokenSource? currentBackoff;
 
-    private event Func<object, Task>? OnResetListenners;
+    private readonly Listeners<object> resetListeners = new();
     /// <inheritdoc/>
     public event Func<object, Task> OnReset
     {
-        add { OnResetListenners += value; }
-        remove { OnResetListenners -= value; }
+        add { resetListeners.Add(value); }
+        remove { resetListeners.Remove(value); }
     }
 
-    private event Func<object, Task>? OnOpenListenners;
+    private readonly Listeners<CircuitOpened> openListeners = new();
     /// <inheritdoc/>
-    public event Func<object, Task> OnOpen
+    public event Func<CircuitOpened, Task> OnOpen
     {
-        add { OnOpenListenners += value; }
-        remove { OnOpenListenners -= value; }
+        add { openListeners.Add(value); }
+        remove { openListeners.Remove(value); }
+    }
+
+    private readonly Listeners<CircuitClosed> closeListeners = new();
+    /// <inheritdoc/>
+    public event Func<CircuitClosed, Task> OnClose
+    {
+        add { closeListeners.Add(value); }
+        remove { closeListeners.Remove(value); }
+    }
+
+    /// <summary>
+    /// A listener may accept a less specific argument, such as a Func&lt;object, Task&gt;. 
+    /// Combining it with the others in a delegate would throw an exception, because their types are different.
+    /// </summary>
+    private sealed class Listeners<T>
+    {
+        private readonly Lock listLock = new();
+        private readonly List<Func<T, Task>> list = new();
+
+        public void Add(Func<T, Task> listener)
+        {
+            lock (listLock) list.Add(listener);
+        }
+
+        public void Remove(Func<T, Task> listener)
+        {
+            // The last one, as in any event.
+            lock (listLock)
+            {
+                var index = list.LastIndexOf(listener);
+                if (index >= 0) list.RemoveAt(index);
+            }
+        }
+
+        public List<Func<T, Task>> ToList()
+        {
+            lock (listLock) return list.SelectMany(l => l.GetInvocationList()).Cast<Func<T, Task>>().ToList();
+        }
     }
 
     protected internal EventDrivenCircuitBreaker(BreakerStrategy strategy) : base(strategy)
@@ -40,37 +78,43 @@ public class EventDrivenCircuitBreaker : AbstractBreaker, IEventDrivenCircuitBre
         return true;
     }
 
-    protected override Task OnOpenedAsync()
+    protected override Task OnOpenedAsync(CircuitOpened opened)
     {
-        CallAll(OnOpenListenners, nameof(OnOpen));
+        CallAll(openListeners, opened, nameof(OnOpen));
         return Task.CompletedTask;
     }
 
     protected override Task OnHalfClosedAsync()
     {
-        CallAll(OnResetListenners, nameof(OnReset));
+        CallAll<object>(resetListeners, this, nameof(OnReset));
+        return Task.CompletedTask;
+    }
+
+    protected override Task OnClosedAsync(CircuitClosed closed)
+    {
+        CallAll(closeListeners, closed, nameof(OnClose));
         return Task.CompletedTask;
     }
 
     // By order, but without waiting for them to end: resetting a subscriber may take as long as its queue is missing, 
     // and meanwhile the other listeners must be called, and all of them must know if the circuit opens again.
-    private void CallAll(Func<object, Task>? listeners, string name)
+    private void CallAll<T>(Listeners<T> listeners, T argument, string name)
     {
-        foreach (var listener in listeners?.GetInvocationList().Cast<Func<object, Task>>() ?? [])
+        foreach (var listener in listeners.ToList())
         {
-            _ = CallAsync(listener, name);
+            _ = CallAsync(listener, argument, name);
         }
     }
 
-    private async Task CallAsync(Func<object, Task> listener, string name)
+    private async Task CallAsync<T>(Func<T, Task> listener, T argument, string eventName)
     {
         try
         {
-            await listener(this).ConfigureAwait(false);
+            await listener(argument).ConfigureAwait(false);
         }
         catch (Exception e)
         {
-            Logger.LogError(e, "A listener of {Event} failed.", name);
+            Logger.LogError(e, "A listener of {Event} of the circuit {CircuitBreaker} failed.", eventName, Name);
         }
     }
 
@@ -108,10 +152,5 @@ public class EventDrivenCircuitBreaker : AbstractBreaker, IEventDrivenCircuitBre
     /// While a half closed circuit is being tested, the other calls wait for the result instead of failing. 
     /// When resuming a subscriber, failing would keep returning its messages to the queue.
     /// </summary>
-    private protected override async ValueTask<Call?> EnterAsync()
-    {
-        Call? call;
-        while ((call = Enter()) == null && await WaitForProbeAsync()) { /* try again */ }
-        return call;
-    }
+    private protected override ValueTask<Call?> EnterAsync() => EnterAfterProbeAsync();
 }

@@ -12,32 +12,60 @@ public interface IAsyncPublisher<T>: IDisposable, IHealthReporter
 { 
     /// <summary>
     /// Publishes the object passed as argument.
-    /// It is very important to verify the return value of this method. If it returns false, it means that the
-    /// publication was not confirmed, for a reason that may be gone in the next attempt, and it should be handled accordingly. 
-    /// The message may have been published anyway, so publishing it again may duplicate it.
+    /// It is very important to verify the result, which may be used as a bool. If it is false, the publication was not confirmed, 
+    /// for a reason that may be gone in the next attempt, and it should be handled accordingly. 
+    /// Its Status tells the reason, and MayHaveBeenPublished whether publishing it again may duplicate it.
     /// </summary>
     /// <param name="message">The object to publish.</param>
-    /// <returns>A Boolean future indicating if the message was published or not.</returns>
+    /// <param name="cancellationToken">Stops waiting. If the message was already sent, it may have been published.</param>
+    /// <returns>Whether it was published and, if not, why.</returns>
     /// <exception cref="FastCSharp.Exceptions.PermanentFailureException">Publishing again is useless, e.g. because the destination does not exist.</exception>
-    Task<bool> PublishAsync(T? message);
+    /// <exception cref="OperationCanceledException">It was cancelled.</exception>
+    Task<PublishResult> PublishAsync(T? message, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Publishes the object's list passed as argument.
-    /// It is very important to verify the return value of this method. If it returns false, it means that the
-    /// publication was not confirmed, for a reason that may be gone in the next attempt, and it should be handled accordingly. 
-    /// The message may have been published anyway, so publishing it again may duplicate it.
-    /// There is no guarantee of which messages are refused. 
+    /// It is very important to verify the result, which may be used as a bool. If it is false, not all were confirmed, 
+    /// for a reason that may be gone in the next attempt, and it should be handled accordingly. 
+    /// Its Status tells the reason, and MayHaveBeenPublished whether publishing them again may duplicate some.
+    /// There is no guarantee of which messages are refused. An empty list is a success.
     /// </summary>
-    /// <param name="message">The object to publish.</param>
-    /// <returns>A Boolean future indicating if the message was published or not.</returns>
+    /// <param name="messages">The objects to publish.</param>
+    /// <param name="cancellationToken">Stops waiting. If the message was already sent, it may have been published.</param>
+    /// <returns>Whether it was published and, if not, why.</returns>
     /// <exception cref="FastCSharp.Exceptions.PermanentFailureException">Publishing again is useless, e.g. because the destination does not exist.</exception>
-    Task<bool> PublishAsync(IEnumerable<T> messages);
+    /// <exception cref="OperationCanceledException">It was cancelled.</exception>
+    Task<PublishResult> PublishAsync(IEnumerable<T> messages, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Publishes the objects, in order, and tells what happened to each one. It is very important to verify the result, which may be used as a bool. 
+    /// After a failure, publish NotPublished to resume, or NotSent to skip the ones that failed.
+    /// Once the messages are ready to be sent it only throws if it is cancelled before the first one: 
+    /// any other failure, even if it is permanent, is in the result. Otherwise it wouldn't be known which ones were published.
+    /// </summary>
+    /// <param name="messages">The objects to publish.</param>
+    /// <param name="mode">Whether to wait for the confirmation of each one before sending the next.</param>
+    /// <param name="cancellationToken">Stops the batch. The ones that were sent, but not confirmed, may have been published.</param>
+    /// <returns>What happened to each one.</returns>
+    /// <exception cref="OperationCanceledException">It was cancelled before any message was sent.</exception>
+    Task<BatchResult<T>> PublishBatchAsync(IEnumerable<T> messages, BatchMode mode = BatchMode.Fast, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Chooses the destination. What it is depends on the broker, and is only known by the configuration: 
+    /// for example, an exchange and a routing key in RabbitMQ. 
+    /// This publisher doesn't change: publish with the one that is returned, which may be kept and shared.
+    /// </summary>
+    /// <param name="destination">The key of the destination in the configuration.</param>
+    /// <returns>A publisher for that destination.</returns>
+    /// <exception cref="ArgumentException">It isn't in the configuration.</exception>
+    public IAsyncPublisher<T> To(string destination);
 
     /// <summary>
     /// Chooses the exchange. This publisher doesn't change: publish with the one that is returned, which may be kept and shared.
     /// </summary>
     /// <param name="exchange">The key of the exchange in the configuration.</param>
     /// <returns>A publisher for that exchange.</returns>
+    [Obsolete("Use To, with a destination in the configuration. See the README.")]
     public IAsyncPublisher<T> ForExchange(string exchange);
 
     /// <summary>
@@ -46,6 +74,7 @@ public interface IAsyncPublisher<T>: IDisposable, IHealthReporter
     /// </summary>
     /// <param name="queue">The key of the queue in the configuration of the exchange.</param>
     /// <returns>A publisher for that queue.</returns>
+    [Obsolete("Use To, with a destination in the configuration. See the README.")]
     public IAsyncPublisher<T> ForQueue(string queue);
 
     /// <summary>
@@ -53,6 +82,7 @@ public interface IAsyncPublisher<T>: IDisposable, IHealthReporter
     /// </summary>
     /// <param name="key">One of the routing keys in the configuration of the exchange.</param>
     /// <returns>A publisher for that routing key.</returns>
+    [Obsolete("Use To, with a destination in the configuration. See the README.")]
     public IAsyncPublisher<T> ForRouting(string key);
 
 }

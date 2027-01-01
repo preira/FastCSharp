@@ -12,7 +12,7 @@ public static class PoolServiceExtension
     /// </summary>
     /// <param name="name">The name to use in the configuration.</param>
     /// <param name="create">Called once per pool. Must return a new instance each time, unless it has no state.</param>
-    public static void AddPoolShrinkStrategy(
+    public static IServiceCollection AddPoolShrinkStrategy(
         this IServiceCollection services, string name, Func<IServiceProvider, PoolShrinkConfig, IPoolShrinkStrategy> create) =>
         services.AddKeyedSingleton(name, create);
 }

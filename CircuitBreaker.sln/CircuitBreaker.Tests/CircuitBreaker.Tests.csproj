@@ -12,6 +12,7 @@
     <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.1" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageReference Include="Polly.Core" Version="8.9.1" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
@@ -25,6 +26,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\CircuitBreaker\CircuitBreaker.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\CircuitBreaker\README.md" Link="README.md" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Test\Readme_UnitTest.cs" Link="Readme_UnitTest.cs" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

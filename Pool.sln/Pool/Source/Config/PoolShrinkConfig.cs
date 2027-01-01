@@ -47,13 +47,18 @@ public class PoolShrinkConfig
         Ensure(Period > TimeSpan.Zero && Period.TotalMilliseconds < int.MaxValue, $"the {nameof(Period)} '{Period}' must be positive and less than 24 days");
         Ensure(LoadThreshold is > 0 and <= 1, $"the {nameof(LoadThreshold)} '{LoadThreshold}' must be greater than 0 and up to 1");
         Ensure(UnusedPeriods > 0, $"{nameof(UnusedPeriods)} '{UnusedPeriods}' must be greater than 0");
+        var custom = services?.GetKeyedService<Func<IServiceProvider, PoolShrinkConfig, IPoolShrinkStrategy>>(Strategy);
+        if (custom != null && Strategy is LowLoad or Unused or Combined) throw new IncorrectInitializationException(
+            $"'{Strategy}' was added with {nameof(PoolServiceExtension.AddPoolShrinkStrategy)}, but it is the name of a built-in strategy, which would be used instead of yours. " +
+            "Give yours another name, and use that name as the Strategy in the configuration.");
         return Strategy switch
         {
             LowLoad => new LowLoadShrinkStrategy(LoadThreshold),
             Unused => new UnusedShrinkStrategy(),
             Combined => new CombinedShrinkStrategy(LoadThreshold, UnusedPeriods),
-            _ => services?.GetKeyedService<Func<IServiceProvider, PoolShrinkConfig, IPoolShrinkStrategy>>(Strategy)?.Invoke(services, this)
-                ?? throw new IncorrectInitializationException($"Pool shrink strategy '{Strategy}' not found. If it is yours, add it to the services.")
+            _ => custom?.Invoke(services!, this)
+                ?? throw new IncorrectInitializationException($"Pool shrink strategy '{Strategy}' not found. Use {Combined}, {LowLoad} or {Unused}, with the same capitals, " +
+                    $"or the name given to {nameof(PoolServiceExtension.AddPoolShrinkStrategy)} if it is yours.")
         };
     }
 

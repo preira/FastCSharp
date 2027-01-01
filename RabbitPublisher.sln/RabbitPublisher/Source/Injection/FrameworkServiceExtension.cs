@@ -13,19 +13,29 @@ namespace Microsoft.Extensions.DependencyInjection;
 public static class FrameworkServiceExtension
 {
     /// <summary>
-    /// Registers an <see cref="IAsyncPublisher{TMessage}"/>. Call it once per message type.
+    /// Registers an <see cref="IAsyncPublisher{TMessage}"/>. Call it once per message type. It may be injected anywhere, including in a singleton.
+    /// The configuration is checked when the host starts.
     /// </summary>
-    public static void AddRabbitPublisher<TMessage>(
+    /// <exception cref="FastCSharp.Exceptions.IncorrectInitializationException">Another section was already registered.</exception>
+    public static IServiceCollection AddRabbitPublisher<TMessage>(
         this IServiceCollection services, 
         IConfiguration configuration, 
         string sectionName = nameof(RabbitConfig))
     {
         services.AddRabbitConfig(configuration, sectionName);
-        services.TryAddSingleton<RabbitExchanges>();
-        // Gives access to the connection pool of an exchange, e.g. for reading its stats.
+        if (services.All(s => s.ServiceType != typeof(RabbitExchanges)))
+        {
+            services.AddSingleton<RabbitExchanges>();
+            // Creating it checks the settings of the pools, but doesn't wait for the broker.
+            // These options have no settings: they are only a way to run a check when the host starts.
+            services.AddOptions<object>($"Check of {nameof(RabbitExchanges)}").Validate<RabbitExchanges>((_, _) => true).ValidateOnStart();
+        }
+        // Gives access to the connection pool of a destination, e.g. for reading its stats.
         services.TryAddKeyedSingleton<IRabbitConnectionPool>(KeyedService.AnyKey, 
-            (sp, exchange) => sp.GetRequiredService<RabbitExchanges>().Get((string)exchange!).Pool);
+            (sp, destination) => sp.GetRequiredService<RabbitExchanges>().GetPool(destination));
 
-        services.AddScoped<IAsyncPublisher<TMessage>, AsyncRabbitPublisher<TMessage>>();
+        // It is light and never changes. As a singleton, it couldn't have handlers that depend on the scope. As scoped, it couldn't be injected in a singleton.
+        services.AddTransient<IAsyncPublisher<TMessage>, AsyncRabbitPublisher<TMessage>>();
+        return services;
     }
 }
