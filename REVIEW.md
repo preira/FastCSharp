@@ -13,7 +13,7 @@ As alterações ficam por commitar até serem revistas.
 - [x] 3. Pool: 3.1 contrato, 3.2 empréstimo, 3.3 devolução e fecho, 3.4 redução, 3.5 estatísticas
 - [x] 4. RabbitCommon: 4.1 configuração, 4.2 ligação, 4.3 erros
 - [x] 5. Publicação: 5.1 interface, 5.2 ligações, 5.3 canal, 5.4 publisher, 5.5 injeção
-- [ ] 6. Subscrição: 6.1 interface, 6.2 arranque e pausa, 6.3 ack e nack, **6.4 saúde (em curso)**, 6.5 injeção
+- [ ] 6. Subscrição: 6.1 interface, 6.2 arranque e pausa, 6.3 ack e nack, 6.4 saúde, **6.5 injeção (em curso)**
 - [ ] 7. Testes de integração e balanço
 
 ## Decisões
@@ -91,6 +91,9 @@ As alterações ficam por commitar até serem revistas.
 | Circuito no subscriber | Nenhum por omissão. Quem usa a biblioteca escolhe, com os seus dados. Razões em `docs/adr/0001`; os riscos de ter e de não ter estão no README do circuito e do subscriber. |
 | Contagem para a dead letter | Uma `CircuitException` não conta, e por isso esconde o problema de quem o deteta na dead letter. Mantém-se, mas explícito no README, na migração e no `CHANGELOG.md`, com a alternativa: lançar outra exceção, que também abre o circuito. |
 | Mensagem inválida no circuito | `InvalidMessageException` não conta como falha nem como sucesso. |
+| Saúde do subscriber | O nome é a mensagem e a chave da fila, e a descrição diz a causa. `Degraded` enquanto espera por um recurso, e `Healthy` na pausa feita pela aplicação. O tempo da mensagem em curso e as falhas seguidas só são informados: um limite nosso seria um palpite. `IsHealthy` só é falso com `Unhealthy`, para que um vigia que chame o `ResetAsync` não acabe com a espera. |
+| Saúde no arranque | `Unhealthy` até consumir, com "Starting since" ou a indicação de que o `RegisterAsync` não foi chamado. Os README dizem para alertar e não reiniciar, para chamar o `RegisterAsync` no `ExecuteAsync` (no `StartAsync`, uma aplicação web não responde enquanto faltar o broker) e para perguntar à instância que consome, porque a injetada é outra. |
+| `Summarize` | Inclui a descrição do que não está `Healthy`. Pode mostrar nomes de filas e erros, o que está na migração e no `CHANGELOG.md`. |
 | Notas da versão | `CHANGELOG.md`, com o que pode quebrar ou surpreender, e a ligação para ele em todos os pacotes. |
 | Callback cancelado | Só o cancelamento do próprio subscriber, ao fechar, devolve a mensagem sem contar. Os outros, como um timeout do `HttpClient`, contam como qualquer erro: com `basic.nack`, uma mensagem que desse sempre timeout repetia-se para sempre. Substitui o que se tinha decidido na 2.2. |
 | Mensagens rejeitadas de vez | `UnauthorizedAccessException` é definitivo: o subscriber valida a autorização do pedido, e sem ela a mensagem nunca vai ser aceite sem uma correção. `InvalidMessageException`, no Common, é para uma mensagem imprópria por validação semântica ou de contexto. O README avisa que o .NET também lança a primeira ao aceder a ficheiros. |
@@ -99,10 +102,8 @@ As alterações ficam por commitar até serem revistas.
 ## Por discutir
 | Inspeção | Tema |
 |---|---|
-| 1.2 | `Summarize` não inclui as descrições, por isso não diz a razão do problema: acrescentar? |
 | 1.2 | `HealthReport` e `HealthStatus` têm os mesmos nomes que no ASP.NET Core, e não há ligação aos health checks dele |
 | 2.1 | O breaker usa `DateTime.UtcNow`: passar a `TimeProvider`, para não depender do acerto do relógio e para os testes não esperarem (anotado, para mais tarde) |
-| 1.2 | S1994 no ciclo de `HealthReport.cs`, visto só na análise local |
 | 7 | Teste de integração com uma ligação TLS completa: o broker de testes não tem certificado. Os unitários só confirmam a porta, o nome do servidor e que a ligação começa cifrada |
 | 7 | **Rever todas as alterações de comportamento por omissão**, com o crivo da 6.3: que impacto têm em quem usa a biblioteca, em que contexto prejudicam, quem as escolheu, e se se podem desligar. Não basta ser uma prática comum. Partir do `CHANGELOG.md` e das migrações, incluindo: `PrefetchCount` 10, recuperação automática, fecho com espera de 5 s, pausa que devolve mensagens, mensagens persistentes, `DefaultWaitTimeout` de 1 s, ligações partilhadas, arranque que falha com configuração errada, cancelamentos no circuito, ordem e redução do Pool |
 
@@ -163,3 +164,5 @@ As alterações ficam por commitar até serem revistas.
 | `9603856` | RabbitSubscriber: recupera de um canal fechado; fecho e pausa por ordem; `PrefetchCount` 10 por omissão; código sem uso removido |
 | `6695582` | RabbitSubscriber: espera enquanto o circuito está aberto; `InvalidMessageException`; falha do ack distinta; logs com a fila. ADR 0001 |
 | `c4f5816` | `CHANGELOG.md` e ligação nas notas da versão dos pacotes |
+| `8d9416d` | Observability: o `Summarize` diz a razão; README sobre a monitorização; S1994 |
+| `f69abb5` | RabbitSubscriber: a saúde diz qual o subscriber, a fase e a causa; `Degraded` enquanto espera por um recurso; README sobre o arranque |
