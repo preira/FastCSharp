@@ -285,7 +285,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
         catch (Exception e)
         {
             // As expected: the subscriber was paused or disposed.
-            logger.LogDebug(e, "Recovery of consumer '{Tag}' interrupted.", ConsumerTag);
+            if (logger.IsEnabled(LogLevel.Debug)) logger.LogDebug(e, "Recovery of consumer '{Tag}' interrupted.", ConsumerTag);
         }
         finally
         {
@@ -307,7 +307,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
         catch (Exception e)
         {
             // As expected: the registration gave up, or the subscriber was disposed.
-            logger.LogDebug(e, "Registration of consumer '{Tag}' cancelled.", ConsumerTag);
+            if (logger.IsEnabled(LogLevel.Debug)) logger.LogDebug(e, "Registration of consumer '{Tag}' cancelled.", ConsumerTag);
         }
     }
 
@@ -559,7 +559,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
         }
         catch (OperationCanceledException e) when (stopping.IsCancellationRequested)
         {
-            logger.LogInformation(e, "Message {Tag} returns to queue '{Queue}', without counting as a failure: the subscriber was disposed.", ea.DeliveryTag, QConfig.Name);
+            if (logger.IsEnabled(LogLevel.Information)) logger.LogInformation(e, "Message {Tag} returns to queue '{Queue}', without counting as a failure: the subscriber was disposed.", ea.DeliveryTag, QConfig.Name);
             return Outcome.Returned;
         }
         catch (ResourceUnavailableException e)
@@ -649,7 +649,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
         catch (Exception e)
         {
             // As expected: the subscriber was disposed.
-            logger.LogDebug(e, "Consumer '{Tag}' wasn't paused.", ConsumerTag);
+            if (logger.IsEnabled(LogLevel.Debug)) logger.LogDebug(e, "Consumer '{Tag}' wasn't paused.", ConsumerTag);
         }
     }
 
@@ -663,7 +663,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
         catch (Exception e)
         {
             // As expected: the subscriber was paused or disposed.
-            logger.LogDebug(e, "Consumer '{Tag}' wasn't resumed.", ConsumerTag);
+            if (logger.IsEnabled(LogLevel.Debug)) logger.LogDebug(e, "Consumer '{Tag}' wasn't resumed.", ConsumerTag);
         }
     }
 

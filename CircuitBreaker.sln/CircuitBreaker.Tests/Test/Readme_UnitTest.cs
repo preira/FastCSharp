@@ -96,7 +96,7 @@ public class Readme_UnitTest
         return (CountingBreaker)builder.Services.BuildServiceProvider().GetRequiredService<ICircuitBreaker>();
     }
 
-    private static void Call(ICircuitBreaker breaker, int times, bool fail)
+    private static void Call(CountingBreaker breaker, int times, bool fail)
     {
         for (var i = 0; i < times; i++)
         {

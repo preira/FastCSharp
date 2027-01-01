@@ -236,7 +236,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
         return () =>
         {
             var outer = callInProgress.Value;
-            var call = EnterInside(outer) ?? Enter();
+            var call = EnterInside(outer) ?? TryEnter();
             if (call == null)
             {
                 OnRejected();
@@ -319,7 +319,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     /// <summary>
     /// Returns null if the call isn't allowed.
     /// </summary>
-    private protected virtual ValueTask<Call?> EnterAsync() => ValueTask.FromResult(Enter());
+    private protected virtual ValueTask<Call?> EnterAsync() => ValueTask.FromResult(TryEnter());
 
     private protected sealed class Call(long openings, TaskCompletionSource? probe)
     {
@@ -342,7 +342,10 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     /// </summary>
     private static Call? EnterInside(Call? outer) => outer?.TryReplace() == true ? new(outer.Openings, outer.Probe) : null;
 
-    private protected Call? Enter()
+    /// <summary>
+    /// Never waits. Returns null if the call isn't allowed.
+    /// </summary>
+    private protected Call? TryEnter()
     {
         if (IsOpen) return null;
         lock (stateLock)
@@ -366,7 +369,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     private protected async ValueTask<Call?> EnterAfterProbeAsync()
     {
         Call? call;
-        while ((call = Enter()) == null && await WaitForProbeAsync()) { /* try again */ }
+        while ((call = TryEnter()) == null && await WaitForProbeAsync()) { /* try again */ }
         return call;
     }
 

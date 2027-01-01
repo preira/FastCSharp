@@ -217,31 +217,29 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         // By default they weren't sent.
         var results = new PublishResult[bodies.Count];
         var answered = 0;
-        var isAnyFailed = false;
         // Each task ends when the broker confirms its message.
         var unconfirmed = new Queue<Task>();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
         foreach (var body in bodies)
         {
-            if (unconfirmed.Count == maxUnconfirmed) await WaitForOldestAsync();
-            if (isAnyFailed) break;
+            if (unconfirmed.Count == maxUnconfirmed && !await IsOldestConfirmedAsync()) break;
             timeout.CancelAfter(destination.Timeout);
             unconfirmed.Enqueue(channel.BasicPublishAsync(this, body, timeout.Token));
         }
         // Even if one failed, none may still be using the channel when it is returned.
-        while (unconfirmed.Count > 0) await WaitForOldestAsync();
+        while (unconfirmed.Count > 0) await IsOldestConfirmedAsync();
 
         // The channel was closed, or may still be: the answer that is missing can't go to the next messages.
         if (results.Any(r => r.MayHaveBeenPublished)) channel.IsStalled = true;
 
-        if (!isAnyFailed && logger.IsEnabled(LogLevel.Trace))
+        if (logger.IsEnabled(LogLevel.Trace) && results.All(r => r))
         {
             logger.LogTrace("Exchange='{Exchange}', {Count} messages confirmed.", destination.Config.Name, results.Length);
         }
         return results;
 
-        async Task WaitForOldestAsync()
+        async Task<bool> IsOldestConfirmedAsync()
         {
             try
             {
@@ -250,15 +248,21 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
             }
             catch (Exception ex)
             {
-                isAnyFailed = true;
-                if (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
-                    ex = new TimeoutException($"The broker did not confirm any message within {destination.Timeout}.", ex);
-                results[answered] = new(ex is PublishException ? PublishStatus.Refused : PublishStatus.Unconfirmed, ex);
+                results[answered] = NotConfirmed(ex, destination, cancellationToken);
             }
-            answered++;
             // The messages are still being sent after the last one was queued. While there are answers, the broker isn't late.
             timeout.CancelAfter(destination.Timeout);
+            return results[answered++];
         }
+    }
+
+    private static PublishResult NotConfirmed(Exception error, RabbitExchange destination, CancellationToken cancellationToken)
+    {
+        if (error is PublishException) return new(PublishStatus.Refused, error);
+        // Nobody cancelled it, so the time is over.
+        if (error is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            error = new TimeoutException($"The broker did not confirm any message within {destination.Timeout}.", error);
+        return new(PublishStatus.Unconfirmed, error);
     }
 
     /// <summary>

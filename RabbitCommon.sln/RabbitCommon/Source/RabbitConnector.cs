@@ -99,12 +99,7 @@ public sealed class RabbitConnector
     internal async Task RenewCredentialsAsync(IConnection connection, ICredentialsProvider provider, bool automaticRecovery, long requested)
     {
         using var closed = new CancellationTokenSource();
-        connection.ConnectionShutdownAsync += (_, args) =>
-        {
-            // With automatic recovery, only a shutdown requested by the application is final.
-            if (args.Initiator == ShutdownInitiator.Application || !automaticRecovery) Cancel(closed);
-            return Task.CompletedTask;
-        };
+        CancelWhenClosed(closed, connection, automaticRecovery);
 
         TimeSpan? wait = null;
         TimeSpan? validity = null;
@@ -141,6 +136,14 @@ public sealed class RabbitConnector
 
     private static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
     private static TimeSpan Max(TimeSpan a, TimeSpan b) => a > b ? a : b;
+
+    private static void CancelWhenClosed(CancellationTokenSource source, IConnection connection, bool automaticRecovery) =>
+        connection.ConnectionShutdownAsync += (_, args) =>
+        {
+            // With automatic recovery, only a shutdown requested by the application is final.
+            if (args.Initiator == ShutdownInitiator.Application || !automaticRecovery) Cancel(source);
+            return Task.CompletedTask;
+        };
 
     private static void Cancel(CancellationTokenSource source)
     {

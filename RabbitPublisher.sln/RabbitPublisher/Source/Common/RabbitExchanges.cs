@@ -52,12 +52,12 @@ internal sealed class RabbitExchanges : IDisposable, IAsyncDisposable
     public RabbitDestination GetDestination(string key)
     {
         if (destinations.TryGetValue(key, out var destination)) return destination;
-        throw NotFound(key, destinations.Keys);
+        throw NotFound(key, [.. destinations.Keys]);
     }
 
-    private static ArgumentException NotFound(object? key, IReadOnlyCollection<string> keys)
+    private static ArgumentException NotFound(object? key, string[] keys)
     {
-        var existing = keys.Count == 0 ? "none" : string.Join(", ", keys);
+        var existing = keys.Length == 0 ? "none" : string.Join(", ", keys);
         return new ArgumentException($"Could not find the destination '{key}' in the Publishers of section {nameof(RabbitConfig)}. " +
             $"Please check your configuration: the destinations are {existing}.", nameof(key));
     }

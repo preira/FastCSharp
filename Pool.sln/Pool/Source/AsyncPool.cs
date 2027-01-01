@@ -266,7 +266,8 @@ where K : class, IDisposable
         {
             // Always logged: the request that started it, which gets the error, may have already given up.
             stats?.Add(PoolEvent.Error);
-            logger.Log(creation == null ? LogLevel.Critical : LogLevel.Warning, ex, "Could not create a {Type} for the pool '{Name}'.", typeof(T).Name, name);
+            var level = creation == null ? LogLevel.Critical : LogLevel.Warning;
+            if (logger.IsEnabled(level)) logger.Log(level, ex, "Could not create a {Type} for the pool '{Name}'.", typeof(T).Name, name);
             error = ex;
         }
 
