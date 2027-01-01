@@ -17,13 +17,13 @@ public static class CircuitBreakerServiceExtension
     /// shared by everyone using that resource. If there are several, inject each one with [FromKeyedServices("SECTION_NAME")].
     /// </summary>
     /// <param name="sectionName">The configuration section of this circuit breaker.</param>
-    public static void AddCircuitBreaker(
+    public static IServiceCollection AddCircuitBreaker(
         this IServiceCollection services, 
         IConfiguration configuration, 
         string sectionName = CircuitBreakerConfig.SectionName)
     {
         var registered = services.Where(s => s.ServiceType == typeof(ICircuitBreaker)).ToList();
-        if (registered.Any(s => s.IsKeyedService && sectionName.Equals(s.ServiceKey))) return;
+        if (registered.Any(s => s.IsKeyedService && sectionName.Equals(s.ServiceKey))) return services;
 
         services.AddKeyedSingleton(sectionName, (sp, _) => NewCircuitBreaker(sp, configuration, sectionName));
         services.AddKeyedSingleton(sectionName, (sp, _) => 
@@ -44,6 +44,7 @@ public static class CircuitBreakerServiceExtension
             services.AddSingleton<ICircuitBreaker>(_ => throw Ambiguous());
             services.AddSingleton<IEventDrivenCircuitBreaker>(_ => throw Ambiguous());
         }
+        return services;
     }
 
     /// <summary>
@@ -51,7 +52,7 @@ public static class CircuitBreakerServiceExtension
     /// </summary>
     /// <param name="type">The name to use in the configuration. Can't be the name of a built-in one.</param>
     /// <param name="create">Called once per circuit breaker. Must return a new instance each time.</param>
-    public static void AddBackoffStrategy(
+    public static IServiceCollection AddBackoffStrategy(
         this IServiceCollection services, string type, Func<IServiceProvider, BackoffStrategyConfig, IBackoffStrategy> create) =>
         services.AddKeyedSingleton(type, create);
 
@@ -60,7 +61,7 @@ public static class CircuitBreakerServiceExtension
     /// </summary>
     /// <param name="type">The name to use in the configuration. Can't be the name of a built-in one.</param>
     /// <param name="create">Called once per circuit breaker, with its backoff. Must return a new instance each time.</param>
-    public static void AddBreakerStrategy(
+    public static IServiceCollection AddBreakerStrategy(
         this IServiceCollection services, string type, Func<IServiceProvider, BreakerStrategyConfig, IBackoffStrategy, BreakerStrategy> create) =>
         services.AddKeyedSingleton(type, create);
 
@@ -69,7 +70,7 @@ public static class CircuitBreakerServiceExtension
     /// </summary>
     /// <param name="type">The name to use in the configuration. Can't be the name of a built-in one.</param>
     /// <param name="create">Called once per circuit breaker. Must return a new instance each time.</param>
-    public static void AddCircuitBreakerType(
+    public static IServiceCollection AddCircuitBreakerType(
         this IServiceCollection services, string type, Func<IServiceProvider, BreakerStrategy, ICircuitBreaker> create) =>
         services.AddKeyedSingleton(type, create);
 
