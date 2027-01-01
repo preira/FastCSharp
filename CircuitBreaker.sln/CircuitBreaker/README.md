@@ -56,7 +56,7 @@ Any exception thrown by the wrapped code counts as a failure and is rethrown, an
 
 Throw a `CircuitException` when the protected resource fails. Like `OpenCircuitException`, it is a `ResourceUnavailableException`, which tells FastCSharp.RabbitSubscriber that the message isn't to blame, so it **doesn't count towards the delivery limit** of the queue. Any other exception also opens the circuit, and does count. See [Choosing the exception](https://github.com/preira/FastCSharp/blob/main/RabbitSubscriber.sln/RabbitSubscriber/README.md#choosing-the-exception).  
 
-The `RetryAfter` of an `OpenCircuitException` is what remains of the backoff. The subscribers of FastCSharp stop receiving messages until then, by themselves, so you don't need to pause them with the events.  
+The `RetryAfter` of an `OpenCircuitException` is what remains of the backoff. The subscribers of FastCSharp stop receiving messages until then, by themselves. The [events](#events) are for whatever else your application does when the circuit opens.  
 
 A circuit breaker is a singleton: everyone who injects it shares the same circuit. Register one for each resource you want to protect, giving the name of its configuration section, and choose it with that name:  
 ```csharp
@@ -221,12 +221,17 @@ builder.Services.AddCircuitBreaker(builder.Configuration);
 * `ReportHealthStatusAsync` reports `Unhealthy` while the circuit is open, `Degraded` after the backoff and until a test succeeds, and `Healthy` when it is closed.
 
 ## Events
-`OnOpen` and `OnReset` accept asynchronous listeners, which return a `Task`:  
+Use them to react to the state of the circuit, e.g. to alert someone, to use an alternative, or to pause something else. They are available in the `EventDrivenCircuitBreaker`.  
+* `OnOpen` is called each time the circuit opens, including when a test after the backoff fails. While the resource is down, that is once per backoff: avoid repeating the alert.
+* `OnReset` is called at the end of the backoff, before testing the resource. **It doesn't mean that the resource is back**: the health is `Degraded` until a test succeeds.
+
+They accept asynchronous listeners, which return a `Task`:  
 ```csharp
+circuit.OnOpen += async _ => await alerts.SendAsync("The orders API is down");
 circuit.OnOpen += async _ => await subscriber.UnSubscribeAsync();
 circuit.OnReset += async _ => await subscriber.ResetAsync();
 ```
-This example pauses a subscriber that doesn't use the circuit itself. The ones that do already wait.  
+The last two lines pause a subscriber that doesn't use the circuit itself. The ones that do already wait.  
 * They are called in the order of the changes, but the circuit breaker doesn't wait for them to end. A slow one, such as a subscriber waiting for its queue, doesn't delay the others.
 * `OnReset` may be called before the listeners of `OnOpen` end, if they take longer than the backoff. The subscribers of FastCSharp handle it: the last call wins. If yours can't overlap, synchronize them.
 * If one fails, the error is logged, and neither the other listeners nor the circuit are affected.
