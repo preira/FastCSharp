@@ -67,6 +67,11 @@ builder.Services.AddCircuitBreaker(builder.Configuration, "PaymentsBreaker");
 public class Payments([FromKeyedServices("PaymentsBreaker")] ICircuitBreaker breaker) { }
 ```
 
+### In a subscriber
+To protect the whole callback of a subscriber, name the circuit breaker in the configuration of its queue. The worker doesn't change. To protect only a part of it, or several resources, wrap them as above. See [how to choose](https://github.com/preira/FastCSharp/blob/main/RabbitSubscriber.sln/RabbitSubscriber/README.md#adding-a-circuit-breaker).  
+
+**Wrapping the same code twice with the same circuit, such as in both places, counts as one call.** The inner one tells the result.  
+
 ## Configuration
 `Type` is one of:  
 
@@ -206,6 +211,48 @@ builder.Services.AddCircuitBreaker(builder.Configuration);
 * Return a new instance each time: they have state, and each circuit breaker needs its own.
 * A strategy, and its backoff, is called by one thread at a time and with the circuit locked, so it must be fast and needs no locks of its own.
 * `RegisterSucess` must close the circuit. Otherwise, after a backoff it would never go back to normal.
+
+## Other libraries
+To use the circuit breaker of another library, such as [Polly](https://www.pollydocs.org/), implement `ICircuitBreaker` with it:  
+```csharp
+public class PollyBreaker(string name, ResiliencePipeline pipeline, CircuitBreakerStateProvider state) : ICircuitBreaker
+{
+    public bool IsOpen => state.CircuitState is CircuitState.Open or CircuitState.Isolated;
+
+    public Func<TInput, Task<TResult>> WrapAsync<TResult, TInput>(Func<TInput, Task<TResult>> callback) => async input =>
+    {
+        try { return await pipeline.ExecuteAsync(async _ => await callback(input)); }
+        catch (BrokenCircuitException e) { throw Rejected(e); }
+    };
+
+    public Func<Task<TResult>> WrapAsync<TResult>(Func<Task<TResult>> callback)
+    {
+        var wrapped = WrapAsync<TResult, object?>(_ => callback());
+        return () => wrapped(null);
+    }
+
+    public Func<TResult> Wrap<TResult>(Func<TResult> callback) => () =>
+    {
+        try { return pipeline.Execute(callback); }
+        catch (BrokenCircuitException e) { throw Rejected(e); }
+    };
+
+    public Func<bool> Wrap(Action callback) => Wrap(() => { callback(); return true; });
+
+    public Task<IHealthReport> ReportHealthStatusAsync() => Task.FromResult<IHealthReport>(
+        new FastHealthReport(name, IsOpen ? FastHealthStatus.Unhealthy : FastHealthStatus.Healthy, $"Circuit is {state.CircuitState}"));
+
+    // With RetryAfter, the subscribers stop receiving messages meanwhile.
+    private OpenCircuitException Rejected(BrokenCircuitException e) => new($"The circuit '{name}' is open.", e) { RetryAfter = e.RetryAfter };
+}
+```
+Register it with a name, as a **singleton**, since everyone who uses the resource must share the circuit:  
+```csharp
+var state = new CircuitBreakerStateProvider();
+var pipeline = new ResiliencePipelineBuilder().AddCircuitBreaker(new() { StateProvider = state }).Build();
+builder.Services.AddKeyedSingleton<ICircuitBreaker>("OrdersApi", new PollyBreaker("OrdersApi", pipeline, state));
+```
+It may then be injected with that name, or chosen in the queue of a subscriber, like the ones of this package. Wrapping the same code twice with it is up to that library.  
 
 ## After the backoff
 * A single call is allowed, to test the resource: the circuit closes if it succeeds, and opens again if it fails, whatever the threshold. If the test takes longer than the backoff, another call is allowed and the result of the first one is ignored.
@@ -390,6 +437,7 @@ sequenceDiagram
 * An `InvalidMessageException`, which is new, doesn't count as a failure.
 * `CircuitException` and `OpenCircuitException` are a `ResourceUnavailableException`. **In a subscriber, they no longer count towards the delivery limit of the queue.** See [Migrating FastCSharp.RabbitSubscriber](https://github.com/preira/FastCSharp/blob/main/RabbitSubscriber.sln/RabbitSubscriber/README.md#migrating-to-40).
 * `WrapAsync` of a `BlockingCircuitBreaker` no longer blocks the thread while the circuit is open, so it returns at once: await its result. It also waits while the resource is being tested, instead of failing.
+* A call inside another one of the same circuit counts once. Before, each one counted, and with a `CircuitBreaker` the circuit never closed again.
 * The backoff doesn't depend on the clock of the machine. Before, if it was set back one hour, an open circuit stayed open for one more hour.
 * Unknown settings in the configuration throw an exception, including any comment written as a setting. They used to be ignored.
 * An unknown `Type` of circuit breaker throws an exception. It used to be replaced by a `CircuitBreaker`.

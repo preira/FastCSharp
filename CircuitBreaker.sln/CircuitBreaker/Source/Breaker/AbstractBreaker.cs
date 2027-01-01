@@ -27,6 +27,8 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     // The attempt that decides whether a half closed circuit closes or opens again.
     private TaskCompletionSource? probe;
     private TimeSpan probeDeadline;
+    // The call in progress where this code is running, if any.
+    private readonly AsyncLocal<Call?> callInProgress = new();
 
     protected AbstractBreaker(BreakerStrategy strategy) : base(strategy)
     {
@@ -233,7 +235,8 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     {
         return () =>
         {
-            var call = Enter();
+            var outer = callInProgress.Value;
+            var call = EnterInside(outer) ?? Enter();
             if (call == null)
             {
                 OnRejected();
@@ -241,14 +244,19 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
             }
             try
             {
+                callInProgress.Value = call;
                 var result = callback();
-                Register(call, null);
+                if (call.IsToRegister) Register(call, null);
                 return result;
             }
-            catch (Exception e) when (!call.IsRegistered)
+            catch (Exception e) when (call.IsToRegister)
             {
                 Register(call, e);
                 throw;
+            }
+            finally
+            {
+                callInProgress.Value = outer;
             }
         };
     }
@@ -266,7 +274,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     {
         return async (input) =>
         {
-            var call = await EnterAsync();
+            var call = EnterInside(callInProgress.Value) ?? await EnterAsync();
             if (call == null)
             {
                 await OnRejectedAsync();
@@ -274,11 +282,13 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
             }
             try
             {
+                // Only for what is called from here: it ends with this method.
+                callInProgress.Value = call;
                 var result = await callback(input);
-                Register(call, null);
+                if (call.IsToRegister) Register(call, null);
                 return result;
             }
-            catch (Exception e) when (!call.IsRegistered)
+            catch (Exception e) when (call.IsToRegister)
             {
                 Register(call, e);
                 throw;
@@ -316,7 +326,21 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
         public long Openings => openings;
         public TaskCompletionSource? Probe => probe;
         public bool IsRegistered { get; set; }
+
+        private int replaced;
+        /// <summary>
+        /// Lets another call, made inside this one, tell the result instead. Only the first one may.
+        /// </summary>
+        public bool TryReplace() => !IsRegistered && Interlocked.Exchange(ref replaced, 1) == 0;
+        public bool IsToRegister => !IsRegistered && Volatile.Read(ref replaced) == 0;
     }
+
+    /// <summary>
+    /// The same circuit may be wrapped twice, such as in the configuration of a queue and in the callback. It is a single call, 
+    /// and the inner one, which is closer to the resource, tells the result. Otherwise, the test of a half closed circuit 
+    /// would reject itself, and the circuit would never close.
+    /// </summary>
+    private static Call? EnterInside(Call? outer) => outer?.TryReplace() == true ? new(outer.Openings, outer.Probe) : null;
 
     private protected Call? Enter()
     {

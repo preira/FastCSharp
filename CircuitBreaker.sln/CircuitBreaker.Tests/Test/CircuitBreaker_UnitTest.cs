@@ -52,6 +52,99 @@ internal sealed class CorrectedClock : TimeProvider
     public override long GetTimestamp() => Elapsed.Ticks;
 }
 
+/// <summary>
+/// The same circuit wraps the same code twice, such as in the configuration of a queue and in the callback.
+/// </summary>
+public class WrappedTwice_UnitTest
+{
+    private const int Threshold = 5;
+    private readonly CorrectedClock clock = new();
+
+    private AbstractBreaker New(string type)
+    {
+        var strategy = new FailuresThresholdBreakerStrategy(Threshold, new FixedBackoff(TimeSpan.FromSeconds(5)));
+        return type switch
+        {
+            nameof(CircuitBreaker) => new CircuitBreaker(strategy) { Time = clock },
+            nameof(BlockingCircuitBreaker) => new BlockingCircuitBreaker(strategy) { Time = clock },
+            _ => new EventDrivenCircuitBreaker(strategy) { Time = clock }
+        };
+    }
+
+    [Theory]
+    [InlineData(nameof(CircuitBreaker))]
+    [InlineData(nameof(BlockingCircuitBreaker))]
+    [InlineData(nameof(EventDrivenCircuitBreaker))]
+    public async Task EachCallCountsOnceAndTheCircuitCloses(string type)
+    {
+        foreach (var isAsync in new[] { true, false })
+        {
+            clock.Elapsed = TimeSpan.Zero;
+            var circuit = New(type);
+            var isDown = true;
+            bool Callback() => isDown ? throw new CircuitException("down") : true;
+            var sync = circuit.Wrap(circuit.Wrap(circuit.Wrap(Callback)));
+            var call = isAsync ? circuit.WrapAsync(circuit.WrapAsync(circuit.WrapAsync(() => Task.FromResult(Callback())))) : () => Task.Run(sync);
+
+            for (var i = 0; i < Threshold; i++) await Assert.ThrowsAsync<CircuitException>(call);
+            Assert.False(circuit.IsOpen);
+            await Assert.ThrowsAsync<CircuitException>(call);
+            Assert.True(circuit.IsOpen);
+
+            isDown = false;
+            clock.Elapsed = TimeSpan.FromSeconds(6);
+            Assert.True(await call().WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(circuit.IsClosed);
+        }
+    }
+
+    [Fact]
+    public async Task TheInnerCallTellsTheResult()
+    {
+        var circuit = New(nameof(CircuitBreaker));
+        var request = circuit.WrapAsync<bool>(() => throw new CircuitException("down"));
+        // The callback hides the failure.
+        var call = circuit.WrapAsync(async () =>
+        {
+            try { return await request(); }
+            catch (CircuitException) { return false; }
+        });
+        for (var i = 0; i <= Threshold; i++) Assert.False(await call());
+        Assert.True(circuit.IsOpen);
+    }
+
+    [Fact]
+    public async Task OtherInnerCallsCountAsUsual()
+    {
+        var circuit = New(nameof(CircuitBreaker));
+        var request = circuit.WrapAsync<bool>(() => throw new CircuitException("down"));
+        var call = circuit.WrapAsync(async () =>
+        {
+            for (var i = 0; i <= Threshold; i++) await Assert.ThrowsAsync<CircuitException>(request);
+            return true;
+        });
+        Assert.True(await call());
+        Assert.True(circuit.IsOpen);
+    }
+
+    [Fact]
+    public async Task WhatOutlivesTheCallIsAnotherCall()
+    {
+        var circuit = New(nameof(CircuitBreaker));
+        var request = circuit.WrapAsync(() => Task.FromResult(true));
+        var isOver = new TaskCompletionSource();
+        Task<bool>? later = null;
+        await circuit.WrapAsync(() =>
+        {
+            later = Task.Run(async () => { await isOver.Task; return await request(); });
+            return Task.FromResult(true);
+        })();
+        circuit.Open(TimeSpan.FromSeconds(5));
+        isOver.SetResult();
+        await Assert.ThrowsAsync<OpenCircuitException>(() => later!);
+    }
+}
+
 public class CircuitBreaker_UnitTest
 {
     [Theory]
