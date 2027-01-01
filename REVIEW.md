@@ -189,3 +189,4 @@ As alterações ficam por commitar até serem revistas.
 | `8102a43` | RabbitSubscriber: `DefaultPrefetchCount` com nome, a 0 |
 | `32356b9` | RabbitSubscriber: ao fechar, não espera duas vezes pelo mesmo callback |
 | `09894b8` | RabbitMQ 4.3 obrigatório; documentadas a ordem, o fecho, a recuperação e as primeiras mensagens |
+| `3ab9d10` | RabbitSubscriber: `PrefetchCount` lido uma só vez, sem `DefaultPrefetchCount` |
