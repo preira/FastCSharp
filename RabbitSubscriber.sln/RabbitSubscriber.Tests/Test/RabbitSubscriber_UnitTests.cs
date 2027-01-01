@@ -452,7 +452,7 @@ public class RabbitSubscriber_UnitTest
             Interlocked.Increment(ref connections);
             await Task.Delay(100);
             return connection.Object;
-        }, new QueueConfig { Name = "queue.name" }, loggerFactory);
+        }, new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
 
         await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => subscriber.RegisterAsync(_ => Task.FromResult(true))));
         Assert.Equal(1, connections);
@@ -468,7 +468,7 @@ public class RabbitSubscriber_UnitTest
         var (connection, first) = NewConnection();
         var (_, second) = NewConnection();
         connection.SetupSequence(c => c.CreateChannelAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(first.Object).ReturnsAsync(second.Object);
-        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, factory.Object);
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, factory.Object);
         await subscriber.RegisterAsync(_ => Task.FromResult(true));
 
         // Only the channel is lost, not the connection.
@@ -491,7 +491,7 @@ public class RabbitSubscriber_UnitTest
         connection.Setup(c => c.CreateChannelAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(channel.Object);
         using var brokerAnswers = new ManualResetEventSlim();
         connection.Setup(c => c.Dispose()).Callback(() => brokerAnswers.Wait());
-        var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
         await subscriber.RegisterAsync(_ => Task.FromResult(true));
 
         await Task.Run(subscriber.Dispose).WaitAsync(TimeSpan.FromSeconds(10));
@@ -510,7 +510,7 @@ public class RabbitSubscriber_UnitTest
         var connection = new Mock<IConnection>();
         connection.Setup(c => c.IsOpen).Returns(true);
         connection.Setup(c => c.CreateChannelAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(channel.Object);
-        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
         await subscriber.RegisterAsync(_ => Task.FromResult(true));
 
         var listener = subscriber.GetAsyncListener(_ => throw (isResourceUnavailable ? new ResourceUnavailableException("down") : new InvalidOperationException("bug")));
@@ -524,7 +524,7 @@ public class RabbitSubscriber_UnitTest
     public async Task Test_DisposeStopsRetrying()
     {
         var subscriber = new RabbitSubscriber<string>(
-            () => throw new InvalidOperationException("no broker"), new QueueConfig { Name = "queue.name" }, loggerFactory);
+            () => throw new InvalidOperationException("no broker"), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
         var registration = subscriber.RegisterAsync(_ => Task.FromResult(true));
         await Task.Delay(100);
         Assert.False(registration.IsCompleted);
@@ -564,12 +564,19 @@ public class RabbitSubscriber_UnitTest
     }
 
     [Fact]
+    public void Test_AQueueWithoutPrefetchCountIsRejected()
+    {
+        var error = Assert.Throws<ArgumentException>(() => new RabbitSubscriber<string>(() => Task.FromResult(Mock.Of<IConnection>()), new QueueConfig { Name = "queue.name" }, loggerFactory));
+        Assert.Contains("'queue.name' has no PrefetchCount", error.Message);
+    }
+
+    [Fact]
     public async Task Test_ThePrefetchCountIsTheConfiguredOne()
     {
-        foreach (var (configured, expected) in new (ushort?, ushort)[] { (0, 0), (50, 50) })
+        foreach (ushort expected in new ushort[] { 0, 50 })
         {
             var (connection, channel) = NewConnection();
-            using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = configured }, loggerFactory);
+            using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = expected }, loggerFactory);
             await subscriber.RegisterAsync(_ => Task.FromResult(true));
             channel.Verify(c => c.BasicQosAsync(0, expected, false, It.IsAny<CancellationToken>()), Times.Once);
         }
@@ -580,7 +587,7 @@ public class RabbitSubscriber_UnitTest
     {
         var (connection, channel) = NewConnection();
         var processed = 0;
-        var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
         await subscriber.RegisterAsync(_ => Task.FromResult(true));
         var listener = subscriber.GetAsyncListener(_ => { processed++; return Task.FromResult(true); });
 
@@ -614,7 +621,7 @@ public class RabbitSubscriber_UnitTest
         SetUpConsumer(channel, consumers);
         var processing = new TaskCompletionSource<bool>();
         var steps = new List<string>();
-        var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
         await subscriber.RegisterAsync(_ => processing.Task);
         channel.Setup(c => c.BasicAckAsync(1, false, It.IsAny<CancellationToken>())).Callback(() => steps.Add("ack"));
         channel.Setup(c => c.Dispose()).Callback(() => steps.Add("close"));
@@ -644,7 +651,7 @@ public class RabbitSubscriber_UnitTest
         channel.Setup(c => c.Dispose()).Callback(() => processing.Task.Wait());
         var closed = new TaskCompletionSource();
         connection.Setup(c => c.Dispose()).Callback(closed.SetResult);
-        var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
         await subscriber.RegisterAsync(_ => processing.Task);
         _ = consumers[0].HandleBasicDeliverAsync("tag", 1, false, "", "", new BasicProperties(), JsonSerializer.SerializeToUtf8Bytes("text"));
 
@@ -662,7 +669,7 @@ public class RabbitSubscriber_UnitTest
         var (connection, channel) = NewConnection();
         List<AsyncEventingBasicConsumer> consumers = new();
         SetUpConsumer(channel, consumers);
-        var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
         await subscriber.RegisterAsync(async (_, token) => { await Task.Delay(Timeout.Infinite, token); return true; });
         var delivery = consumers[0].HandleBasicDeliverAsync("tag", 1, false, "", "", new BasicProperties(), JsonSerializer.SerializeToUtf8Bytes("text"));
 
@@ -688,7 +695,7 @@ public class RabbitSubscriber_UnitTest
     public async Task Test_OnlyRefusedMessagesAreRejectedForGood(Exception error, bool isRequeued)
     {
         var (connection, channel) = NewConnection();
-        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
         await subscriber.RegisterAsync(_ => Task.FromResult(true));
         await subscriber.GetAsyncListener(_ => throw error)(channel.Object, Delivery(1));
         channel.Verify(c => c.BasicRejectAsync(1, isRequeued, It.IsAny<CancellationToken>()), Times.Once);
@@ -700,7 +707,7 @@ public class RabbitSubscriber_UnitTest
     public async Task Test_ATypeThatCanNotBeReadIsAFailure()
     {
         var (connection, channel) = NewConnection();
-        using var subscriber = new RabbitSubscriber<Unreadable>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        using var subscriber = new RabbitSubscriber<Unreadable>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
         await subscriber.RegisterAsync(_ => Task.FromResult(true));
         await subscriber.GetAsyncListener(_ => Task.FromResult(true))(channel.Object,
             new("tag", 1, false, "", "", Mock.Of<IReadOnlyBasicProperties>(), "{}"u8.ToArray()));
@@ -716,7 +723,7 @@ public class RabbitSubscriber_UnitTest
         factory.Setup(f => f.CreateLogger(It.IsAny<string>())).Returns(logger.Object);
         var (connection, channel) = NewConnection();
         channel.Setup(c => c.BasicAckAsync(It.IsAny<ulong>(), It.IsAny<bool>(), It.IsAny<CancellationToken>())).Throws(new IOException("closed"));
-        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, factory.Object);
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, factory.Object);
         await subscriber.RegisterAsync(_ => Task.FromResult(true));
 
         await subscriber.GetAsyncListener(_ => Task.FromResult(true))(channel.Object, Delivery(1));
@@ -735,7 +742,7 @@ public class RabbitSubscriber_UnitTest
     public async Task Test_DoesNotWaitIfNoOneTellsHowLong(int? retryAfter)
     {
         var (connection, channel) = NewConnection();
-        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
         await subscriber.RegisterAsync(_ => Task.FromResult(true));
         var calls = 0;
         // An intermittent failure must not delay the next messages.
@@ -753,7 +760,7 @@ public class RabbitSubscriber_UnitTest
     public async Task Test_StopsConsumingWhileAResourceIsNotAvailable()
     {
         var (connection, channel) = NewConnection();
-        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
         await subscriber.RegisterAsync(_ => Task.FromResult(true));
         var calls = 0;
         var listener = subscriber.GetAsyncListener(_ =>
@@ -787,7 +794,7 @@ public class RabbitSubscriber_UnitTest
     public async Task Test_TheApplicationDecidesWhenToResume(bool isReset)
     {
         var (connection, channel) = NewConnection();
-        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
         await subscriber.RegisterAsync(_ => Task.FromResult(true));
         await subscriber.GetAsyncListener(_ => throw new ResourceUnavailableException("down") { RetryAfter = TimeSpan.FromMilliseconds(500) })(channel.Object, Delivery(1));
 
@@ -807,7 +814,7 @@ public class RabbitSubscriber_UnitTest
         var (connection, channel) = NewConnection();
         List<AsyncEventingBasicConsumer> consumers = new();
         SetUpConsumer(channel, consumers);
-        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
         await subscriber.RegisterAsync(_ => Task.FromResult(true));
 
         // As when the queue is deleted.
@@ -826,7 +833,7 @@ public class RabbitSubscriber_UnitTest
     {
         var (connection, channel) = NewConnection();
         channel.Setup(c => c.QueueDeclarePassiveAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ThrowsAsync(new IOException("no queue"));
-        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
         var registration = subscriber.RegisterAsync(_ => Task.FromResult(true));
         await Task.Delay(100);
         Assert.False(registration.IsCompleted);
@@ -847,7 +854,7 @@ public class RabbitSubscriber_UnitTest
         var (connection, channel) = NewConnection();
         // As when the host doesn't answer.
         var connecting = new TaskCompletionSource<IConnection>();
-        using var subscriber = new RabbitSubscriber<string>(() => connecting.Task, new QueueConfig { Name = "queue.name" }, loggerFactory);
+        using var subscriber = new RabbitSubscriber<string>(() => connecting.Task, new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
         using var cancellation = new CancellationTokenSource();
         var registration = subscriber.RegisterAsync(_ => Task.FromResult(true), cancellation.Token);
 
@@ -871,7 +878,7 @@ public class RabbitSubscriber_UnitTest
         var accepting = new TaskCompletionSource<string>();
         channel.Setup(c => c.BasicConsumeAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<IDictionary<string, object?>>(), It.IsAny<IAsyncBasicConsumer>(), It.IsAny<CancellationToken>()))
             .Returns(accepting.Task);
-        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
         using var cancellation = new CancellationTokenSource();
         var registration = subscriber.RegisterAsync(_ => Task.FromResult(true), cancellation.Token);
         Assert.Single(channel.Invocations, i => i.Method.Name == nameof(IChannel.BasicConsumeAsync));
@@ -888,7 +895,7 @@ public class RabbitSubscriber_UnitTest
     public async Task Test_CancellingAfterRegisteringHasNoEffect()
     {
         var (connection, channel) = NewConnection();
-        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
         using var cancellation = new CancellationTokenSource();
         await subscriber.RegisterAsync(_ => Task.FromResult(true), cancellation.Token);
         cancellation.Cancel();
@@ -906,7 +913,7 @@ public class RabbitSubscriber_UnitTest
             .Callback(new InvocationAction(i => consumer = (AsyncEventingBasicConsumer?)i.Arguments[6])).ReturnsAsync("tag");
         var received = new TaskCompletionSource<(string?, CancellationToken)>();
         MessageHandler<string> handler = (message, _) => Task.FromResult<string?>(message + " handled");
-        var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory, [handler]);
+        var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory, [handler]);
         await subscriber.RegisterAsync((message, token) => { received.SetResult((message, token)); return Task.FromResult(true); });
         await consumer!.HandleBasicDeliverAsync("tag", 1, false, "", "", new BasicProperties(), JsonSerializer.SerializeToUtf8Bytes("text"));
 
@@ -923,7 +930,7 @@ public class RabbitSubscriber_UnitTest
     {
         var (connection, channel) = NewConnection();
         var connecting = new TaskCompletionSource<IConnection>();
-        var subscriber = new RabbitSubscriber<string>(() => connecting.Task, new QueueConfig { Name = "queue.name" }, loggerFactory, key: "SALES_Q");
+        var subscriber = new RabbitSubscriber<string>(() => connecting.Task, new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory, key: "SALES_Q");
         async Task Check(HealthStatus status, params string[] texts)
         {
             var report = await subscriber.ReportHealthStatusAsync();
@@ -967,7 +974,7 @@ public class RabbitSubscriber_UnitTest
     public async Task Test_TheHealthTellsWhatHappensToTheMessages()
     {
         var (connection, channel) = NewConnection();
-        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
         await subscriber.RegisterAsync(_ => Task.FromResult(true));
         async Task<string> Describe()
         {
@@ -1002,7 +1009,7 @@ public class RabbitSubscriber_UnitTest
     {
         var (connection, channel) = NewConnection();
         channel.Setup(c => c.BasicCancelAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>())).ThrowsAsync(new IOException("lost"));
-        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
         await subscriber.RegisterAsync(_ => Task.FromResult(true));
 
         await subscriber.UnSubscribeAsync();
@@ -1016,7 +1023,7 @@ public class RabbitSubscriber_UnitTest
         AsyncEventingBasicConsumer? consumer = null;
         channel.Setup(c => c.BasicConsumeAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<IDictionary<string, object?>>(), It.IsAny<IAsyncBasicConsumer>(), It.IsAny<CancellationToken>()))
             .Callback(new InvocationAction(i => consumer = (AsyncEventingBasicConsumer?)i.Arguments[6])).ReturnsAsync("tag");
-        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
         await subscriber.RegisterAsync(_ => Task.FromResult(true));
         Assert.True(subscriber.IsHealthy);
 

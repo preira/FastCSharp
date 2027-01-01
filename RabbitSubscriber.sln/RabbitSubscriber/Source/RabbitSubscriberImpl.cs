@@ -17,6 +17,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
     private readonly object _lock = new ();
     readonly private Func<Task<IConnection>> connect;
     private QueueConfig QConfig { get; }
+    private readonly ushort prefetchCount;
     private IConnection? connection;
     private IChannel? channel;
 
@@ -52,6 +53,8 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
         this.connect = connect;
         stopping = disposing.Token;
         QConfig = queue;
+        // The configuration already rejects a queue without it.
+        prefetchCount = queue.PrefetchCount ?? throw new ArgumentException($"Queue '{key ?? queue.Name}' has no PrefetchCount.", nameof(queue));
         name = $"{nameof(RabbitSubscriber<T>)}<{typeof(T).Name}> [{key ?? queue.Name}]";
         Options = QConfig.Options;
 
@@ -60,8 +63,6 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
         _consumerTag = Guid.NewGuid().ToString();
     }
 
-    // No limit. The configuration requires a value, so it only applies to a queue that wasn't validated.
-    private const ushort DefaultPrefetchCount = 0;
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan HealthTimeout = TimeSpan.FromSeconds(5);
@@ -329,7 +330,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
             await channel!.QueueDeclarePassiveAsync(queue: QConfig.Name!, CancellationToken.None);
 
             // BasicQos configuration setting from config read.
-            await channel.BasicQosAsync(prefetchSize: 0, QConfig.PrefetchCount ?? DefaultPrefetchCount, global: false, CancellationToken.None);
+            await channel.BasicQosAsync(prefetchSize: 0, prefetchCount, global: false, CancellationToken.None);
 
             // It may have been paused meanwhile.
             cancellation.ThrowIfCancellationRequested();
