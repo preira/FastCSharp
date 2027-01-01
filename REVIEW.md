@@ -116,6 +116,7 @@ As alterações ficam por commitar até serem revistas.
 | Mensagens rejeitadas de vez | `UnauthorizedAccessException` é definitivo: o subscriber valida a autorização do pedido, e sem ela a mensagem nunca vai ser aceite sem uma correção. `InvalidMessageException`, no Common, é para uma mensagem imprópria por validação semântica ou de contexto. O README avisa que o .NET também lança a primeira ao aceder a ficheiros. |
 | Logs do subscriber | Dizem sempre a fila, e avisam quando o callback devolve `false`. Sem o id da mensagem, que vive no envelope da aplicação e vinha sempre vazio. |
 | Publicação no NuGet | Um workflow do GitHub, `publish.yml`, começado à mão no `main` e com aprovação. Só publica as versões que ainda não existem, e só de um commit que passou nos testes. Sem chave guardada: o NuGet confia no workflow (*Trusted Publishing*). As DLL deixam de levar o caminho da máquina onde foram compiladas. |
+| Código novo no SonarCloud | No `main`, conta desde a versão anterior. A versão atual é o título no topo do `CHANGELOG.md`: a seguir a publicar, as alterações novas vão para um título novo, como "Unreleased". Antes não se indicava a versão, e contava tudo desde maio de 2025, pelo que o `main` podia reprovar com um PR aprovado. Num PR contam só as linhas alteradas. |
 
 ## Por discutir
 Nada, de momento.

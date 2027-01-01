@@ -69,9 +69,17 @@ jobs:
             throw "SONAR_TOKEN is missing"
           }
 
+          # New code is what changed since the previous version. The packages have different ones, so it is the top of the changelog.
+          $heading = Select-String -Path CHANGELOG.md -Pattern '^## (.+)$' | Select-Object -First 1
+          if (-not $heading) {
+            throw "CHANGELOG.md has no version"
+          }
+          $version = $heading.Matches[0].Groups[1].Value.Trim()
+
           & .\.sonar\scanner\dotnet-sonarscanner begin `
             /k:"preira_FastCSharp" `
             /o:"preira" `
+            /v:"$version" `
             /d:sonar.token="$env:SONAR_TOKEN" `
             /d:sonar.host.url="https://sonarcloud.io" `
             /d:sonar.cs.vscoveragexml.reportsPaths="coverage.xml"
