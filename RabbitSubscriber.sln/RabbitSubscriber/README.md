@@ -202,7 +202,7 @@ The subscriber can be reset by calling:
 ```csharp 
 await subscriber.ResetAsync();
 ```
-This is useful when the ```OnReset``` event is fired. It also ends the wait for a resource.  
+This is useful when the ```OnReset``` event is fired, but not with ```OnClose```, which would never be: the circuit only closes after processing a message. It also ends the wait for a resource.  
 
 
 Check the FastCSharp.CircuitBreaker package for more information on circuit breakers.  

@@ -28,6 +28,8 @@ CircuitBreaker, Publisher, Subscriber and RabbitSubscriber 4.0.0. Pool, RabbitCo
 
 **[FastCSharp.CircuitBreaker](CircuitBreaker.sln/CircuitBreaker/README.md#migrating-to-40)**
 * Cancelled calls don't count as failures.
+* The log has a warning each time that a circuit opens, and once per backoff while the resource is down.
+* `OnClose` is a new event, called when the resource is back. The one of `CircuitBreakerBuilder`, which was called before testing it, is `OnReset`.
 * A missing section, an unknown setting or an unknown `Type` throws, instead of being ignored.
 
 **[FastCSharp.Observability](Observability.sln/Observability/README.md#migrating-to-20)**

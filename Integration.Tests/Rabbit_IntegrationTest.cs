@@ -945,6 +945,10 @@ public class Rabbit_IntegrationTest
         var subscriber = services.GetRequiredService<ISubscriber<Order>>();
         var circuit = services.GetRequiredService<IEventDrivenCircuitBreaker>();
         int opened = 0, reset = 0, attempts = 0;
+        // As an alert, which is only sent once.
+        ConcurrentQueue<string> alerts = new();
+        circuit.OnOpen += opened => { if (!opened.IsReopening) alerts.Enqueue("down"); return Task.CompletedTask; };
+        circuit.OnClose += _ => { alerts.Enqueue(Volatile.Read(ref attempts) > 2 ? "back" : "too soon"); return Task.CompletedTask; };
         var isWorking = false;
         circuit.OnOpen += async _ => { Interlocked.Increment(ref opened); await subscriber.UnSubscribeAsync(); };
         circuit.OnReset += async _ => { await subscriber.ResetAsync(); Interlocked.Increment(ref reset); };
@@ -958,10 +962,12 @@ public class Rabbit_IntegrationTest
         Assert.True(await Publish(services, "SALES", 1));
         await Broker.Eventually(() => Task.FromResult(reset >= 2), "the circuit opens and resets twice");
         Assert.InRange(attempts, 2, 20);
+        Assert.Equal(["down"], alerts);
         Volatile.Write(ref isWorking, true);
 
         await Broker.Eventually(async () => !circuit.IsOpen && await Broker.MessagesAsync("breaker") == 0, "the message is processed");
         Assert.True(opened >= 2);
+        Assert.Equal(["down", "back"], alerts);
     }
 
     [IntegrationTheory]

@@ -12,14 +12,16 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
 {
     // Protects the fields below, and the strategy. Never held while calling callbacks or event listeners.
     private readonly object stateLock = new();
-    // The changes to notify, by order.
-    private readonly Queue<CircuitStatus> changes = new();
+    // What is to be done about each change, by order.
+    private readonly Queue<(CircuitStatus Status, Func<Task> Handle)> changes = new();
     private bool isNotifying;
     // The strategy is being called, with the lock.
     private bool isRegistering;
     private CircuitStatus status = CircuitStatus.CLOSED;
     private DateTime closeTimestamp;
     private TimeSpan backoff;
+    // When it first opened since it was last closed. Null if it is closed.
+    private DateTime? openSince;
     // How many times the circuit opened. Tells which calls started before the last time it did.
     private long openings;
     // The attempt that decides whether a half closed circuit closes or opens again.
@@ -51,7 +53,12 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
         return true;
     }
 
-    public override bool Close() => ChangeStatus(CircuitStatus.CLOSED);
+    public override bool Close()
+    {
+        var hasChanged = ChangeStatus(CircuitStatus.CLOSED);
+        Notify();
+        return hasChanged;
+    }
 
     public override bool Closing()
     {
@@ -74,15 +81,20 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     }
 
     /// <summary>
-    /// The circuit opened. Called once each time. The next change is only handled after the task ends.
+    /// The circuit opened, or opened again. Called once each time. The next change is only handled after the task ends.
     /// </summary>
-    protected virtual Task OnOpenedAsync() => Task.CompletedTask;
+    protected virtual Task OnOpenedAsync(CircuitOpened opened) => Task.CompletedTask;
 
     /// <summary>
     /// The backoff is over. Called once each time, whether it was noticed by the timer or by a call. 
     /// The next change is only handled after the task ends.
     /// </summary>
     protected virtual Task OnHalfClosedAsync() => Task.CompletedTask;
+
+    /// <summary>
+    /// The resource is back. Called once each time, after being open. The next change is only handled after the task ends.
+    /// </summary>
+    protected virtual Task OnClosedAsync(CircuitClosed closed) => Task.CompletedTask;
 
     /// <summary>
     /// Starts notifying the changes, unless someone already is. Does nothing when it is the strategy that changes the circuit, 
@@ -103,7 +115,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     {
         while (true)
         {
-            CircuitStatus change;
+            (CircuitStatus Status, Func<Task> Handle) change;
             lock (stateLock)
             {
                 if (!changes.TryDequeue(out change))
@@ -114,11 +126,11 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
             }
             try
             {
-                await (change == CircuitStatus.OPEN ? OnOpenedAsync() : OnHalfClosedAsync()).ConfigureAwait(false);
+                await change.Handle().ConfigureAwait(false);
             }
             catch (Exception e)
             {
-                Logger.LogError(e, "Failed to handle the change of the circuit {CircuitBreaker} to {Status}.", Name, change);
+                Logger.LogError(e, "Failed to handle the change of the circuit {CircuitBreaker} to {Status}.", Name, change.Status);
             }
         }
     }
@@ -129,9 +141,52 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
         {
             var hasChanged = status != newStatus;
             status = newStatus;
-            if (hasChanged && newStatus != CircuitStatus.CLOSED) changes.Enqueue(newStatus);
+            if (hasChanged && NewHandler(newStatus) is { } handle) changes.Enqueue((newStatus, handle));
             return hasChanged;
         }
+    }
+
+    // With the lock, since it may have changed again when the handler is called.
+    private Func<Task>? NewHandler(CircuitStatus newStatus)
+    {
+        var now = DateTime.UtcNow;
+        switch (newStatus)
+        {
+            case CircuitStatus.OPEN:
+                var opened = new CircuitOpened(Name, openSince != null, openSince ?? now, backoff);
+                openSince = opened.Since;
+                return () => HandleOpenedAsync(opened);
+            case CircuitStatus.CLOSED when openSince is { } since:
+                openSince = null;
+                return () => HandleClosedAsync(new CircuitClosed(Name, since, now - since));
+            case CircuitStatus.HALF_CLOSED:
+                return OnHalfClosedAsync;
+            default:
+                // It was never open.
+                return null;
+        }
+    }
+
+    private Task HandleOpenedAsync(CircuitOpened opened)
+    {
+        if (opened.IsReopening)
+        {
+            Logger.LogWarning("The circuit {CircuitBreaker} is still open, since {Since:u}. The resource will be tested again in {Backoff}.", opened.CircuitBreaker, opened.Since, opened.Backoff);
+        }
+        else
+        {
+            Logger.LogWarning("The circuit {CircuitBreaker} opened. The resource will be tested in {Backoff}.", opened.CircuitBreaker, opened.Backoff);
+        }
+        return OnOpenedAsync(opened);
+    }
+
+    private Task HandleClosedAsync(CircuitClosed closed)
+    {
+        if (Logger.IsEnabled(LogLevel.Information))
+        {
+            Logger.LogInformation("The circuit {CircuitBreaker} closed: the resource is back after {Duration}.", closed.CircuitBreaker, closed.Duration);
+        }
+        return OnClosedAsync(closed);
     }
 
     public bool IsOpen

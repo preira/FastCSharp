@@ -1166,6 +1166,88 @@ public class HalfClosedCircuit_UnitTest
         Assert.Equal(2, logger.Errors);
     }
 
+    [Fact]
+    public void TheEventsTellANewProblemFromTheSameOneAndWhenItEnds()
+    {
+        var circuit = new EventDrivenCircuitBreaker(new FailuresThresholdBreakerStrategy(1, new FixedBackoff(Util._10_sec_backoff)));
+        List<CircuitOpened> opened = new();
+        List<CircuitClosed> closed = new();
+        circuit.OnOpen += o => { opened.Add(o); return Task.CompletedTask; };
+        circuit.OnClose += c => { closed.Add(c); return Task.CompletedTask; };
+        var succeed = circuit.Wrap(() => true);
+
+        // Closed all along.
+        succeed();
+        Fail(circuit);
+        succeed();
+        Assert.Empty(opened);
+        Fail(circuit);
+        Fail(circuit);
+        circuit.CancelBackoff();
+        Assert.Empty(closed);
+        // The test fails.
+        Fail(circuit);
+        circuit.CancelBackoff();
+        Assert.Empty(closed);
+        succeed();
+        succeed();
+        Assert.Equal([false, true], opened.Select(o => o.IsReopening));
+        Assert.Equal(opened[0].Since, opened[1].Since);
+        Assert.Equal(Util._10_sec_backoff, opened[1].Backoff);
+        var end = Assert.Single(closed);
+        Assert.Equal(opened[0].Since, end.Since);
+        Assert.InRange(end.Duration, TimeSpan.Zero, TimeSpan.FromSeconds(10));
+
+        // Another problem.
+        Fail(circuit);
+        Fail(circuit);
+        Assert.False(opened[2].IsReopening);
+        Assert.True(opened[2].Since >= end.Since + end.Duration);
+    }
+
+    [Fact]
+    public void ACircuitThatNeverOpenedDoesNotTellThatItClosed()
+    {
+        var circuit = new EventDrivenCircuitBreaker(new FailuresThresholdBreakerStrategy(1, new FixedBackoff(Util._10_sec_backoff)));
+        var closed = 0;
+        circuit.OnClose += _ => { closed++; return Task.CompletedTask; };
+        circuit.Closing();
+        circuit.Wrap(() => true)();
+        Assert.True(circuit.IsClosed);
+        Assert.Equal(0, closed);
+    }
+
+    [Fact]
+    public void AListenerMayAcceptAnyObject()
+    {
+        var circuit = new EventDrivenCircuitBreaker(new FailuresThresholdBreakerStrategy(0, new FixedBackoff(Util._10_sec_backoff)));
+        List<object> called = new();
+        Func<object, Task> general = o => { called.Add(o); return Task.CompletedTask; };
+        Func<CircuitOpened, Task> specific = o => { called.Add(o); return Task.CompletedTask; };
+        circuit.OnOpen += specific;
+        circuit.OnOpen += general;
+        circuit.OnOpen += general;
+        circuit.OnOpen -= general;
+        Fail(circuit);
+        Assert.Equal(2, called.Count);
+        Assert.All(called, o => Assert.IsType<CircuitOpened>(o));
+    }
+
+    [Fact]
+    public async Task AListenerOfCloseMayOpenTheCircuitAgain()
+    {
+        var circuit = new EventDrivenCircuitBreaker(new FailuresThresholdBreakerStrategy(0, new FixedBackoff(Util._10_sec_backoff)));
+        List<string> events = new();
+        circuit.OnOpen += o => { events.Add(o.IsReopening ? "reopen" : "open"); return Task.CompletedTask; };
+        circuit.OnReset += _ => { events.Add("reset"); return Task.CompletedTask; };
+        circuit.OnClose += _ => { events.Add("close"); circuit.Open(Util._10_sec_backoff); return Task.CompletedTask; };
+        Fail(circuit);
+        circuit.CancelBackoff();
+        Assert.True(await circuit.WrapAsync(() => Task.FromResult(true))());
+        Assert.Equal(["open", "reset", "close", "open"], events);
+        Assert.True(circuit.IsOpen);
+    }
+
     private sealed class ErrorCounter : Microsoft.Extensions.Logging.ILogger
     {
         public int Errors;

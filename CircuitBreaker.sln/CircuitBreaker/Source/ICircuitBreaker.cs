@@ -21,7 +21,7 @@ public interface ICircuitBreaker : IHealthReporter
 }
 
 /// <summary>
-/// A circuit breaker that notifies when the circuit opens, and when the backoff ends without waiting for the next call. 
+/// A circuit breaker that notifies when the circuit opens, when the backoff ends without waiting for the next call, and when the circuit closes. 
 /// Suits resources that can be paused, such as a subscriber.
 /// </summary>
 /// <remarks>
@@ -31,10 +31,17 @@ public interface ICircuitBreaker : IHealthReporter
 /// </remarks>
 public interface IEventDrivenCircuitBreaker : ICircuitBreaker
 {
-    /// <summary>The circuit opened. The argument is the circuit breaker.</summary>
-    event Func<object, Task> OnOpen;
-    /// <summary>The backoff is over and the resource may be tested. The argument is the circuit breaker.</summary>
+    /// <summary>
+    /// The circuit opened, or opened again because a test after the backoff failed. The argument tells which.
+    /// </summary>
+    event Func<CircuitOpened, Task> OnOpen;
+    /// <summary>The backoff is over and the resource may be tested, so it may still be down. The argument is the circuit breaker.</summary>
     event Func<object, Task> OnReset;
+    /// <summary>
+    /// The resource is back: a call succeeded after the backoff, and the circuit closed. 
+    /// Don't wait for it to resume what makes the calls, since without calls nothing is tested. Use OnReset.
+    /// </summary>
+    event Func<CircuitClosed, Task> OnClose;
 
     /// <summary>
     /// Cancels the backoff and starts closing the circuit.

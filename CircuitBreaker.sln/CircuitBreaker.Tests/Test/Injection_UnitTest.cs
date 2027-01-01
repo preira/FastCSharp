@@ -262,7 +262,33 @@ public class Injection_UnitTest
 
         Assert.Equal("B", (await breaker.ReportHealthStatusAsync()).Name);
         Assert.Equal("A", (await provider.GetRequiredKeyedService<ICircuitBreaker>("A").ReportHealthStatusAsync()).Name);
-        Assert.Contains("circuit B failed", Assert.Single(logs.Messages));
+        Assert.Single(logs.Messages, m => m.Contains("circuit B failed"));
+    }
+
+    [Theory]
+    [InlineData("CircuitBreaker")]
+    [InlineData("BlockingCircuitBreaker")]
+    [InlineData("EventDrivenCircuitBreaker")]
+    public void TheLogTellsWhenTheCircuitOpensAndCloses(string type)
+    {
+        var logs = new Logs();
+        var services = new ServiceCollection();
+        services.AddSingleton<ILoggerFactory>(logs);
+        services.AddCircuitBreaker(Configuration($$"""{ "A": {{Breaker(type)}} }"""), "A");
+        using var provider = services.BuildServiceProvider();
+        var breaker = (AbstractBreaker)provider.GetRequiredService<ICircuitBreaker>();
+        void HalfClose() { breaker.Closing(); }
+
+        breaker.Open(TimeSpan.FromSeconds(10));
+        HalfClose();
+        Fail(breaker);
+        HalfClose();
+        breaker.Wrap(() => true)();
+        breaker.Wrap(() => true)();
+        Assert.Collection(logs.Messages,
+            m => Assert.StartsWith("Warning: The circuit A opened.", m),
+            m => Assert.StartsWith("Warning: The circuit A is still open, since", m),
+            m => Assert.StartsWith("Information: The circuit A closed", m));
     }
 
     private static IConfiguration Configuration(string json) =>
@@ -277,6 +303,6 @@ public class Injection_UnitTest
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) => 
-            Messages.Enqueue(formatter(state, exception));
+            Messages.Enqueue($"{logLevel}: {formatter(state, exception)}");
     }
 }

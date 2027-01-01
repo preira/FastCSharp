@@ -73,7 +73,7 @@ public class Payments([FromKeyedServices("PaymentsBreaker")] ICircuitBreaker bre
 |---|---|
 | `CircuitBreaker` (default) | Calls fail immediately. |
 | `BlockingCircuitBreaker` | Calls wait until the end of the backoff, and then fail. `Wrap` blocks the thread meanwhile, and `WrapAsync` doesn't. |
-| `EventDrivenCircuitBreaker` | Calls fail immediately. Inject `IEventDrivenCircuitBreaker` to be notified with `OnOpen` and, at the end of the backoff, with `OnReset`. |
+| `EventDrivenCircuitBreaker` | Calls fail immediately. Inject `IEventDrivenCircuitBreaker` to be notified with `OnOpen`, with `OnReset` at the end of the backoff, and with `OnClose` when the resource is back. See [Events](#events). |
 
 `Strategy` tells when to open the circuit. `FailureThresholdStrategy` tolerates `Threshold` consecutive failures and opens on the next one. With `"OpenImmediately": true` it opens on the first exception that isn't a `CircuitException`.  
 
@@ -222,21 +222,34 @@ builder.Services.AddCircuitBreaker(builder.Configuration);
 
 ## Events
 Use them to react to the state of the circuit, e.g. to alert someone, to use an alternative, or to pause something else. They are available in the `EventDrivenCircuitBreaker`.  
-* `OnOpen` is called each time the circuit opens, including when a test after the backoff fails. While the resource is down, that is once per backoff: avoid repeating the alert.
-* `OnReset` is called at the end of the backoff, before testing the resource. **It doesn't mean that the resource is back**: the health is `Degraded` until a test succeeds.
 
-They accept asynchronous listeners, which return a `Task`:  
+| Event | When | Argument |
+|---|---|---|
+| `OnOpen` | The circuit opens, **and each time it opens again** because the resource is still down, once per backoff | `CircuitOpened`, with the name of the circuit, `IsReopening`, `Since` and `Backoff` |
+| `OnReset` | At the end of the backoff, **before testing the resource**, which may still be down | The circuit breaker |
+| `OnClose` | A test succeeded: the resource is back | `CircuitClosed`, with the name of the circuit, `Since` and `Duration` |
+
+**To alert someone**, ignore the times that it opens again:  
 ```csharp
-circuit.OnOpen += async _ => await alerts.SendAsync("The orders API is down");
+circuit.OnOpen += async opened => { if (!opened.IsReopening) await alerts.SendAsync($"{opened.CircuitBreaker} is down"); };
+circuit.OnClose += async closed => await alerts.ClearAsync($"{closed.CircuitBreaker} is back after {closed.Duration}");
+```
+**To pause something else**, such as a subscriber that doesn't use the circuit itself, don't ignore them:  
+```csharp
 circuit.OnOpen += async _ => await subscriber.UnSubscribeAsync();
 circuit.OnReset += async _ => await subscriber.ResetAsync();
 ```
-The last two lines pause a subscriber that doesn't use the circuit itself. The ones that do already wait.  
+**Resume with `OnReset`, and not with `OnClose`.** The circuit only closes after a call succeeds. If what makes the calls waits for `OnClose`, there is no call and it waits forever.  
+
+About the listeners, which return a `Task`:  
 * They are called in the order of the changes, but the circuit breaker doesn't wait for them to end. A slow one, such as a subscriber waiting for its queue, doesn't delay the others.
 * `OnReset` may be called before the listeners of `OnOpen` end, if they take longer than the backoff. The subscribers of FastCSharp handle it: the last call wins. If yours can't overlap, synchronize them.
 * If one fails, the error is logged, and neither the other listeners nor the circuit are affected.
 * The protected call doesn't wait for them, nor gets their errors.
 * The part of a listener before its first `await` does delay the others, so don't block there.
+
+## Log
+All the types of circuit breaker log when the circuit opens and when it is still open after a test, as a `Warning`, and when it closes, as `Information`. While the resource is down that is one warning per backoff. To hide them, raise the level of the category, e.g. `"FastCSharp.Circuit.Breaker": "Error"` in `Logging:LogLevel`.  
 
 ## Circuit Breaker Workflows
 
@@ -382,6 +395,10 @@ sequenceDiagram
 * Negative values in the configuration throw an exception. They used to be accepted, and with a negative duration the circuit didn't stay open.
 * Cancelled calls no longer count as failures. See [Usage](#usage) if you make your own timeouts with `CancelAfter`.
 * The listeners of `OnOpen` and `OnReset` return a `Task`, instead of `void`. Asynchronous ones don't change. In the others, add `return Task.CompletedTask`.
+* The argument of `OnOpen` is a `CircuitOpened` instead of the circuit breaker. Listeners that don't use it don't change.
+* **`OnClose` is new, and isn't the one of `CircuitBreakerBuilder`**, which was called at the end of the backoff, without testing the resource. Replace that one with `OnReset`. A subscriber that is resumed with the new `OnClose` stays paused forever.
+* Other implementations of `IEventDrivenCircuitBreaker`, such as the ones for tests, need the new event.
+* The log tells when the circuit opens, is still open and closes. See [Log](#log).
 * Circuit breakers are only available through dependency injection. `CircuitBreakerFactory` and `CircuitBreakerBuilder` were removed, and the circuit breakers can't be created with `new`. Use `services.AddCircuitBreaker(configuration)` and inject `ICircuitBreaker` or `IEventDrivenCircuitBreaker`.
 * Custom strategies, backoffs and circuit breakers are added to the services. See [Your own strategies](#your-own-strategies). A `BreakerStrategy` now has access to its `Breaker`, without which it could not open the circuit.
 * A missing configuration section used to disable the circuit breaker with a warning. It now throws an exception: use `"Enabled": false` instead.
