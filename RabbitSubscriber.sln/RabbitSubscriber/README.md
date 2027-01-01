@@ -75,11 +75,24 @@ See [FastCSharp.RabbitCommon](https://github.com/preira/FastCSharp/blob/main/Rab
 | The callback throws a `ResourceUnavailableException`, including `CircuitException` and `OpenCircuitException` | The message returns to the queue **without** counting towards its delivery limit |
 | The message can't be read, or the callback throws `UnauthorizedAccessException` | The message is rejected for good |
 | The connection is lost | It is recovered automatically and the subscriber keeps consuming, unless it was unsubscribed |
-| Only the channel is closed, or the queue is deleted | Nothing: check the health, which is unhealthy even if the queue is created again, and call `ResetAsync()` |
+| Only the channel is closed, or the queue is deleted | It tries again every 5 seconds, as when starting, unless it was unsubscribed. The health is unhealthy meanwhile |
+| The subscriber is disposed, or the application stops, while the callback is running | It waits for it up to 5 seconds. If the callback is cancelled by its `CancellationToken`, the message returns to the queue **without** counting towards its delivery limit. If it doesn't end in time, the message is delivered again, and counts |
 
 The subscriber doesn't limit the attempts nor waits between them: that is up to the queue. **Set a delivery limit and a dead letter exchange**, as described in [Topology](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#topology).  
 
 A warning is logged every 5 times that a message is delivered again. To change it set `RedeliveriesPerWarning` in the queue to a number lower than its delivery limit, or to 0 to disable it.  
+
+## Concurrency and `PrefetchCount`
+**Each subscriber processes one message at a time**, in the order in which they are delivered. To process more at the same time, run more subscribers of the same queue, such as more instances of the application. The order between them isn't guaranteed.  
+
+`PrefetchCount` isn't the number of messages that are processed at the same time. It is how many the broker delivers in advance, so that the next one is already there when the previous one ends. It is 10 by default.  
+* Use 1 if the messages take long to process, so that they don't wait in a busy subscriber while another one is free.
+* Use more if they take less than the time to reach the broker.
+* With 0 there is no limit in the subscriber. In our tests with RabbitMQ 4.4 the broker delivered 2000.
+
+**The broker closes the channel if a message isn't acknowledged in time**, [30 minutes by default](https://www.rabbitmq.com/docs/consumers#acknowledgement-timeout). That includes the time it waits for the previous ones in the subscriber: with 10, each one may take almost 3 minutes. The subscriber recovers, but the message is delivered again. If one message alone may take longer, change that limit in the queue.  
+
+When the subscriber is paused or disposed, the messages that were delivered in advance return to the queue, without counting towards their delivery limit.  
 
 ## Adding a Circuit Breaker
 
@@ -164,13 +177,17 @@ This is a useful callback when a circuit breaker is triggered and the ```OnReset
 Check the FastCSharp.CircuitBreaker package for more information on circuit breakers.  
 
 ## Health
-`ReportHealthStatusAsync` is healthy while the subscriber is consuming, or paused with `UnSubscribeAsync`, which is told in the description. It is unhealthy without a connection, without the queue, or if the broker cancelled the consumer. It waits 5 seconds at most for the broker.  
+`ReportHealthStatusAsync` is healthy while the subscriber is consuming, or paused with `UnSubscribeAsync`, which is told in the description. It is unhealthy without a connection, without the queue, or if the broker cancelled the consumer, until the subscriber recovers. It waits 5 seconds at most for the broker.  
 
 `IsHealthy` does the same but blocks the thread meanwhile.  
 
 ## Migrating to 4.0
 * `RegisterAsync` accepts a `CancellationToken`, handlers are now `MessageHandler<T>`, and must be added before `RegisterAsync`. See [Migrating FastCSharp.Subscriber](https://github.com/preira/FastCSharp/blob/main/Subscriber.sln/Subscriber/README.md#migrating-to-40).
-* `IsHealthy` is `false` when the subscriber isn't paused and isn't consuming, such as after the queue was deleted and created again.
+* `IsHealthy` is `false` when the subscriber isn't paused and isn't consuming, such as after the queue was deleted.
+* **`PrefetchCount` is 10 by default, instead of unlimited.** Set it to 0 to keep the previous behaviour.
+* The subscriber also recovers when only the channel is closed, or the queue is deleted and created again.
+* Disposing a subscriber waits up to 5 seconds for the message that is being processed, and acknowledges it. Before, it was delivered again.
+* Pausing stops at once: the messages that were delivered in advance return to the queue, instead of being processed.
 * Subscribers are only available through dependency injection and there is no factory: replace `new RabbitSubscriberFactory(...)` and `NewSubscriber<T>("QUEUE")` with `services.AddRabbitSubscriber<T>(configuration, "QUEUE")`, and inject `ISubscriber<T>`. The container disposes it.
 * The section `RabbitSubscriberConfig` was replaced with `RabbitConfig`. Move the hosts and credentials to `Connections`, `VirtualHost` to `VHost` in `Subscribers`, and the queues to `Subscribers`.
 * `ChannelMax` was being ignored when set in the configuration and is now applied.

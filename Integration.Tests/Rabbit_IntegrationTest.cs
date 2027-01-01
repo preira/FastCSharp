@@ -359,6 +359,52 @@ public class Rabbit_IntegrationTest
         await Broker.Eventually(async () => await Broker.MessagesAsync("nack") == 0, "the queue is empty");
     }
 
+    [IntegrationTheory]
+    [InlineData("stopped", false)]
+    [InlineData("stoppedpaused", true)]
+    public async Task StoppingAcknowledgesTheMessageBeingProcessedAndReturnsTheOthers(string name, bool isPaused)
+    {
+        await Broker.DeclareAsync(name);
+        var configuration = Broker.Configuration(name);
+        configuration["RabbitConfig:Subscribers:0:Queues:SALES_Q:PrefetchCount"] = "10";
+        var services = Services(configuration);
+        Assert.True(await Publish(services, "SALES", 1, 2, 3, 4, 5));
+        ConcurrentQueue<int> started = new();
+        var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
+        await subscriber.RegisterAsync(async order =>
+        {
+            started.Enqueue(order!.Id);
+            await Task.Delay(2000);
+            return true;
+        });
+        await Broker.Eventually(() => Task.FromResult(!started.IsEmpty), "the first message is received");
+
+        if (isPaused) await subscriber.UnSubscribeAsync();
+        await services.DisposeAsync();
+        Assert.Single(started);
+        await Broker.Eventually(async () => await Broker.MessagesAsync(name) == 4, "only that message is removed from the queue");
+        await Task.Delay(2500);
+        Assert.Single(started);
+    }
+
+    [IntegrationFact]
+    public async Task TheSubscriberRecoversWhenTheBrokerClosesOnlyTheChannel()
+    {
+        await Broker.DeclareAsync("channelclosed");
+        await using var services = Services(Broker.Configuration("channelclosed"));
+        var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
+        var received = await Consume(subscriber);
+
+        // As when a message isn't acknowledged in time, which takes the broker longer to notice.
+        var field = subscriber.GetType().GetField("channel", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        await ((IChannel)field!.GetValue(subscriber)!).BasicAckAsync(999, multiple: false);
+        await Broker.Eventually(() => Task.FromResult(!subscriber.IsHealthy), "the subscriber notices");
+
+        Assert.True(await Publish(services, "SALES", 1));
+        await Received(received, 1);
+        Assert.True(subscriber.IsHealthy);
+    }
+
     [IntegrationFact]
     public async Task InjectedHandlersRunBeforeTheCallback()
     {
@@ -696,6 +742,7 @@ public class Rabbit_IntegrationTest
         Assert.True(subscriber.IsHealthy);
 
         await Broker.DeleteQueueAsync("deletedqueue");
+        await Broker.Eventually(() => Task.FromResult(!subscriber.IsHealthy), "the subscriber notices");
         // The connection is the same, and knew the queue.
         for (var i = 0; i < 2; i++) await Assert.ThrowsAsync<PermanentFailureException>(() => publisher.To("SALES_QUEUE").PublishAsync(new Order(2)));
         await Assert.ThrowsAsync<PermanentFailureException>(() => publisher.To("SALES_QUEUE").PublishAsync([new Order(2), new Order(3)]));
@@ -704,9 +751,7 @@ public class Rabbit_IntegrationTest
 
         await Broker.DeclareAsync("deletedqueue");
         Assert.True(await publisher.To("SALES_QUEUE").PublishAsync(new Order(4)));
-        // The queue is there, but the consumer isn't.
-        Assert.False(subscriber.IsHealthy);
-        await subscriber.ResetAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        // The subscriber tries again every 5 seconds.
         await Received(received, 4);
         Assert.True(subscriber.IsHealthy);
     }

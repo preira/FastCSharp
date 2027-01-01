@@ -287,7 +287,7 @@ public class RabbitSubscriber_UnitTest
             connection.Setup(conn => conn.IsOpen).Returns(false);
             
             // Loops until the connection is recovered
-            var resetTask = subscriber.ResetConnectionAsync();
+            var resetTask = subscriber.ResetAsync();
 
             // this is time sensitive because we need to ensure the reset task is running and has already failed.
             await Task.Delay(500);
@@ -339,7 +339,7 @@ public class RabbitSubscriber_UnitTest
             channel.Setup(_channel => _channel.IsOpen).Returns(false);
             await Task.Delay(delay);
             
-            var resetTask = Task.Run(() => subscriber.ResetConnectionAsync());
+            var resetTask = Task.Run(() => subscriber.ResetAsync());
             await Task.Delay(delay);
             channel.Setup(_channel => _channel.IsClosed).Returns(false);
             channel.Setup(_channel => _channel.IsOpen).Returns(true);
@@ -456,7 +456,7 @@ public class RabbitSubscriber_UnitTest
             return connection.Object;
         }, new QueueConfig { Name = "queue.name" }, loggerFactory);
 
-        await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => subscriber.ResetConnectionAsync()));
+        await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => subscriber.RegisterAsync(_ => Task.FromResult(true))));
         Assert.Equal(1, connections);
     }
 
@@ -471,12 +471,12 @@ public class RabbitSubscriber_UnitTest
         var (_, second) = NewConnection();
         connection.SetupSequence(c => c.CreateChannelAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(first.Object).ReturnsAsync(second.Object);
         using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, factory.Object);
-        await subscriber.ResetConnectionAsync();
+        await subscriber.RegisterAsync(_ => Task.FromResult(true));
 
         // Only the channel is lost, not the connection.
         first.Setup(c => c.IsOpen).Returns(false);
         first.Setup(c => c.IsClosed).Returns(true);
-        await subscriber.ResetConnectionAsync();
+        await subscriber.ResetAsync();
         await second.RaiseAsync(c => c.ChannelShutdownAsync += null, second.Object, new ShutdownEventArgs(ShutdownInitiator.Peer, 406, "second channel closed"));
 
         logger.Verify(l => l.Log(LogLevel.Warning, It.IsAny<EventId>(), It.Is<It.IsAnyType>((state, _) => $"{state}".Contains("second channel closed")),
@@ -548,6 +548,129 @@ public class RabbitSubscriber_UnitTest
         connection.Setup(c => c.IsOpen).Returns(true);
         connection.Setup(c => c.CreateChannelAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(channel.Object);
         return (connection, channel);
+    }
+
+    private static BasicDeliverEventArgs Delivery(ulong tag) =>
+        new("tag", tag, false, "", "", Mock.Of<IReadOnlyBasicProperties>(), JsonSerializer.SerializeToUtf8Bytes("message"));
+
+    // The client tells the consumer, after the previous messages.
+    private static void SetUpConsumer(Mock<IChannel> channel, List<AsyncEventingBasicConsumer> consumers)
+    {
+        channel.Setup(c => c.BasicConsumeAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<IDictionary<string, object?>>(), It.IsAny<IAsyncBasicConsumer>(), It.IsAny<CancellationToken>()))
+            .Callback(new InvocationAction(i =>
+            {
+                var consumer = (AsyncEventingBasicConsumer)i.Arguments[6]!;
+                consumers.Add(consumer);
+                consumer.HandleBasicConsumeOkAsync("tag").GetAwaiter().GetResult();
+            })).ReturnsAsync("tag");
+    }
+
+    [Fact]
+    public async Task Test_ThePrefetchCountIsLimitedByDefault()
+    {
+        foreach (var (configured, expected) in new (ushort?, ushort)[] { (null, 10), (0, 0), (50, 50) })
+        {
+            var (connection, channel) = NewConnection();
+            using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = configured }, loggerFactory);
+            await subscriber.RegisterAsync(_ => Task.FromResult(true));
+            channel.Verify(c => c.BasicQosAsync(0, expected, false, It.IsAny<CancellationToken>()), Times.Once);
+        }
+    }
+
+    [Fact]
+    public async Task Test_MessagesDeliveredInAdvanceAreNotProcessedWhenPausedOrDisposedOrWithoutChannel()
+    {
+        var (connection, channel) = NewConnection();
+        var processed = 0;
+        var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        await subscriber.RegisterAsync(_ => Task.FromResult(true));
+        var listener = subscriber.GetAsyncListener(_ => { processed++; return Task.FromResult(true); });
+
+        await subscriber.UnSubscribeAsync();
+        await listener(channel.Object, Delivery(1));
+        channel.Verify(c => c.BasicNackAsync(1, false, true, It.IsAny<CancellationToken>()), Times.Once);
+
+        await subscriber.ResetAsync();
+        await listener(channel.Object, Delivery(2));
+        Assert.Equal(1, processed);
+
+        channel.Setup(c => c.IsOpen).Returns(false);
+        await listener(channel.Object, Delivery(3));
+        channel.Setup(c => c.IsOpen).Returns(true);
+        channel.Verify(c => c.BasicNackAsync(3, It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+
+        await subscriber.DisposeAsync();
+        await listener(channel.Object, Delivery(4));
+        channel.Verify(c => c.BasicNackAsync(4, false, true, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(1, processed);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task Test_DisposeWaitsForTheMessageBeingProcessed(bool isAsync, bool isPaused)
+    {
+        var (connection, channel) = NewConnection();
+        List<AsyncEventingBasicConsumer> consumers = new();
+        SetUpConsumer(channel, consumers);
+        var processing = new TaskCompletionSource<bool>();
+        var steps = new List<string>();
+        var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        await subscriber.RegisterAsync(_ => processing.Task);
+        channel.Setup(c => c.BasicAckAsync(1, false, It.IsAny<CancellationToken>())).Callback(() => steps.Add("ack"));
+        channel.Setup(c => c.Dispose()).Callback(() => steps.Add("close"));
+        var delivery = consumers[0].HandleBasicDeliverAsync("tag", 1, false, "", "", new BasicProperties(), JsonSerializer.SerializeToUtf8Bytes("text"));
+
+        if (isPaused) await subscriber.UnSubscribeAsync();
+        var disposal = isAsync ? subscriber.DisposeAsync().AsTask() : Task.Run(subscriber.Dispose);
+        await Task.Delay(200);
+        Assert.False(disposal.IsCompleted);
+
+        processing.SetResult(true);
+        await delivery;
+        await consumers[0].HandleBasicCancelOkAsync("tag");
+        await disposal.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(["ack", "close"], steps);
+        channel.Verify(c => c.BasicCancelAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Test_ACallbackCancelledByTheDisposeDoesNotCountTowardsTheDeliveryLimit()
+    {
+        var (connection, channel) = NewConnection();
+        List<AsyncEventingBasicConsumer> consumers = new();
+        SetUpConsumer(channel, consumers);
+        var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        await subscriber.RegisterAsync(async (_, token) => { await Task.Delay(Timeout.Infinite, token); return true; });
+        var delivery = consumers[0].HandleBasicDeliverAsync("tag", 1, false, "", "", new BasicProperties(), JsonSerializer.SerializeToUtf8Bytes("text"));
+
+        var disposal = subscriber.DisposeAsync();
+        await delivery.WaitAsync(TimeSpan.FromSeconds(2));
+        await consumers[0].HandleBasicCancelOkAsync("tag");
+        await disposal;
+        channel.Verify(c => c.BasicNackAsync(1, false, true, It.IsAny<CancellationToken>()), Times.Once);
+        channel.Verify(c => c.BasicRejectAsync(It.IsAny<ulong>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Test_ALostConsumerIsRegisteredAgainUnlessPaused(bool isPaused)
+    {
+        var (connection, channel) = NewConnection();
+        List<AsyncEventingBasicConsumer> consumers = new();
+        SetUpConsumer(channel, consumers);
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        await subscriber.RegisterAsync(_ => Task.FromResult(true));
+
+        // As when the queue is deleted.
+        await consumers[0].HandleBasicCancelAsync("tag");
+        Assert.False(subscriber.IsHealthy);
+        if (isPaused) await subscriber.UnSubscribeAsync();
+        await Task.Delay(6000);
+        Assert.Equal(isPaused ? 1 : 2, consumers.Count);
+        Assert.True(subscriber.IsHealthy);
     }
 
     [Fact]
@@ -716,33 +839,5 @@ public class RabbitSubscriber_UnitTest
         connection.Verify(conn => conn.Dispose(), Times.Once);
         connection.Verify(conn => conn.CreateChannelAsync(null, It.IsAny<CancellationToken>()), Times.Once);
         connectionFactory.Verify(factory => factory.CreateConnectionAsync(It.IsAny<CancellationToken>()), Times.Once);
-    }
-
-    [Fact]
-    public async Task Test_CloseChannel()
-    {
-        var connectionFactory = new Mock<IConnectionFactory>();
-        var queue = new QueueConfig()
-        {
-            Name = "queue.name",
-            PrefetchCount = 1,
-        };
-        var connection = new Mock<IConnection>();
-        connectionFactory.Setup(factory => factory.CreateConnectionAsync(CancellationToken.None)).ReturnsAsync(connection.Object);
-
-        var channel = new Mock<IChannel>();
-        
-        connection.Setup(conn => conn.CreateChannelAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(channel.Object);
-
-        connection.Setup(conn => conn.IsOpen).Returns(true);
-        channel.Setup(_channel => _channel.IsOpen).Returns(true);
-
-        using (var subscriber = new RabbitSubscriber<string>(() => connectionFactory.Object.CreateConnectionAsync(CancellationToken.None), queue, loggerFactory))
-        {
-            await subscriber.RegisterAsync(async (msg) => await new Task<bool>(() => true));
-            await subscriber.CloseChannel();
-            Assert.NotNull(subscriber);
-        }
-
     }
 }

@@ -223,7 +223,8 @@ public class QueueConfig
     public string? Name { get; set; }
 
     /// <summary>
-    /// The maximum number of messages that the server will deliver, 0 if unlimited.
+    /// The maximum number of messages that the server delivers in advance, before the previous ones are acknowledged. 
+    /// 10 if it isn't set, 0 to leave it to the server.
     /// </summary>
     /// <seealso href="https://www.rabbitmq.com/consumer-prefetch.html"/>
     public ushort? PrefetchCount { get; set; }
