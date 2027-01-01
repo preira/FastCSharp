@@ -7,7 +7,7 @@ CircuitBreaker, Publisher, Subscriber and RabbitSubscriber 4.0.0. Pool, RabbitCo
 ### The code still compiles, but the behaviour is different
 **[FastCSharp.RabbitSubscriber](RabbitSubscriber.sln/RabbitSubscriber/README.md#migrating-to-40)**
 * **With RabbitMQ 4.3 or later, a message that fails with a `CircuitException` doesn't count towards the delivery limit, and never gets to the dead letter queue.** If you notice problems there, see [what to do](RabbitSubscriber.sln/RabbitSubscriber/README.md#choosing-the-exception). The other failures count, even with RabbitMQ 4.3, which stopped counting them with the previous versions.
-* While a circuit breaker is open, the subscriber stops consuming by itself.
+* While a circuit breaker is open, the subscriber stops consuming by itself, unless the callback catches the `OpenCircuitException`. The events of the circuit breaker are still there, and may still pause it.
 * `PrefetchCount` is 10 by default, instead of unlimited.
 * A closed channel, or a queue that is deleted and created again, no longer stops the subscriber for good.
 * Pausing returns to the queue the messages that were delivered in advance, instead of processing them.
@@ -38,7 +38,7 @@ CircuitBreaker, Publisher, Subscriber and RabbitSubscriber 4.0.0. Pool, RabbitCo
 
 ### The code must change
 * .NET 10 is required, and only quorum queues are supported.
-* Publishers, subscribers and circuit breakers are only available through dependency injection.
+* Publishers, subscribers and circuit breakers are only available through dependency injection. See [how to replace the factory of the subscribers](RabbitSubscriber.sln/RabbitSubscriber/README.md#from-the-factory-to-dependency-injection).
 * `RabbitPublisherConfig` and `RabbitSubscriberConfig` were replaced with `RabbitConfig`.
 * The methods are asynchronous.
 

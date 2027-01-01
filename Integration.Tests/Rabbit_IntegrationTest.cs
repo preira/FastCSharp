@@ -10,6 +10,7 @@ using FastCSharp.RabbitPublisher.Common;
 using FastCSharp.Subscriber;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
@@ -1020,6 +1021,62 @@ public class Rabbit_IntegrationTest
         circuit.CancelBackoff();
         await Received(processed, 2, 3);
         Assert.Equal(3, processed.Count);
+    }
+
+    private sealed class OrdersContext : IDisposable
+    {
+        public bool IsDisposed { get; private set; }
+        public void Dispose() => IsDisposed = true;
+    }
+
+    /// <summary>
+    /// As in the examples of the README files: a worker with several subscribers of a queue, and a scope for each message.
+    /// </summary>
+    private sealed class OrdersWorker(IServiceProvider services, IServiceScopeFactory scopes, Func<OrdersContext, Task> process) : BackgroundService
+    {
+        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+        {
+            for (var i = 0; i < 4; i++)
+            {
+                await services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q").RegisterAsync(async (order, cancellationToken) =>
+                {
+                    await using var scope = scopes.CreateAsyncScope();
+                    await process(scope.ServiceProvider.GetRequiredService<OrdersContext>());
+                    return true;
+                }, stoppingToken);
+            }
+        }
+    }
+
+    [IntegrationFact]
+    public async Task AWorkerProcessesSeveralMessagesAtTheSameTimeEachWithItsScope()
+    {
+        await Broker.DeclareAsync("worker");
+        var configuration = Broker.Configuration("worker");
+        ConcurrentQueue<OrdersContext> contexts = new();
+        var all = new TaskCompletionSource();
+        await using var services = new ServiceCollection()
+            .AddLogging()
+            .AddRabbitPublisher<Order>(configuration)
+            .AddRabbitSubscriber<Order>(configuration, "SALES_Q")
+            .AddScoped<OrdersContext>()
+            .AddSingleton<Func<OrdersContext, Task>>(async context =>
+            {
+                contexts.Enqueue(context);
+                if (contexts.Count == 4) all.SetResult();
+                // No one ends before the four have started.
+                await all.Task;
+            })
+            .AddSingleton<OrdersWorker>()
+            .BuildServiceProvider(validateScopes: true);
+        var worker = services.GetRequiredService<OrdersWorker>();
+        await worker.StartAsync(CancellationToken.None);
+        await worker.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True(await Publish(services, "SALES", 1, 2, 3, 4));
+        await all.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(4, contexts.Distinct().Count());
+        await Broker.Eventually(() => Task.FromResult(contexts.All(c => c.IsDisposed)), "the scopes end");
     }
 
     [IntegrationFact]

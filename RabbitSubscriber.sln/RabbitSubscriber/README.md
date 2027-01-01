@@ -58,6 +58,8 @@ All set. Run the project with `dotnet run`.
 
 Now you can go to the Rabbit Management UI and publish a message to the `test.direct.q` queue. Remember to enclose the message in double quotes (e.g. `"Hello World"`).
 
+To use a `DbContext`, or any other service with a scope, see [Services with a scope](https://github.com/preira/FastCSharp/blob/main/Subscriber.sln/Subscriber/README.md#services-with-a-scope-such-as-a-dbcontext).  
+
 ### Several queues with the same message type
 Register each queue and choose one with its key:  
 ```csharp
@@ -142,7 +144,13 @@ public class Worker(ISubscriber<string> subscriber, ICircuitBreaker circuit, ILo
 }
 ```
 
-While the circuit is open the subscriber stops consuming, and resumes by itself at the end of the backoff. You don't need its events. If only some messages need that resource, catch the `OpenCircuitException` and throw a `ResourceUnavailableException` without `RetryAfter`: the others don't wait, but those are delivered over and over.  
+While the circuit is open the subscriber stops consuming, and resumes by itself at the end of the backoff. That only happens if the `OpenCircuitException` leaves the callback.  
+
+**The [events](https://github.com/preira/FastCSharp/blob/main/CircuitBreaker.sln/CircuitBreaker/README.md#events) of the circuit breaker are still there**, for alerts, alternatives or anything else that your application does when the circuit opens and resets. They may also pause and resume the subscriber, as before.  
+
+If only some messages need that resource, catch the `OpenCircuitException` and throw a `ResourceUnavailableException` without `RetryAfter`: the others don't wait, but those are delivered over and over.  
+
+**Don't catch all the exceptions to return `false`.** The subscriber wouldn't know that the circuit is open, and would keep receiving messages that count towards the delivery limit. In our test, 5 messages were lost in 3 seconds. Let the exceptions leave the callback: the subscriber logs them.  
 
 #### Choosing the exception
 **If you notice problems by the dead letter queue, a `CircuitException` hides them**: its message never gets there. Both open the circuit, so the choice is yours:  
@@ -253,6 +261,77 @@ Don't restart the application because the subscriber is `Unhealthy`. See [Using 
 
 So, when you update the library and RabbitMQ, the messages that fail with a `CircuitException` **no longer get to the dead letter queue**. To keep it, throw another exception. See [Choosing the exception](#choosing-the-exception).  
 
+### From the factory to dependency injection
+**Each call to `NewSubscriber<T>("KEY")` becomes `GetRequiredKeyedService<ISubscriber<T>>("KEY")`**, which also creates a new subscriber each time. Before that, register each queue once. Callbacks stay the same.  
+
+| Before | Now |
+|---|---|
+| `new RabbitSubscriberFactory(configuration, loggerFactory)` | `services.AddRabbitSubscriber<Order>(configuration, "ORDERS_Q")`, once per queue and type of message |
+| `factory.NewSubscriber<Order>("ORDERS_Q")` | Inject `ISubscriber<Order>` or, with several queues of the same type, `[FromKeyedServices("ORDERS_Q")] ISubscriber<Order>` |
+| The same, several times or with a key only known at run time | `services.GetRequiredKeyedService<ISubscriber<Order>>(key)` |
+| `subscriber.Register(callback)` | `await subscriber.RegisterAsync(callback, stoppingToken)` |
+| `using`, or `subscriber.Dispose()` | Nothing: the container does it |
+
+**A worker** that created its subscriber:  
+```csharp
+// Before
+public class OrdersWorker(IConfiguration configuration, ILoggerFactory loggerFactory) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var factory = new RabbitSubscriberFactory(configuration, loggerFactory);
+        using var subscriber = factory.NewSubscriber<Order>("ORDERS_Q");
+        subscriber.Register(ProcessAsync);
+        await Task.Delay(Timeout.Infinite, stoppingToken);
+    }
+}
+
+// Now, with builder.Services.AddRabbitSubscriber<Order>(builder.Configuration, "ORDERS_Q")
+public class OrdersWorker(ISubscriber<Order> subscriber) : BackgroundService
+{
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) => subscriber.RegisterAsync(ProcessAsync, stoppingToken);
+}
+```
+
+**Several subscribers of the same queue**, to process messages at the same time:  
+```csharp
+// Before
+for (var i = 0; i < 4; i++) factory.NewSubscriber<Order>("ORDERS_Q").Register(ProcessAsync);
+
+// Now
+public class OrdersWorker(IServiceProvider services) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        for (var i = 0; i < 4; i++)
+        {
+            await services.GetRequiredKeyedService<ISubscriber<Order>>("ORDERS_Q").RegisterAsync(ProcessAsync, stoppingToken);
+        }
+    }
+}
+```
+
+**An application without a host**, such as a console:  
+```csharp
+// Before
+var factory = new RabbitSubscriberFactory(configuration, loggerFactory);
+using var subscriber = factory.NewSubscriber<Order>("ORDERS_Q");
+subscriber.Register(ProcessAsync);
+
+// Now
+await using var services = new ServiceCollection()
+    .AddLogging(logging => logging.AddConsole())
+    .AddRabbitSubscriber<Order>(configuration, "ORDERS_Q")
+    .BuildServiceProvider();
+var subscriber = services.GetRequiredService<ISubscriber<Order>>();
+await subscriber.RegisterAsync(ProcessAsync);
+```
+
+**The configuration** also changes, besides what is described below:  
+* Several factories, each with its configuration file, become several entries in `Subscribers`, in the same section. **The keys of the queues must be unique among all of them**: if two virtual hosts have a `DIRECT_QUEUE`, rename one, here and in the code.
+* Unknown settings are rejected when the application starts. Remove `PrefetchSize`, and replace `HeartbeatTimeout`, which was ignored, with `Heartbeat` in the connection.
+* To keep a circuit breaker in the `Options` of a queue, register it with the whole path: `AddCircuitBreaker(configuration, "RabbitConfig:Subscribers:0:Queues:DIRECT_QUEUE:Options:CircuitBreaker")`.
+
 ### Other changes
 * `RegisterAsync` accepts a `CancellationToken`, handlers are now `MessageHandler<T>`, and must be added before `RegisterAsync`. See [Migrating FastCSharp.Subscriber](https://github.com/preira/FastCSharp/blob/main/Subscriber.sln/Subscriber/README.md#migrating-to-40).
 * `IsHealthy` is `false` when the subscriber isn't paused nor waiting for a resource and isn't consuming, such as after the queue was deleted.
@@ -261,10 +340,10 @@ So, when you update the library and RabbitMQ, the messages that fail with a `Cir
 * **`PrefetchCount` is 10 by default, instead of unlimited.** Set it to 0 to keep the previous behaviour.
 * The subscriber also recovers when only the channel is closed, or the queue is deleted and created again.
 * Disposing a subscriber waits up to 5 seconds for the message that is being processed, and acknowledges it. Before, it was delivered again.
-* While a circuit is open, the subscriber stops consuming by itself, instead of receiving the same message over and over. Pausing it with the events of the circuit breaker still works, but isn't needed.
+* While a circuit is open, the subscriber stops consuming by itself, instead of receiving the same message over and over. **The events of the circuit breaker are still there**, and those that pause the subscriber still work. If you choose to stop pausing it with them, check first that the callback doesn't catch the `OpenCircuitException`, such as in `catch (Exception) { return false; }`: the messages would exceed the delivery limit in seconds, and go to the dead letter exchange or, if there is none, be lost.
 * An `InvalidMessageException` rejects the message for good.
 * Pausing stops at once: the messages that were delivered in advance return to the queue, instead of being processed.
-* Subscribers are only available through dependency injection and there is no factory: replace `new RabbitSubscriberFactory(...)` and `NewSubscriber<T>("QUEUE")` with `services.AddRabbitSubscriber<T>(configuration, "QUEUE")`, and inject `ISubscriber<T>`. The container disposes it.
+* Subscribers are only available through dependency injection and there is no factory. See [From the factory to dependency injection](#from-the-factory-to-dependency-injection).
 * The section `RabbitSubscriberConfig` was replaced with `RabbitConfig`. Move the hosts and credentials to `Connections`, `VirtualHost` to `VHost` in `Subscribers`, and the queues to `Subscribers`.
 * `ChannelMax` was being ignored when set in the configuration and is now applied.
 * The subscriber recovers from a lost connection by itself. If you had a watch dog calling `ResetAsync`, you may remove it, or set `"AutomaticRecoveryEnabled": false` in the connection to keep it in charge.

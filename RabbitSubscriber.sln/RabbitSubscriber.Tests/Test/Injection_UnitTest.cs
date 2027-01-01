@@ -57,5 +57,21 @@ public class Injection_UnitTest
         using var services = Services("WRONG");
         var error = Assert.Throws<IncorrectInitializationException>(() => services.GetRequiredService<ISubscriber<string>>());
         Assert.Contains("WRONG", error.Message);
+        Assert.Contains("'Q_1', 'Q_2'", error.Message);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public void AQueueWithoutAKeyThrowsAtOnce(string? queue)
+    {
+        Assert.ThrowsAny<ArgumentException>(() => new ServiceCollection().AddRabbitSubscriber<string>(configuration, queue!));
+    }
+
+    [Fact]
+    public void RegistrationsCanBeChained()
+    {
+        var services = new ServiceCollection();
+        Assert.Same(services, services.AddRabbitSubscriber<string>(configuration, "Q_1").AddRabbitSubscriber<string>(configuration, "Q_1").AddRabbitSubscriber<string>(configuration, "Q_2"));
     }
 }

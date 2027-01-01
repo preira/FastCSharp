@@ -51,6 +51,24 @@ builder.Services.AddSingleton<MessageHandler<Order>>(services =>
 * To add one only to a subscriber, use `subscriber.AddMsgHandler(...)`. It runs after the ones that are registered. **Add it before calling `RegisterAsync`**: afterwards it throws an `InvalidOperationException`, because messages could already have been delivered without it.
 * They are not the `Handler<T>` of `FastCSharp.Publisher`: one encrypts and the other decrypts.
 
+## Services with a scope, such as a `DbContext`
+A subscriber outlives each message, so a scoped service can't be injected in the worker: in development the application doesn't start, and in production the same instance would be used for all the messages. Create a scope for each message:  
+```csharp
+public class OrdersWorker(ISubscriber<Order> subscriber, IServiceScopeFactory scopes) : BackgroundService
+{
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        subscriber.RegisterAsync(async (order, cancellationToken) =>
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            var orders = scope.ServiceProvider.GetRequiredService<OrdersDbContext>();
+            orders.Add(order!);
+            await orders.SaveChangesAsync(cancellationToken);
+            return true;
+        }, stoppingToken);
+}
+```
+The same applies to a `MessageHandler<T>`: register it as a singleton and create a scope inside it.  
+
 ## Pausing
 `UnSubscribeAsync` stops receiving messages, e.g. while a database is down, and `ResetAsync` resumes, with the same callback and handlers. It stays paused until then, even if the connection is lost and recovered.  
 
