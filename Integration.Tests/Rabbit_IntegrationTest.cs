@@ -342,7 +342,7 @@ public class Rabbit_IntegrationTest
         var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<Order>>();
 
         var report = await publisher.ReportHealthStatusAsync();
-        Assert.Equal(HealthStatus.Healthy, report.Status);
+        Assert.Equal(FastHealthStatus.Healthy, report.Status);
         Assert.Equal(2, report.Dependencies.Count);
         Assert.True(subscriber.IsHealthy);
 
@@ -1120,25 +1120,25 @@ public class Rabbit_IntegrationTest
         await Broker.DeclareAsync("health");
         await using var services = Services(Broker.Configuration("health"));
         var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
-        async Task Until(HealthStatus status, params string[] texts) => await Broker.Eventually(async () =>
+        async Task Until(FastHealthStatus status, params string[] texts) => await Broker.Eventually(async () =>
         {
             var report = await subscriber.ReportHealthStatusAsync();
             return report.Name == "RabbitSubscriber<Order> [SALES_Q]" && report.Status == status && texts.All(report.Description!.Contains);
         }, $"it is {status}: {string.Join(", ", texts)}");
 
-        await Until(HealthStatus.Unhealthy, "RegisterAsync wasn't called");
+        await Until(FastHealthStatus.Unhealthy, "RegisterAsync wasn't called");
         await Broker.DeleteQueueAsync("health");
         var registration = subscriber.RegisterAsync(_ => throw new ResourceUnavailableException("the database is down") { RetryAfter = TimeSpan.FromMinutes(1) });
-        await Until(HealthStatus.Unhealthy, "Starting since", "no queue");
+        await Until(FastHealthStatus.Unhealthy, "Starting since", "no queue");
 
         await Broker.DeclareAsync("health");
         await registration.WaitAsync(TimeSpan.FromSeconds(30));
-        await Until(HealthStatus.Healthy, "Consuming.");
+        await Until(FastHealthStatus.Healthy, "Consuming.");
 
         Assert.True(await Publish(services, "SALES", 1));
-        await Until(HealthStatus.Degraded, "the database is down", "Failures in a row: 1.");
+        await Until(FastHealthStatus.Degraded, "the database is down", "Failures in a row: 1.");
         await subscriber.UnSubscribeAsync();
-        await Until(HealthStatus.Healthy, "paused");
+        await Until(FastHealthStatus.Healthy, "paused");
     }
 
     [IntegrationFact]

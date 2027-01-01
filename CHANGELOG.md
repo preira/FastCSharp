@@ -44,6 +44,7 @@ CircuitBreaker, Publisher, Subscriber and RabbitSubscriber 4.0.0. Pool, RabbitCo
 * Publishers, subscribers and circuit breakers are only available through dependency injection. See [how to replace the factory of the subscribers](RabbitSubscriber.sln/RabbitSubscriber/README.md#from-the-factory-to-dependency-injection).
 * `RabbitPublisherConfig` and `RabbitSubscriberConfig` were replaced with `RabbitConfig`. The keys of the queues, and of the destinations, must be unique among all the virtual hosts.
 * `PrefetchCount` is required in each queue of a subscriber. See [how to choose it](RabbitSubscriber.sln/RabbitSubscriber/README.md#concurrency-and-prefetchcount).
+* `HealthReport` and `HealthStatus` were renamed to `FastHealthReport` and `FastHealthStatus`. See [why](Observability.sln/Observability/README.md#migrating-to-20).
 * The methods are asynchronous.
 
 See the sections about migrating of each package: [CircuitBreaker](CircuitBreaker.sln/CircuitBreaker/README.md#migrating-to-40), [Common](Common.sln/Common/README.md#migrating-to-20), [Observability](Observability.sln/Observability/README.md#migrating-to-20), [Pool](Pool.sln/Pool/README.md#migrating-to-30), [Publisher](Publisher.sln/Publisher/README.md#migrating-to-40), [RabbitCommon](RabbitCommon.sln/RabbitCommon/README.md#migrating-to-30), [RabbitPublisher](RabbitPublisher.sln/RabbitPublisher/README.md#migrating-to-30), [RabbitSubscriber](RabbitSubscriber.sln/RabbitSubscriber/README.md#migrating-to-40) and [Subscriber](Subscriber.sln/Subscriber/README.md#migrating-to-40).
