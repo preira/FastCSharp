@@ -14,7 +14,7 @@ As alterações ficam por commitar até serem revistas.
 - [x] 4. RabbitCommon: 4.1 configuração, 4.2 ligação, 4.3 erros
 - [x] 5. Publicação: 5.1 interface, 5.2 ligações, 5.3 canal, 5.4 publisher, 5.5 injeção
 - [x] 6. Subscrição: 6.1 interface, 6.2 arranque e pausa, 6.3 ack e nack, 6.4 saúde, 6.5 injeção
-- [ ] 7. **Testes de integração e balanço (em curso)**
+- [x] 7. Testes de integração e balanço
 
 ## Decisões
 | Tema | Decisão |
@@ -81,12 +81,14 @@ As alterações ficam por commitar até serem revistas.
 | Handlers do subscriber | `MessageHandler<T>`, assíncrono, que se regista na injeção ou com `AddMsgHandler`. O `Handler<T>` síncrono fica obsoleto, mas funciona. São diferentes dos do publisher, porque um cifra e o outro decifra. Acrescentar um depois do `RegisterAsync` lança: antes, as mensagens já na fila chegavam ao callback sem passar por ele. |
 | Cancelar o `RegisterAsync` | `CancellationToken` opcional, que desiste mesmo. Com `WaitAsync`, o subscriber continuava a tentar e recebia mensagens depois do cancelamento. O callback e os handlers também podem receber um token, cancelado no `Dispose` mas não na pausa. |
 | Canal fechado ou consumidor cancelado | O subscriber volta a registar-se sozinho, a cada 5 s, como no arranque, exceto em pausa. Antes parava de vez: bastava uma mensagem passar do tempo de confirmação do broker, 30 minutos por omissão, ou a fila ser apagada e criada outra vez. Se for só a ligação a cair, continua a ser o cliente a recuperá-la. |
-| Fechar o subscriber | Espera até 5 s pelo callback em curso e faz o ack; antes perdia-o, e a mensagem repetia-se. As que não começaram voltam à fila com `basic.nack`. Tem `DisposeAsync`. Um callback cancelado pelo fecho também devolve com `basic.nack`. |
+| Fechar o subscriber | Espera até 5 s pelo callback em curso e faz o ack; antes perdia-o, e a mensagem repetia-se. Se não acabar, a ligação fecha em segundo plano, sem esperar outra vez. As que não começaram voltam à fila com `basic.nack`. Tem `DisposeAsync`. Um callback cancelado pelo fecho também devolve com `basic.nack`. |
 | Pausa do subscriber | As mensagens já entregues, mas por começar, voltam à fila com `basic.nack`. Antes ainda eram processadas: 49 com `PrefetchCount` 50. |
 | `PrefetchCount` | Obrigatório. Os 10 por omissão da 6.2 abrandavam em silêncio os callbacks rápidos (565 em vez de 18959 mensagens por segundo), e sem limite o broker entrega 2000 a um só subscriber. |
 | Comportamentos por omissão | Revistos na 7, com medições: o que prejudica em silêncio passa a escolha explícita, ou fica documentado com números e uma saída. Está em `docs/adr/0003`. |
+| Ordem das mensagens | Não é garantida, nem faz parte do que a biblioteca oferece. Quem precisar dela tem de a assegurar na aplicação. |
+| Versão do RabbitMQ | 4.3 ou posterior. Antes, cada pausa contava para o limite de entregas. Só está documentado: a biblioteca não verifica a versão. |
 | Cancelamentos no circuito, opção | `CountCancellations`, desligada por omissão, para quem faz timeouts com `CancelAfter`. |
-| Uma mensagem de cada vez | Cada subscriber processa uma de cada vez, por ordem. Para mais, usam-se mais subscribers. Está no README. |
+| Uma mensagem de cada vez | Cada subscriber processa uma de cada vez. Para mais, usam-se mais subscribers. Está no README. |
 | Canal partilhado no subscriber | Medido: cerca de 150 pausas, retomas e verificações de saúde enquanto o callback fazia o ack, sem erros. O intervalo de 5 s entre tentativas continua fixo. |
 | Falha do ack | Distingue-se da falha do callback: um aviso diz o resultado e que a mensagem vai ser entregue outra vez, sem tentar o `basic.reject`. |
 | Pausa automática do subscriber | Só com `RetryAfter`, que vem do circuito (o que falta do backoff) ou da aplicação: para de consumir, devolve a mensagem com `basic.nack` e retoma sozinho. `UnSubscribeAsync` ganha sempre, `ResetAsync` retoma logo, e a saúde diz a razão. Sem ele não há pausa: a de 1 s que se experimentou era um circuito escondido, e com 10% de falhas intermitentes baixava de 981 para 8 mensagens por segundo. |
@@ -114,13 +116,13 @@ As alterações ficam por commitar até serem revistas.
 |---|---|
 | 1.2 | `HealthReport` e `HealthStatus` têm os mesmos nomes que no ASP.NET Core, e não há ligação aos health checks dele |
 | 2.1 | O breaker usa `DateTime.UtcNow`: passar a `TimeProvider`, para não depender do acerto do relógio e para os testes não esperarem (anotado, para mais tarde) |
-| 7 | **Rever todas as alterações de comportamento por omissão**, com o crivo da 6.3: que impacto têm em quem usa a biblioteca, em que contexto prejudicam, quem as escolheu, e se se podem desligar. Não basta ser uma prática comum. Partir do `CHANGELOG.md` e das migrações, incluindo: `PrefetchCount` 10, recuperação automática, fecho com espera de 5 s, pausa que devolve mensagens, mensagens persistentes, `DefaultWaitTimeout` de 1 s, ligações partilhadas, arranque que falha com configuração errada, cancelamentos no circuito, ordem e redução do Pool |
 
 ## Depois da revisão
 | Tema | O quê |
 |---|---|
 | Métricas (`System.Diagnostics.Metrics`), para o OpenTelemetry | Num trabalho próprio, só a acrescentar, com nomes coerentes entre o Pool, o publisher e o subscriber, e que sirvam para o Kafka. No Pool: em uso, livres e máximo; pedidos à espera; tempos de espera, de criação e de uso; timeouts, erros de criação e perdidos. As estatísticas atuais mantêm-se. |
 | `content-type` das mensagens | Indicar `application/json`, para os consumidores que não usem esta biblioteca. As versões anteriores também não o indicavam. |
+| Distribuir a carga pelas ligações do publisher | Hoje as mensagens só usam mais ligações quando as abertas estão cheias. A explorar: abrir e usar primeiro o mínimo (`MinSize`) e repartir por elas, para que perder uma afete menos mensagens. É complexo: tem de ser visto com as estratégias *eager* e *lazy* (`Initialize`) e com a redução (`Shrink`). |
 | Circuito na configuração da fila | Escolher um circuito para um subscriber sem código, sempre de forma explícita. |
 | `IHealthCheck` do ASP.NET Core | Adiado antes da revisão, na mesma altura que as métricas. |
 
@@ -180,3 +182,10 @@ As alterações ficam por commitar até serem revistas.
 | `f3ffb21` | README do circuito: para que servem os eventos, e quando são chamados |
 | `2513fae` | RabbitSubscriber: chave vazia recusada, erro com as chaves que existem; README com a migração da factory e os serviços *scoped* |
 | `f9e2917` | Circuito: `OnOpen` com contexto, `OnClose` verificado, e as mudanças no log |
+| `8ad454d` | Circuito: `CountCancellations`, para quem faz timeouts com `CancelAfter` |
+| `1e266b3` | RabbitSubscriber: `PrefetchCount` obrigatório |
+| `e0aa875` | Testes de integração com TLS |
+| `b1a9dd9` | ADR 0003: os comportamentos por omissão, revistos por quem prejudicam; README principal com todos os pacotes |
+| `8102a43` | RabbitSubscriber: `DefaultPrefetchCount` com nome, a 0 |
+| `32356b9` | RabbitSubscriber: ao fechar, não espera duas vezes pelo mesmo callback |
+| `09894b8` | RabbitMQ 4.3 obrigatório; documentadas a ordem, o fecho, a recuperação e as primeiras mensagens |
