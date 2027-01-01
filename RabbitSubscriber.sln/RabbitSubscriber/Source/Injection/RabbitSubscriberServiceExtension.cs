@@ -18,6 +18,7 @@ public static class RabbitSubscriberServiceExtension
     /// Registers an <see cref="ISubscriber{TMessage}"/> for a queue. Call it once per queue.
     /// If several queues have the same message type, inject each one with [FromKeyedServices("QUEUE_KEY")].
     /// Each injected subscriber has its own connection, which is closed by the container.
+    /// The registered <see cref="MessageHandler{TMessage}"/> run before the callback, for all the queues with that message type.
     /// </summary>
     /// <param name="queue">The key of the queue in the Subscribers of the configuration.</param>
     public static void AddRabbitSubscriber<TMessage>(
@@ -55,6 +56,7 @@ public static class RabbitSubscriberServiceExtension
         return new RabbitSubscriber<TMessage>(
             () => connector.ConnectAsync(subscriber, subscriber.ClientName ?? "FastCSharp.RabbitMQSubscriber"),
             subscriber.Queues[queue],
-            services.GetRequiredService<ILoggerFactory>());
+            services.GetRequiredService<ILoggerFactory>(),
+            services.GetServices<MessageHandler<TMessage>>());
     }
 }

@@ -46,11 +46,13 @@ public class Worker(ISubscriber<string> subscriber, ILogger<Worker> logger) : Ba
         {
             logger.LogInformation("Received {Message}", message);
             return Task.FromResult(true);
-        }).WaitAsync(stoppingToken);
+        }, stoppingToken);
     }
 }
 ```
-`RegisterAsync` keeps trying until the broker and the queue are available, whatever the error, including wrong credentials. Each attempt that fails is logged as an error. `WaitAsync` lets the application stop meanwhile.  
+`RegisterAsync` keeps trying until the broker and the queue are available, whatever the error, including wrong credentials. Each attempt that fails is logged as an error. The `stoppingToken` makes it give up when the application stops.  
+
+The callback may also receive a `CancellationToken`, and the messages may be changed or checked before by a `MessageHandler<T>`. See [FastCSharp.Subscriber](https://github.com/preira/FastCSharp/blob/main/Subscriber.sln/Subscriber/README.md).  
 
 All set. Run the project with `dotnet run`.  
 
@@ -115,7 +117,7 @@ public class Worker(ISubscriber<string> subscriber, IEventDrivenCircuitBreaker c
             logger.LogInformation("Received {Message}", message);
             return Task.FromResult(true);
         });
-        await subscriber.RegisterAsync((message) => onMessage(message)).WaitAsync(stoppingToken);
+        await subscriber.RegisterAsync((message) => onMessage(message), stoppingToken);
     }
 }
 ```
@@ -167,6 +169,7 @@ Check the FastCSharp.CircuitBreaker package for more information on circuit brea
 `IsHealthy` does the same but blocks the thread meanwhile.  
 
 ## Migrating to 4.0
+* `RegisterAsync` accepts a `CancellationToken`, handlers are now `MessageHandler<T>`, and must be added before `RegisterAsync`. See [Migrating FastCSharp.Subscriber](https://github.com/preira/FastCSharp/blob/main/Subscriber.sln/Subscriber/README.md#migrating-to-40).
 * `IsHealthy` is `false` when the subscriber isn't paused and isn't consuming, such as after the queue was deleted and created again.
 * Subscribers are only available through dependency injection and there is no factory: replace `new RabbitSubscriberFactory(...)` and `NewSubscriber<T>("QUEUE")` with `services.AddRabbitSubscriber<T>(configuration, "QUEUE")`, and inject `ISubscriber<T>`. The container disposes it.
 * The section `RabbitSubscriberConfig` was replaced with `RabbitConfig`. Move the hosts and credentials to `Connections`, `VirtualHost` to `VHost` in `Subscribers`, and the queues to `Subscribers`.

@@ -6,7 +6,8 @@ namespace FastCSharp.SDK.Subscriber;
 
 public abstract class AbstractSubscriber<T>: ISubscriber<T>
 {
-    readonly List<Handler<T>> handlers;
+    readonly List<MessageHandler<T>> handlers;
+    private bool isRegistered;
 
     /// <inheritdoc/>
     public abstract IConfigurationSection? Options { get; }
@@ -14,42 +15,42 @@ public abstract class AbstractSubscriber<T>: ISubscriber<T>
     /// <inheritdoc/>
     public abstract bool IsHealthy { get; } 
 
-    protected AbstractSubscriber()
+    /// <param name="handlers">The handlers that are injected. They run before the ones added with AddMsgHandler.</param>
+    protected AbstractSubscriber(IEnumerable<MessageHandler<T>>? handlers = null)
     {
-        handlers = new List<Handler<T>>();
+        this.handlers = [.. handlers ?? []];
     }
 
-    /// <summary>
-    /// Adds a callback to handle message upon arrival and before being processed by subscribed callback.
-    /// This results ion a chain of responsibility where the order in which the handlers were added will 
-    /// be respected. 
-    /// These handlers can handle different responsibilities such as message validation or cryptography.
-    /// </summary>
-    /// <param name="handler">The callback to handle the message.</param>
-    /// <returns></returns>
-    public ISubscriber<T> AddMsgHandler(Handler<T> handler)
+    /// <inheritdoc/>
+    public ISubscriber<T> AddMsgHandler(MessageHandler<T> handler)
     {
+        if (isRegistered) throw new InvalidOperationException(
+            "Add the handlers before calling RegisterAsync. Otherwise, messages could be delivered to the callback without this handler.");
         handlers.Add(handler);
         return this;
     }
 
-    /// <summary>
-    /// Registers the callback to process the message. In praticality this is guaranteed to be the last 
-    /// callback to handle the message.
-    /// </summary>
-    /// <param name="callback">The callback to process the message.</param>
-    /// <returns></returns>
-    public async Task<ISubscriber<T>> RegisterAsync(OnMessageCallback<T> callback)
-    {
-        await _RegisterAsync( (message)=> 
-            {
+    /// <inheritdoc/>
+    [Obsolete("Use a MessageHandler, which is asynchronous: (message, cancellationToken) => Task.FromResult(message). See the README.")]
+    public ISubscriber<T> AddMsgHandler(Handler<T> handler) => AddMsgHandler((message, _) => Task.FromResult(handler(message)));
 
+    /// <inheritdoc/>
+    public Task<ISubscriber<T>> RegisterAsync(OnMessageCallback<T> callback, CancellationToken cancellationToken = default)
+        => RegisterAsync((message, _) => callback(message), cancellationToken);
+
+    /// <inheritdoc/>
+    public async Task<ISubscriber<T>> RegisterAsync(OnCancellableMessageCallback<T> callback, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        isRegistered = true;
+        await _RegisterAsync(async (message, stopping) => 
+            {
                 foreach (var handler in handlers)
                 {
-                    message = handler(message);
+                    message = await handler(message, stopping);
                 }
-                return callback(message);
-            });
+                return await callback(message, stopping);
+            }, cancellationToken);
         return this;
     }
 
@@ -58,8 +59,9 @@ public abstract class AbstractSubscriber<T>: ISubscriber<T>
     /// at this point. The message callback should be invoked once the message has been deserialized to 
     /// the message Type.
     /// </summary>
-    /// <param name="callback">The callback to process the message.</param>    
-    protected abstract Task _RegisterAsync(OnMessageCallback<T> callback);
+    /// <param name="callback">The callback to process the message. Its token must be cancelled when the subscriber is disposed.</param>
+    /// <param name="cancellationToken">Gives up registering. After it throws an OperationCanceledException no message may be delivered.</param>
+    protected abstract Task _RegisterAsync(OnCancellableMessageCallback<T> callback, CancellationToken cancellationToken);
 
 
     /// <summary>

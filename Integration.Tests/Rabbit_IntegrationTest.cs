@@ -360,6 +360,51 @@ public class Rabbit_IntegrationTest
     }
 
     [IntegrationFact]
+    public async Task InjectedHandlersRunBeforeTheCallback()
+    {
+        await Broker.DeclareAsync("handlers");
+        var configuration = Broker.Configuration("handlers");
+        var collection = new ServiceCollection();
+        collection.AddLogging();
+        collection.AddRabbitPublisher<Order>(configuration);
+        collection.AddRabbitSubscriber<Order>(configuration, "SALES_Q");
+        collection.AddSingleton<MessageHandler<Order>>(async (order, cancellationToken) =>
+        {
+            await Task.Delay(10, cancellationToken);
+            return new Order(order!.Id + 10);
+        });
+        collection.AddSingleton<MessageHandler<Order>>((order, _) => Task.FromResult<Order?>(new Order(order!.Id * 2)));
+        await using var services = collection.BuildServiceProvider();
+        // Before the subscriber starts.
+        Assert.True(await Publish(services, "SALES", 1));
+
+        var received = await Consume(services.GetRequiredService<ISubscriber<Order>>());
+        await Received(received, 22);
+    }
+
+    [IntegrationFact]
+    public async Task ACancelledSubscriberDoesNotConsumeWhenTheQueueAppears()
+    {
+        await Broker.DeclareAsync("cancelled");
+        await Broker.DeleteQueueAsync("cancelled");
+        await using var services = Services(Broker.Configuration("cancelled"));
+        var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
+        ConcurrentQueue<int> received = new();
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => subscriber.RegisterAsync(
+            order => { received.Enqueue(order!.Id); return Task.FromResult(true); }, cancellation.Token));
+
+        await Broker.DeclareAsync("cancelled");
+        Assert.True(await Publish(services, "SALES", 1));
+        // It would try again after 5 seconds.
+        await Task.Delay(7000);
+        Assert.Empty(received);
+
+        await subscriber.ResetAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        await Received(received, 1);
+    }
+
+    [IntegrationFact]
     public async Task ConcurrentResetsAfterAConnectionLossReconnectOnce()
     {
         await Broker.DeclareAsync("reset");

@@ -61,8 +61,9 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
     public RabbitSubscriber(
             Func<Task<IConnection>> connect,
             QueueConfig queue,
-            ILoggerFactory loggerFactory
-        ) : base()
+            ILoggerFactory loggerFactory,
+            IEnumerable<MessageHandler<T>>? handlers = null
+        ) : base(handlers)
     {
         this.connect = connect;
         stopping = disposing.Token;
@@ -187,7 +188,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         if (disposedValue) return;
         try
         {
-            await RegisterConsumer();
+            await RegisterConsumer(CancellationToken.None);
         }
         catch (Exception) when (disposing.IsCancellationRequested)
         {
@@ -198,22 +199,21 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         }
     }
 
-    private async Task RegisterConsumer()
+    private async Task RegisterConsumer(CancellationToken cancellationToken)
     {
-        var callback = _callback ?? throw new IncorrectInitializationException("Callback not registered. Check your implementation.");
+        var callback = _callback ?? throw new IncorrectInitializationException("Callback not registered. Call RegisterAsync before ResetAsync.");
 
         var current = Resume();
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(current.Token, stopping);
+        var registration = RetryRegisterConsumer(callback, current.Token, cancellationToken);
         try
         {
-            await WithLock(async () =>
-            {
-                while (!await TryRegisterConsumer(callback, cancellation.Token))
-                {
-                    // TODO: should be configurable. Could this take advantage of a Backoff strategy?
-                    await Task.Delay(RetryInterval, cancellation.Token);
-                }
-            }, cancellation.Token);
+            // Connecting isn't cancelled and may take long, but the caller doesn't have to wait.
+            await registration.WaitAsync(cancellationToken);
+        }
+        catch (Exception e) when (cancellationToken.IsCancellationRequested)
+        {
+            _ = Withdraw(registration);
+            throw new OperationCanceledException($"Registration of consumer '{ConsumerTag}' cancelled.", e, cancellationToken);
         }
         catch (Exception) when (current.IsCancellationRequested && !disposing.IsCancellationRequested)
         {
@@ -226,6 +226,40 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         if (logger.IsEnabled(LogLevel.Information))
         {
             logger.LogInformation("Waiting for messages from queue {Queue}.", QConfig.Name);
+        }
+    }
+
+    private async Task<AsyncEventingBasicConsumer?> RetryRegisterConsumer(OnMessageCallback<T> callback, CancellationToken paused, CancellationToken cancellationToken)
+    {
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(paused, stopping, cancellationToken);
+        AsyncEventingBasicConsumer? registered = null;
+        await WithLock(async () =>
+        {
+            while (!await TryRegisterConsumer(callback, cancellation.Token))
+            {
+                // TODO: should be configurable. Could this take advantage of a Backoff strategy?
+                await Task.Delay(RetryInterval, cancellation.Token);
+            }
+            registered = consumer;
+        }, cancellation.Token);
+        return registered;
+    }
+
+    /// <summary>
+    /// The broker may have accepted the consumer while the registration was being cancelled.
+    /// </summary>
+    private async Task Withdraw(Task<AsyncEventingBasicConsumer?> registration)
+    {
+        try
+        {
+            var registered = await registration;
+            // Unless it was replaced meanwhile.
+            await WithLock(() => registered != null && consumer == registered ? StopConsuming() : Task.CompletedTask, stopping);
+        }
+        catch (Exception e)
+        {
+            // As expected: the registration gave up, or the subscriber was disposed.
+            logger.LogDebug(e, "Registration of consumer '{Tag}' cancelled.", ConsumerTag);
         }
     }
 
@@ -307,10 +341,10 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         consumingChannel = null;
     }
 
-    protected override async Task _RegisterAsync(OnMessageCallback<T> callback)
+    protected override async Task _RegisterAsync(OnCancellableMessageCallback<T> callback, CancellationToken cancellationToken)
     {
-        _callback = callback;
-        await RegisterConsumer();
+        _callback = message => callback(message, stopping);
+        await RegisterConsumer(cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -326,7 +360,8 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
         try
         {
             // Waits for a registration in progress, which now gives up.
-            await WithLock(StopConsuming, stopping);
+            // It may have been resumed meanwhile.
+            await WithLock(() => IsPaused ? StopConsuming() : Task.CompletedTask, stopping);
         }
         catch (Exception) when (disposing.IsCancellationRequested)
         {
@@ -339,8 +374,6 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>
 
     private async Task StopConsuming()
     {
-        // It was resumed while waiting.
-        if (!IsPaused) return;
         if (channel?.IsOpen == true)
         {
             try

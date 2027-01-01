@@ -571,6 +571,83 @@ public class RabbitSubscriber_UnitTest
     }
 
     [Fact]
+    public async Task Test_ACancelledRegistrationStopsTrying()
+    {
+        var (connection, channel) = NewConnection();
+        // As when the host doesn't answer.
+        var connecting = new TaskCompletionSource<IConnection>();
+        using var subscriber = new RabbitSubscriber<string>(() => connecting.Task, new QueueConfig { Name = "queue.name" }, loggerFactory);
+        using var cancellation = new CancellationTokenSource();
+        var registration = subscriber.RegisterAsync(_ => Task.FromResult(true), cancellation.Token);
+
+        cancellation.Cancel();
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => registration.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(cancellation.Token, error.CancellationToken);
+
+        connecting.SetResult(connection.Object);
+        await Task.Delay(200);
+        Assert.DoesNotContain(channel.Invocations, i => i.Method.Name == nameof(IChannel.BasicConsumeAsync));
+
+        // It isn't paused forever.
+        await subscriber.ResetAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Single(channel.Invocations, i => i.Method.Name == nameof(IChannel.BasicConsumeAsync));
+    }
+
+    [Fact]
+    public async Task Test_AConsumerAcceptedWhileBeingCancelledIsRemoved()
+    {
+        var (connection, channel) = NewConnection();
+        var accepting = new TaskCompletionSource<string>();
+        channel.Setup(c => c.BasicConsumeAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<IDictionary<string, object?>>(), It.IsAny<IAsyncBasicConsumer>(), It.IsAny<CancellationToken>()))
+            .Returns(accepting.Task);
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        using var cancellation = new CancellationTokenSource();
+        var registration = subscriber.RegisterAsync(_ => Task.FromResult(true), cancellation.Token);
+        Assert.Single(channel.Invocations, i => i.Method.Name == nameof(IChannel.BasicConsumeAsync));
+
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => registration.WaitAsync(TimeSpan.FromSeconds(2)));
+        accepting.SetResult("tag");
+        await Task.Delay(200);
+        Assert.Single(channel.Invocations, i => i.Method.Name == nameof(IChannel.BasicCancelAsync));
+        Assert.False(subscriber.IsHealthy);
+    }
+
+    [Fact]
+    public async Task Test_CancellingAfterRegisteringHasNoEffect()
+    {
+        var (connection, channel) = NewConnection();
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        using var cancellation = new CancellationTokenSource();
+        await subscriber.RegisterAsync(_ => Task.FromResult(true), cancellation.Token);
+        cancellation.Cancel();
+        await Task.Delay(100);
+        Assert.DoesNotContain(channel.Invocations, i => i.Method.Name == nameof(IChannel.BasicCancelAsync));
+        Assert.True(subscriber.IsHealthy);
+    }
+
+    [Fact]
+    public async Task Test_TheCallbackIsCancelledWhenDisposedAndNotWhenPaused()
+    {
+        var (connection, channel) = NewConnection();
+        AsyncEventingBasicConsumer? consumer = null;
+        channel.Setup(c => c.BasicConsumeAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<IDictionary<string, object?>>(), It.IsAny<IAsyncBasicConsumer>(), It.IsAny<CancellationToken>()))
+            .Callback(new InvocationAction(i => consumer = (AsyncEventingBasicConsumer?)i.Arguments[6])).ReturnsAsync("tag");
+        var received = new TaskCompletionSource<(string?, CancellationToken)>();
+        MessageHandler<string> handler = (message, _) => Task.FromResult<string?>(message + " handled");
+        var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory, [handler]);
+        await subscriber.RegisterAsync((message, token) => { received.SetResult((message, token)); return Task.FromResult(true); });
+        await consumer!.HandleBasicDeliverAsync("tag", 1, false, "", "", new BasicProperties(), JsonSerializer.SerializeToUtf8Bytes("text"));
+
+        var (text, stopping) = await received.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal("text handled", text);
+        await subscriber.UnSubscribeAsync();
+        Assert.False(stopping.IsCancellationRequested);
+        subscriber.Dispose();
+        Assert.True(stopping.IsCancellationRequested);
+    }
+
+    [Fact]
     public async Task Test_PausingClosesTheConnectionIfTheConsumerCanNotBeCancelled()
     {
         var (connection, channel) = NewConnection();
