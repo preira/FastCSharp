@@ -83,7 +83,9 @@ As alterações ficam por commitar até serem revistas.
 | Canal fechado ou consumidor cancelado | O subscriber volta a registar-se sozinho, a cada 5 s, como no arranque, exceto em pausa. Antes parava de vez: bastava uma mensagem passar do tempo de confirmação do broker, 30 minutos por omissão, ou a fila ser apagada e criada outra vez. Se for só a ligação a cair, continua a ser o cliente a recuperá-la. |
 | Fechar o subscriber | Espera até 5 s pelo callback em curso e faz o ack; antes perdia-o, e a mensagem repetia-se. As que não começaram voltam à fila com `basic.nack`. Tem `DisposeAsync`. Um callback cancelado pelo fecho também devolve com `basic.nack`. |
 | Pausa do subscriber | As mensagens já entregues, mas por começar, voltam à fila com `basic.nack`. Antes ainda eram processadas: 49 com `PrefetchCount` 50. |
-| `PrefetchCount` | 10 por omissão, em vez de sem limite. Com 0 o broker não entrega a fila inteira, mas 2000 mensagens: a um segundo cada, a última passa dos 30 minutos. |
+| `PrefetchCount` | Obrigatório. Os 10 por omissão da 6.2 abrandavam em silêncio os callbacks rápidos (565 em vez de 18959 mensagens por segundo), e sem limite o broker entrega 2000 a um só subscriber. |
+| Comportamentos por omissão | Revistos na 7, com medições: o que prejudica em silêncio passa a escolha explícita, ou fica documentado com números e uma saída. Está em `docs/adr/0003`. |
+| Cancelamentos no circuito, opção | `CountCancellations`, desligada por omissão, para quem faz timeouts com `CancelAfter`. |
 | Uma mensagem de cada vez | Cada subscriber processa uma de cada vez, por ordem. Para mais, usam-se mais subscribers. Está no README. |
 | Canal partilhado no subscriber | Medido: cerca de 150 pausas, retomas e verificações de saúde enquanto o callback fazia o ack, sem erros. O intervalo de 5 s entre tentativas continua fixo. |
 | Falha do ack | Distingue-se da falha do callback: um aviso diz o resultado e que a mensagem vai ser entregue outra vez, sem tentar o `basic.reject`. |
@@ -112,7 +114,6 @@ As alterações ficam por commitar até serem revistas.
 |---|---|
 | 1.2 | `HealthReport` e `HealthStatus` têm os mesmos nomes que no ASP.NET Core, e não há ligação aos health checks dele |
 | 2.1 | O breaker usa `DateTime.UtcNow`: passar a `TimeProvider`, para não depender do acerto do relógio e para os testes não esperarem (anotado, para mais tarde) |
-| 7 | Teste de integração com uma ligação TLS completa: o broker de testes não tem certificado. Os unitários só confirmam a porta, o nome do servidor e que a ligação começa cifrada |
 | 7 | **Rever todas as alterações de comportamento por omissão**, com o crivo da 6.3: que impacto têm em quem usa a biblioteca, em que contexto prejudicam, quem as escolheu, e se se podem desligar. Não basta ser uma prática comum. Partir do `CHANGELOG.md` e das migrações, incluindo: `PrefetchCount` 10, recuperação automática, fecho com espera de 5 s, pausa que devolve mensagens, mensagens persistentes, `DefaultWaitTimeout` de 1 s, ligações partilhadas, arranque que falha com configuração errada, cancelamentos no circuito, ordem e redução do Pool |
 
 ## Depois da revisão

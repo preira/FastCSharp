@@ -1,8 +1,22 @@
 # FastCSharp
 Build Fast Code using a set of patterns that simplify building REST and MQ services.  
 FastCSharp contains several libs that speed up the development.  
-Currently, you can find the following accelerators:  
-* [Circuit Breaker](./CircuitBreaker/README.md) - A flexible circuit breaker implementation that let's you choose from and combine different backoff, breaker and circuit handling strategies.    
-* [Publisher](./Publisher/README.md) - provides a SDK to implement publishers for specific engines such as RabbitMQ.  
-* [Subscriber](./Subscriber/README.md) - provides a SDK to implement subscriber for specific engines such as RabbitMQ.    
 
+| Package | What for |
+|---|---|
+| [FastCSharp.RabbitPublisher](RabbitPublisher.sln/RabbitPublisher/README.md) | Publishes messages to RabbitMQ, and tells what happened to them |
+| [FastCSharp.RabbitSubscriber](RabbitSubscriber.sln/RabbitSubscriber/README.md) | Processes the messages of a RabbitMQ queue |
+| [FastCSharp.CircuitBreaker](CircuitBreaker.sln/CircuitBreaker/README.md) | Stops calling a resource that is down, with several strategies and backoffs |
+| [FastCSharp.Pool](Pool.sln/Pool/README.md) | Shares objects that are expensive to create, such as connections |
+| [FastCSharp.Observability](Observability.sln/Observability/README.md) | Health reports, used by all the others |
+
+The ones above bring these, which you only reference directly to depend on the interfaces and not on RabbitMQ:  
+
+| Package | What for |
+|---|---|
+| [FastCSharp.Publisher](Publisher.sln/Publisher/README.md) | The interface of the publishers |
+| [FastCSharp.Subscriber](Subscriber.sln/Subscriber/README.md) | The interface of the subscribers |
+| [FastCSharp.RabbitCommon](RabbitCommon.sln/RabbitCommon/README.md) | The configuration of RabbitMQ: connections, credentials, TLS and topology |
+| [FastCSharp.Common](Common.sln/Common/README.md) | Exceptions and utilities |
+
+See what changes in each version in the [changelog](CHANGELOG.md), and the reasons of the main decisions in [docs/adr](docs/adr).

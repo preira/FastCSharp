@@ -7,8 +7,8 @@ CircuitBreaker, Publisher, Subscriber and RabbitSubscriber 4.0.0. Pool, RabbitCo
 ### The code still compiles, but the behaviour is different
 **[FastCSharp.RabbitSubscriber](RabbitSubscriber.sln/RabbitSubscriber/README.md#migrating-to-40)**
 * **With RabbitMQ 4.3 or later, a message that fails with a `CircuitException` doesn't count towards the delivery limit, and never gets to the dead letter queue.** If you notice problems there, see [what to do](RabbitSubscriber.sln/RabbitSubscriber/README.md#choosing-the-exception). The other failures count, even with RabbitMQ 4.3, which stopped counting them with the previous versions.
+* **So, with RabbitMQ 4.3 or later, a resource that is down for half a second may be enough to give up on a message**, which is lost if there is no dead letter exchange. See [how to avoid it](RabbitSubscriber.sln/RabbitSubscriber/README.md#failures).
 * While a circuit breaker is open, the subscriber stops consuming by itself, unless the callback catches the `OpenCircuitException`. The events of the circuit breaker are still there, and may still pause it.
-* `PrefetchCount` is 10 by default, instead of unlimited.
 * A closed channel, or a queue that is deleted and created again, no longer stops the subscriber for good.
 * Pausing returns to the queue the messages that were delivered in advance, instead of processing them.
 * Disposing waits up to 5 seconds for the message that is being processed.
@@ -27,7 +27,7 @@ CircuitBreaker, Publisher, Subscriber and RabbitSubscriber 4.0.0. Pool, RabbitCo
 * `Ssl` in a connection with `HostName` is no longer ignored.
 
 **[FastCSharp.CircuitBreaker](CircuitBreaker.sln/CircuitBreaker/README.md#migrating-to-40)**
-* Cancelled calls don't count as failures.
+* Cancelled calls don't count as failures, including the timeouts made with `CancelAfter`. Set `"CountCancellations": true` to count them.
 * The log has a warning each time that a circuit opens, and once per backoff while the resource is down.
 * `OnClose` is a new event, called when the resource is back. The one of `CircuitBreakerBuilder`, which was called before testing it, is `OnReset`.
 * A missing section, an unknown setting or an unknown `Type` throws, instead of being ignored.
@@ -41,7 +41,8 @@ CircuitBreaker, Publisher, Subscriber and RabbitSubscriber 4.0.0. Pool, RabbitCo
 ### The code must change
 * .NET 10 is required, and only quorum queues are supported.
 * Publishers, subscribers and circuit breakers are only available through dependency injection. See [how to replace the factory of the subscribers](RabbitSubscriber.sln/RabbitSubscriber/README.md#from-the-factory-to-dependency-injection).
-* `RabbitPublisherConfig` and `RabbitSubscriberConfig` were replaced with `RabbitConfig`.
+* `RabbitPublisherConfig` and `RabbitSubscriberConfig` were replaced with `RabbitConfig`. The keys of the queues, and of the destinations, must be unique among all the virtual hosts.
+* `PrefetchCount` is required in each queue of a subscriber. See [how to choose it](RabbitSubscriber.sln/RabbitSubscriber/README.md#concurrency-and-prefetchcount).
 * The methods are asynchronous.
 
 See the sections about migrating of each package: [CircuitBreaker](CircuitBreaker.sln/CircuitBreaker/README.md#migrating-to-40), [Common](Common.sln/Common/README.md#migrating-to-20), [Observability](Observability.sln/Observability/README.md#migrating-to-20), [Pool](Pool.sln/Pool/README.md#migrating-to-30), [Publisher](Publisher.sln/Publisher/README.md#migrating-to-40), [RabbitCommon](RabbitCommon.sln/RabbitCommon/README.md#migrating-to-30), [RabbitPublisher](RabbitPublisher.sln/RabbitPublisher/README.md#migrating-to-30), [RabbitSubscriber](RabbitSubscriber.sln/RabbitSubscriber/README.md#migrating-to-40) and [Subscriber](Subscriber.sln/Subscriber/README.md#migrating-to-40).
