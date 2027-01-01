@@ -114,6 +114,7 @@ FastCSharp.RabbitSubscriber uses this difference:
 See the RabbitMQ documentation on [quorum queues](https://www.rabbitmq.com/docs/quorum-queues), [dead lettering](https://www.rabbitmq.com/docs/dlx) and [alternate exchanges](https://www.rabbitmq.com/docs/ae).  
 
 ## Migrating to 3.0
+* `PrefetchCount` is required in the queues of `Subscribers`. Set it to 0 to keep the previous behaviour when it was missing. See [how to choose it](https://github.com/preira/FastCSharp/blob/main/RabbitSubscriber.sln/RabbitSubscriber/README.md#concurrency-and-prefetchcount).
 * A configuration that was accepted may now throw when starting: with unknown settings, invalid values, a `UserName` without `Password` or the opposite, a host without `HostName`, a `Timeout` or a `NetworkRecoveryInterval` that isn't positive, or a negative `Heartbeat`. Before, they were ignored and caused other failures later.
 * `PrefetchSize` was removed, because as far as we know RabbitMQ never supported it. It exists in the AMQP 0-9-1 protocol, and so in the client, but the broker refuses any value other than 0 with the error `NOT_IMPLEMENTED - prefetch_size!=0`. That [was already so in 2010](https://lists.rabbitmq.com/pipermail/rabbitmq-discuss/2010-March/006757.html) and [still is](https://www.rabbitmq.com/docs/specification). Here, a subscriber that set it never started. Use `PrefetchCount`.
 * `HeartbeatTimeout`, which was still in the examples of the README, is called `Heartbeat`. The old name was already being ignored, and now throws.

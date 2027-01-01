@@ -13,10 +13,12 @@ public class Injection_UnitTest
         ["RabbitConfig:Connections:ONE:HostName"] = "localhost",
         ["RabbitConfig:Subscribers:0:Connection"] = "ONE",
         ["RabbitConfig:Subscribers:0:Queues:Q_1:Name"] = "queue.1",
+        ["RabbitConfig:Subscribers:0:Queues:Q_1:PrefetchCount"] = "1",
         ["RabbitConfig:Subscribers:0:Queues:Q_1:Options:Key"] = "one",
         ["RabbitConfig:Subscribers:1:Connection"] = "ONE",
         ["RabbitConfig:Subscribers:1:VHost"] = "billing",
         ["RabbitConfig:Subscribers:1:Queues:Q_2:Name"] = "queue.2",
+        ["RabbitConfig:Subscribers:1:Queues:Q_2:PrefetchCount"] = "0",
         ["RabbitConfig:Subscribers:1:Queues:Q_2:Options:Key"] = "two",
     }).Build();
 

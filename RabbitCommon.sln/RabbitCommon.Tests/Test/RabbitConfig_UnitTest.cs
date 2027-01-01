@@ -103,6 +103,7 @@ public class RabbitConfigTests
     [InlineData("\"HostName\": \"node-1\"", "\"Port\": 1", "'RabbitConfig:Connections:CLOUD:Hosts:0' has no HostName")]
     [InlineData("\"HostName\": \"main-host\"", "\"HostName\": \"main-host\", \"Ssl\": { \"ServerName\": \"x\" }", "MAIN:Ssl' must have Enabled")]
     [InlineData("{ \"HostName\": \"node-1\" }", "{ }", "'RabbitConfig:Connections:CLOUD:Hosts:0' has no HostName")]
+    [InlineData(", \"PrefetchCount\": 5", "", "Queue 'ORDERS_Q' has no PrefetchCount")]
     [InlineData("\"PrefetchCount\"", "\"PrefetchCont\"", "'RabbitConfig:Subscribers:0:Queues:ORDERS_Q:PrefetchCont'")]
     [InlineData("\"PrefetchCount\": 5", "\"PrefetchCount\": 100000", "RabbitConfig:Subscribers:0:Queues:ORDERS_Q:PrefetchCount")]
     [InlineData("\"PrefetchCount\"", "\"PrefetchSize\"", "Unknown setting")]
@@ -130,7 +131,7 @@ public class RabbitConfigTests
     public void WhatBelongsToTheApplicationOrIsObsoleteIsAccepted()
     {
         using var services = Services(Json
-            .Replace("\"PrefetchCount\": 5", "\"Options\": { \"Mine\": { \"X\": 1 } }")
+            .Replace("\"PrefetchCount\": 5", "\"PrefetchCount\": 0, \"Options\": { \"Mine\": { \"X\": 1 } }")
             // With the same key as a destination, while the application isn't migrated.
             .Replace("\"VHost\": \"sales\"", "\"Exchanges\": { \"ORDERS\": { \"name\": \"orders\", \"Type\": \"topic\", \"Queues\": { \"Q\": \"q\" }, \"RoutingKeys\": [ \"new\" ] } }"));
         var config = services.GetRequiredService<IOptions<RabbitConfig>>().Value;

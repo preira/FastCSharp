@@ -63,8 +63,6 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan HealthTimeout = TimeSpan.FromSeconds(5);
-    // With more, a message may wait for the previous ones longer than the broker allows, 30 minutes by default.
-    private const ushort DefaultPrefetchCount = 10;
     private static readonly TimeSpan MaxRetryAfter = TimeSpan.FromDays(1);
     // Allows only one thread to connect or register at a time.
     private readonly SemaphoreSlim connectionLock = new(1, 1);
@@ -329,7 +327,8 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
             await channel!.QueueDeclarePassiveAsync(queue: QConfig.Name!, CancellationToken.None);
 
             // BasicQos configuration setting from config read.
-            await channel.BasicQosAsync(prefetchSize: 0, QConfig.PrefetchCount ?? DefaultPrefetchCount, global: false, CancellationToken.None);
+            // The configuration rejects a queue without it.
+            await channel.BasicQosAsync(prefetchSize: 0, QConfig.PrefetchCount ?? 0, global: false, CancellationToken.None);
 
             // It may have been paused meanwhile.
             cancellation.ThrowIfCancellationRequested();

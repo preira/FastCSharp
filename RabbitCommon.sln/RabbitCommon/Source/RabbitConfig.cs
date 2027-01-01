@@ -60,6 +60,12 @@ public class RabbitConfig
         ValidateNames("Exchange", Publishers.SelectMany(p => p.Exchanges).Select(e => (e.Key, e.Value?.Name)));
 #pragma warning restore CS0618
         ValidateNames("Queue", Subscribers.SelectMany(s => s.Queues).Select(q => (q.Key, q.Value?.Name)));
+        foreach (var (key, queue) in Subscribers.SelectMany(s => s.Queues))
+        {
+            // Any default would be wrong for someone, and they wouldn't notice. See docs/adr/0003.
+            Ensure(queue.PrefetchCount != null, $"Queue '{key}' has no PrefetchCount, which is how many messages the broker delivers in advance. " +
+                "Use 1 if they take long to process, more if they are fast or the broker is far, or 0 for no limit, which was the default before version 3.");
+        }
         return this;
     }
 
@@ -224,7 +230,7 @@ public class QueueConfig
 
     /// <summary>
     /// The maximum number of messages that the server delivers in advance, before the previous ones are acknowledged. 
-    /// 10 if it isn't set, 0 to leave it to the server.
+    /// Required. 0 to leave it to the server.
     /// </summary>
     /// <seealso href="https://www.rabbitmq.com/consumer-prefetch.html"/>
     public ushort? PrefetchCount { get; set; }

@@ -564,9 +564,9 @@ public class RabbitSubscriber_UnitTest
     }
 
     [Fact]
-    public async Task Test_ThePrefetchCountIsLimitedByDefault()
+    public async Task Test_ThePrefetchCountIsTheConfiguredOne()
     {
-        foreach (var (configured, expected) in new (ushort?, ushort)[] { (null, 10), (0, 0), (50, 50) })
+        foreach (var (configured, expected) in new (ushort?, ushort)[] { (0, 0), (50, 50) })
         {
             var (connection, channel) = NewConnection();
             using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = configured }, loggerFactory);

@@ -83,14 +83,27 @@ See [FastCSharp.RabbitCommon](https://github.com/preira/FastCSharp/blob/main/Rab
 
 Except when there is a `RetryAfter`, the subscriber doesn't limit the attempts nor waits between them: that is up to the queue. **Set a delivery limit and a dead letter exchange**, as described in [Topology](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#topology).  
 
+**Without a circuit breaker, even a short failure exhausts that limit.** The failed messages are delivered again at once, so 20 attempts take a fraction of a second. In our test, with the database down for half a second, the 5 messages in the queue were all given up on and, without a dead letter exchange, lost. To avoid it, choose one or more:  
+* **Make the broker wait between attempts**, with `delayed-retry-type` in the queue, since RabbitMQ 4.3. In our test, with the resource down for 5 seconds and a wait that grows from 500 ms, the 5 were processed after 25 attempts in all. Only the messages that failed wait.
+* Use a [circuit breaker](#adding-a-circuit-breaker), which stops all the messages meanwhile.
+* Throw a `ResourceUnavailableException` when the resource is to blame, which doesn't count since RabbitMQ 4.3.
+
 A warning is logged every 5 times that a message is delivered again. To change it set `RedeliveriesPerWarning` in the queue to a number lower than its delivery limit, or to 0 to disable it.  
 
 ## Concurrency and `PrefetchCount`
 **Each subscriber processes one message at a time**, in the order in which they are delivered. To process more at the same time, run more subscribers of the same queue, such as more instances of the application. The order between them isn't guaranteed.  
 
-`PrefetchCount` isn't the number of messages that are processed at the same time. It is how many the broker delivers in advance, so that the next one is already there when the previous one ends. It is 10 by default.  
+`PrefetchCount` isn't the number of messages that are processed at the same time. It is how many the broker delivers in advance, so that the next one is already there when the previous one ends. **It is required**, because the right value depends on how long your callback takes and how far the broker is. Without it the application doesn't start.  
+
+Messages per second in our tests, with a callback that does nothing:  
+
+| Time to reach the broker and back | 1 | 10 | 100 | 0, no limit |
+|---|---|---|---|---|
+| 1 ms | 128 | 565 | 4569 | 18959 |
+| 69 ms | 15 | 133 | 1316 | 21979 |
+
 * Use 1 if the messages take long to process, so that they don't wait in a busy subscriber while another one is free.
-* Use more if they take less than the time to reach the broker.
+* Use more if they take less than the time to reach the broker. Start with that time divided by how long a message takes to process, and measure.
 * With 0 there is no limit in the subscriber. In our tests with RabbitMQ 4.4 the broker delivered 2000.
 
 **The broker closes the channel if a message isn't acknowledged in time**, [30 minutes by default](https://www.rabbitmq.com/docs/consumers#acknowledgement-timeout). That includes the time it waits for the previous ones in the subscriber: with 10, each one may take almost 3 minutes. The subscriber recovers, but the message is delivered again. If one message alone may take longer, change that limit in the queue.  
@@ -337,7 +350,7 @@ await subscriber.RegisterAsync(ProcessAsync);
 * `IsHealthy` is `false` when the subscriber isn't paused nor waiting for a resource and isn't consuming, such as after the queue was deleted.
 * The health report is named after the message and the queue, instead of ``RabbitSubscriber`1``, and its description tells the reason. Update the alerts that use them.
 * The health is `Degraded` while the subscriber waits for a resource.
-* **`PrefetchCount` is 10 by default, instead of unlimited.** Set it to 0 to keep the previous behaviour.
+* **`PrefetchCount` is required.** Set it to 0 to keep the previous behaviour when it was missing. See [how to choose it](#concurrency-and-prefetchcount).
 * The subscriber also recovers when only the channel is closed, or the queue is deleted and created again.
 * Disposing a subscriber waits up to 5 seconds for the message that is being processed, and acknowledges it. Before, it was delivered again.
 * While a circuit is open, the subscriber stops consuming by itself, instead of receiving the same message over and over. **The events of the circuit breaker are still there**, and those that pause the subscriber still work. If you choose to stop pausing it with them, check first that the callback doesn't catch the `OpenCircuitException`, such as in `catch (Exception) { return false; }`: the messages would exceed the delivery limit in seconds, and go to the dead letter exchange or, if there is none, be lost.

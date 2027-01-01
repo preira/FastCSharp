@@ -211,7 +211,7 @@ public static class Broker
             ],
             "Subscribers": [
               { "Connection": "MAIN", "VHost": "{{Sales}}", "ClientName": "{{name}}-sub", "Queues": { "SALES_Q": { "Name": "{{name}}.q", "PrefetchCount": 1 } } },
-              { "Connection": "MAIN", "VHost": "{{Billing}}", "ClientName": "{{name}}-sub", "Queues": { "BILLING_Q": { "Name": "{{name}}.q" } } }
+              { "Connection": "MAIN", "VHost": "{{Billing}}", "ClientName": "{{name}}-sub", "Queues": { "BILLING_Q": { "Name": "{{name}}.q", "PrefetchCount": 10 } } }
             ]
           }
           {{extra}}
