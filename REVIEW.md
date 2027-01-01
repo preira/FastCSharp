@@ -87,6 +87,8 @@ As alterações ficam por commitar até serem revistas.
 | Comportamentos por omissão | Revistos na 7, com medições: o que prejudica em silêncio passa a escolha explícita, ou fica documentado com números e uma saída. Está em `docs/adr/0003`. |
 | Nomes da saúde | `FastHealthReport` e `FastHealthStatus`, para não chocarem com os do ASP.NET Core. As interfaces mantêm o nome. |
 | *Health checks* do .NET | Pacote novo e opcional, `FastCSharp.HealthChecks`. Os nossos relatórios mantêm-se, porque têm a árvore de dependências e o `Saturated`. A aplicação escolhe o que verificar e como responder. |
+| `content-type` | O publisher indica `application/json`: quem serializa é a biblioteca. O subscriber assume JSON se não vier, ou se vier `text/plain`, que há bibliotecas que põem em qualquer texto, e rejeita de vez o que não for JSON, porque uma fila não controla quem publica. No Kafka será um cabeçalho com o mesmo nome. |
+| Relógio do circuito | Os prazos usam um contador que só avança, e não a hora do dia: se o relógio da máquina recuasse uma hora, o circuito ficava aberto mais uma hora. |
 | Ordem das mensagens | Não é garantida, nem faz parte do que a biblioteca oferece. Quem precisar dela tem de a assegurar na aplicação. |
 | Versão do RabbitMQ | 4.3 ou posterior. Antes, cada pausa contava para o limite de entregas. Só está documentado: a biblioteca não verifica a versão. |
 | Cancelamentos no circuito, opção | `CountCancellations`, desligada por omissão, para quem faz timeouts com `CancelAfter`. |
@@ -114,15 +116,12 @@ As alterações ficam por commitar até serem revistas.
 | Logs do subscriber | Dizem sempre a fila, e avisam quando o callback devolve `false`. Sem o id da mensagem, que vive no envelope da aplicação e vinha sempre vazio. |
 
 ## Por discutir
-| Inspeção | Tema |
-|---|---|
-| 2.1 | O breaker usa `DateTime.UtcNow`: passar a `TimeProvider`, para não depender do acerto do relógio e para os testes não esperarem (anotado, para mais tarde) |
+Nada, de momento.
 
 ## Depois da revisão
 | Tema | O quê |
 |---|---|
 | Métricas (`System.Diagnostics.Metrics`), para o OpenTelemetry | Num trabalho próprio, só a acrescentar, com nomes coerentes entre o Pool, o publisher e o subscriber, e que sirvam para o Kafka. No Pool: em uso, livres e máximo; pedidos à espera; tempos de espera, de criação e de uso; timeouts, erros de criação e perdidos. As estatísticas atuais mantêm-se. |
-| `content-type` das mensagens | Indicar `application/json`, para os consumidores que não usem esta biblioteca. As versões anteriores também não o indicavam. |
 | Distribuir a carga pelas ligações do publisher | Hoje as mensagens só usam mais ligações quando as abertas estão cheias. A explorar: abrir e usar primeiro o mínimo (`MinSize`) e repartir por elas, para que perder uma afete menos mensagens. É complexo: tem de ser visto com as estratégias *eager* e *lazy* (`Initialize`) e com a redução (`Shrink`). |
 | Circuito na configuração da fila | Escolher um circuito para um subscriber sem código, sempre de forma explícita. |
 
@@ -192,3 +191,6 @@ As alterações ficam por commitar até serem revistas.
 | `3ab9d10` | RabbitSubscriber: `PrefetchCount` lido uma só vez, sem `DefaultPrefetchCount` |
 | `e247fc7`, `0cfbe49` | Observability: `FastHealthReport` e `FastHealthStatus` |
 | `a9dee75` | Pacote novo `FastCSharp.HealthChecks`: os relatórios nos *health checks* do .NET |
+| `7a4c96d` | Circuito: a espera não depende do relógio da máquina |
+| `4bdae37` | Pool: `TODO` sem efeito removido |
+| `967ac53` | `content-type`: o publisher indica `application/json`, e o subscriber rejeita outros formatos; testes de integração sem filas repetidas |
