@@ -23,6 +23,7 @@
   <ItemGroup>
     <ProjectReference Include="..\RabbitPublisher.sln\RabbitPublisher\RabbitPublisher.csproj" />
     <ProjectReference Include="..\RabbitSubscriber.sln\RabbitSubscriber\RabbitSubscriber.csproj" />
+    <ProjectReference Include="..\HealthChecks.sln\HealthChecks\HealthChecks.csproj" />
     <ProjectReference Include="..\CircuitBreaker.sln\CircuitBreaker\CircuitBreaker.csproj" />
   </ItemGroup>
 

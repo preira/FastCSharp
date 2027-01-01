@@ -4,6 +4,8 @@ Only the changes that may break an application or surprise who operates it. Each
 ## Unreleased
 CircuitBreaker, Publisher, Subscriber and RabbitSubscriber 4.0.0. Pool, RabbitCommon and RabbitPublisher 3.0.0. Common and Observability 2.0.0.
 
+HealthChecks 1.0.0 is new and optional: it uses the health reports in [the health checks of .NET](HealthChecks.sln/HealthChecks/README.md).
+
 ### The code still compiles, but the behaviour is different
 **[FastCSharp.RabbitSubscriber](RabbitSubscriber.sln/RabbitSubscriber/README.md#migrating-to-40)**
 * **A message that fails with a `CircuitException` doesn't count towards the delivery limit, and never gets to the dead letter queue.** If you notice problems there, see [what to do](RabbitSubscriber.sln/RabbitSubscriber/README.md#choosing-the-exception). The other failures count, which RabbitMQ 4.3 had stopped doing with the previous versions.

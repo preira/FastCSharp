@@ -9,6 +9,7 @@ FastCSharp contains several libs that speed up the development.
 | [FastCSharp.CircuitBreaker](CircuitBreaker.sln/CircuitBreaker/README.md) | Stops calling a resource that is down, with several strategies and backoffs |
 | [FastCSharp.Pool](Pool.sln/Pool/README.md) | Shares objects that are expensive to create, such as connections |
 | [FastCSharp.Observability](Observability.sln/Observability/README.md) | Health reports, used by all the others |
+| [FastCSharp.HealthChecks](HealthChecks.sln/HealthChecks/README.md) | Uses these health reports in the health checks of .NET and ASP.NET Core |
 
 The ones above bring these, which you only reference directly to depend on the interfaces and not on RabbitMQ:  
 

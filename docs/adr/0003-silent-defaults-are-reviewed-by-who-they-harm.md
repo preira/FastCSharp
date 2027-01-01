@@ -24,6 +24,7 @@ The circuit breaker that we almost added to the subscriber ([ADR 1](0001-circuit
 | Lost connections are recovered automatically | Applications that do it themselves | Keep it, and disable it with `AutomaticRecoveryEnabled` |
 | Pausing returns the messages that were delivered in advance | Who counted on the order, which changed in all the runs with a `PrefetchCount` of 10. Up to RabbitMQ 4.2, it also counts towards the delivery limit: with 120 pauses, some messages had 10 of the 20 | Keep it, since a pause must stop. **The order was never guaranteed, and now that is documented. RabbitMQ 4.3 or later is required** |
 | The requests to the pool are served by order of arrival | No one that we found. Before, the ones that waited could be overtaken until they reached the timeout | Keep it |
+| In the health checks of .NET, a `Saturated` pool is `Degraded` | Who alerts on `Degraded`, under load. `Unhealthy` would harm more: it answers 503, which may restart an application that is only busy | Keep it. It only affects who checks a pool directly, and the application may choose the status |
 | A wrong configuration, including unknown settings and repeated keys, is rejected | Who has them, when the application starts | Keep it, since it fails loudly |
 
 Measured with a callback that does nothing else, in runs of a few seconds, with RabbitMQ 4.4 in the same machine. The distance to the broker was simulated. What matters is the order of magnitude.

@@ -10,6 +10,7 @@ using FastCSharp.RabbitPublisher.Common;
 using FastCSharp.Subscriber;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -1112,6 +1113,34 @@ public class Rabbit_IntegrationTest
         await all.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(4, contexts.Distinct().Count());
         await Broker.Eventually(() => Task.FromResult(contexts.All(c => c.IsDisposed)), "the scopes end");
+    }
+
+    [IntegrationFact]
+    public async Task TheHealthChecksOfDotNetReportTheComponents()
+    {
+        await Broker.DeclareAsync("checks");
+        var configuration = Broker.Configuration("checks");
+        ISubscriber<Order>? consuming = null;
+        var services = new ServiceCollection().AddLogging().AddRabbitPublisher<Order>(configuration).AddRabbitSubscriber<Order>(configuration, "SALES_Q");
+        services.AddHealthChecks()
+            .AddFastCSharp("publisher", s => s.GetRequiredService<IAsyncPublisher<Order>>())
+            .AddFastCSharp("subscriber", _ => consuming!)
+            .AddFastCSharp("another", s => s.GetRequiredService<ISubscriber<Order>>());
+        await using var provider = services.BuildServiceProvider(validateScopes: true);
+        consuming = provider.GetRequiredService<ISubscriber<Order>>();
+        await consuming.RegisterAsync(_ => Task.FromResult(true));
+        var checks = provider.GetRequiredService<HealthCheckService>();
+
+        var report = await checks.CheckHealthAsync();
+        Assert.Equal(HealthStatus.Healthy, report.Entries["publisher"].Status);
+        Assert.NotEmpty(report.Entries["publisher"].Data);
+        Assert.Equal(HealthStatus.Healthy, report.Entries["subscriber"].Status);
+        // Each injected subscriber is a new one.
+        Assert.Equal(HealthStatus.Unhealthy, report.Entries["another"].Status);
+        Assert.Contains("RegisterAsync wasn't called", report.Entries["another"].Description);
+
+        await Broker.DeleteQueueAsync("checks");
+        await Broker.Eventually(async () => (await checks.CheckHealthAsync()).Entries["subscriber"].Status == HealthStatus.Unhealthy, "the subscriber lost its queue");
     }
 
     [IntegrationFact]

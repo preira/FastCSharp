@@ -86,6 +86,7 @@ As alterações ficam por commitar até serem revistas.
 | `PrefetchCount` | Obrigatório. Os 10 por omissão da 6.2 abrandavam em silêncio os callbacks rápidos (565 em vez de 18959 mensagens por segundo), e sem limite o broker entrega 2000 a um só subscriber. |
 | Comportamentos por omissão | Revistos na 7, com medições: o que prejudica em silêncio passa a escolha explícita, ou fica documentado com números e uma saída. Está em `docs/adr/0003`. |
 | Nomes da saúde | `FastHealthReport` e `FastHealthStatus`, para não chocarem com os do ASP.NET Core. As interfaces mantêm o nome. |
+| *Health checks* do .NET | Pacote novo e opcional, `FastCSharp.HealthChecks`. Os nossos relatórios mantêm-se, porque têm a árvore de dependências e o `Saturated`. A aplicação escolhe o que verificar e como responder. |
 | Ordem das mensagens | Não é garantida, nem faz parte do que a biblioteca oferece. Quem precisar dela tem de a assegurar na aplicação. |
 | Versão do RabbitMQ | 4.3 ou posterior. Antes, cada pausa contava para o limite de entregas. Só está documentado: a biblioteca não verifica a versão. |
 | Cancelamentos no circuito, opção | `CountCancellations`, desligada por omissão, para quem faz timeouts com `CancelAfter`. |
@@ -124,7 +125,6 @@ As alterações ficam por commitar até serem revistas.
 | `content-type` das mensagens | Indicar `application/json`, para os consumidores que não usem esta biblioteca. As versões anteriores também não o indicavam. |
 | Distribuir a carga pelas ligações do publisher | Hoje as mensagens só usam mais ligações quando as abertas estão cheias. A explorar: abrir e usar primeiro o mínimo (`MinSize`) e repartir por elas, para que perder uma afete menos mensagens. É complexo: tem de ser visto com as estratégias *eager* e *lazy* (`Initialize`) e com a redução (`Shrink`). |
 | Circuito na configuração da fila | Escolher um circuito para um subscriber sem código, sempre de forma explícita. |
-| `IHealthCheck` do ASP.NET Core | Adiado antes da revisão, na mesma altura que as métricas. |
 
 ## Feito
 | Commit | O quê |

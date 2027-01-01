@@ -25,7 +25,7 @@ The last one is the most dangerous. If an application is restarted because a sub
 ## Alternatives
 * **A `Starting` status.** Rejected: if the queue doesn't exist, the application would be starting forever, which hides a failure. Avoiding it requires a limit of time, which would be a guess.
 * **`Healthy` or `Degraded` while starting.** Rejected: it isn't true that it is consuming, and who only looks at the status wouldn't notice that it never started.
-* **Ready-made endpoints, or an integration with the health checks of ASP.NET Core.** It doesn't change who decides. Left for later.
+* **Ready-made endpoints, or an integration with the health checks of ASP.NET Core.** It doesn't change who decides. The integration was added later, as the optional package [FastCSharp.HealthChecks](../../HealthChecks.sln/HealthChecks/README.md): the application still chooses the checks, the endpoints and the answers.
 
 ## Consequences
 * An application that answers a monitoring system with the health of a subscriber, without thinking about the start, is `Unhealthy` until it consumes, and may be restarted over and over.

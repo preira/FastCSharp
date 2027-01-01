@@ -15,6 +15,8 @@ report.AddDependency(await subscriber.ReportHealthStatusAsync());
 * The status of a dependency doesn't change the one of who depends on it. Set it yourself if your application can't work without it.
 * Dependencies may have the same name. The second one gets the key `name (2)`.
 
+To use them in the health checks of .NET and ASP.NET Core, add [FastCSharp.HealthChecks](https://github.com/preira/FastCSharp/blob/main/HealthChecks.sln/HealthChecks/README.md).  
+
 ## Using it in a monitoring system
 **What to answer to a monitoring system is up to your application, in each phase: starting, running and stopping.** These reports only tell facts. The library doesn't know how long your application takes to start, what it can do without the broker, nor what happens when the answer is bad. See [why](https://github.com/preira/FastCSharp/blob/main/docs/adr/0002-the-application-decides-how-to-answer-a-monitoring-system.md).  
 
