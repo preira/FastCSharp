@@ -89,6 +89,7 @@ As alterações ficam por commitar até serem revistas.
 | *Health checks* do .NET | Pacote novo e opcional, `FastCSharp.HealthChecks`. Os nossos relatórios mantêm-se, porque têm a árvore de dependências e o `Saturated`. A aplicação escolhe o que verificar e como responder. |
 | `content-type` | O publisher indica `application/json`: quem serializa é a biblioteca. O subscriber assume JSON se não vier, ou se vier `text/plain`, que há bibliotecas que põem em qualquer texto, e rejeita de vez o que não for JSON, porque uma fila não controla quem publica. No Kafka será um cabeçalho com o mesmo nome. |
 | Relógio do circuito | Os prazos usam um contador que só avança, e não a hora do dia: se o relógio da máquina recuasse uma hora, o circuito ficava aberto mais uma hora. |
+| Circuito na configuração da fila | A fila diz o nome de um `ICircuitBreaker` registado, nosso ou de outra biblioteca; sem nome, não há. Também se pode continuar a embrulhar no código. O mesmo circuito aplicado duas vezes conta uma só vez, pela chamada interior; antes, o `CircuitBreaker` não voltava a fechar. |
 | Ordem das mensagens | Não é garantida, nem faz parte do que a biblioteca oferece. Quem precisar dela tem de a assegurar na aplicação. |
 | Versão do RabbitMQ | 4.3 ou posterior. Antes, cada pausa contava para o limite de entregas. Só está documentado: a biblioteca não verifica a versão. |
 | Cancelamentos no circuito, opção | `CountCancellations`, desligada por omissão, para quem faz timeouts com `CancelAfter`. |
@@ -123,7 +124,6 @@ Nada, de momento.
 |---|---|
 | Métricas (`System.Diagnostics.Metrics`), para o OpenTelemetry | Num trabalho próprio, só a acrescentar, com nomes coerentes entre o Pool, o publisher e o subscriber, e que sirvam para o Kafka. No Pool: em uso, livres e máximo; pedidos à espera; tempos de espera, de criação e de uso; timeouts, erros de criação e perdidos. As estatísticas atuais mantêm-se. |
 | Distribuir a carga pelas ligações do publisher | Hoje as mensagens só usam mais ligações quando as abertas estão cheias. A explorar: abrir e usar primeiro o mínimo (`MinSize`) e repartir por elas, para que perder uma afete menos mensagens. É complexo: tem de ser visto com as estratégias *eager* e *lazy* (`Initialize`) e com a redução (`Shrink`). |
-| Circuito na configuração da fila | Escolher um circuito para um subscriber sem código, sempre de forma explícita. |
 
 ## Feito
 | Commit | O quê |
@@ -194,3 +194,5 @@ Nada, de momento.
 | `7a4c96d` | Circuito: a espera não depende do relógio da máquina |
 | `4bdae37` | Pool: `TODO` sem efeito removido |
 | `967ac53` | `content-type`: o publisher indica `application/json`, e o subscriber rejeita outros formatos; testes de integração sem filas repetidas |
+| `98c939e` | Circuito: o mesmo circuito aplicado duas vezes conta uma só; exemplo com o Polly |
+| `6368b39` | Circuito escolhido na configuração da fila |
