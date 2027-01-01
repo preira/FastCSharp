@@ -43,6 +43,23 @@ namespace FastCSharp.Observability.Tests
         }
 
         [Fact]
+        public void AddDependency_NumbersEachRepeatedName()
+        {
+            var main = Report("main", HealthStatus.Healthy, null, Report("a", HealthStatus.Healthy, null), Report("a", HealthStatus.Healthy, null), Report("a", HealthStatus.Healthy, null));
+            Assert.Equal(["a", "a (2)", "a (3)"], main.Dependencies.Keys.Order());
+        }
+
+        [Fact]
+        public void Summarize_OnlyDescribesWhatIsNotHealthy()
+        {
+            var main = Report("main", HealthStatus.Degraded, null, Report("fine", HealthStatus.Healthy, "all good"), Report("queue", HealthStatus.Unhealthy, "no queue"));
+            var summary = main.Summarize();
+            Assert.DoesNotContain("all good", summary);
+            Assert.Contains("no queue", summary);
+            Assert.DoesNotContain("\"description\":\"\"", summary);
+        }
+
+        [Fact]
         public void ToString_IsAJsonWithTheWholeTree()
         {
             var main = Report("main", HealthStatus.Healthy, null,
@@ -74,7 +91,7 @@ namespace FastCSharp.Observability.Tests
                 Report("publisher", HealthStatus.Healthy, null, Report("pool", HealthStatus.Unhealthy, "down")));
 
             Assert.Equal("""
-                {"name":"main","status":"Healthy","dependencies-count":"2","dependencies":[{"name":"fine","status":"Healthy"},{"name":"publisher","status":"Healthy","dependencies-count":"1","dependencies":[{"name":"pool","status":"Unhealthy","dependencies-count":"0","dependencies":[]}]}]}
+                {"name":"main","status":"Healthy","dependencies-count":"2","dependencies":[{"name":"fine","status":"Healthy"},{"name":"publisher","status":"Healthy","dependencies-count":"1","dependencies":[{"name":"pool","status":"Unhealthy","description":"down","dependencies-count":"0","dependencies":[]}]}]}
                 """, main.Summarize());
         }
     }

@@ -7,7 +7,7 @@ namespace FastCSharp.Observability;
 
 public class HealthReport : IHealthReport
 {
-    // For logs: without it, names such as RabbitSubscriber`1 and accented letters would be hard to read.
+    // For logs: without it, names such as RabbitSubscriber<Order> and accented letters would be hard to read.
     private static readonly JsonWriterOptions jsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private readonly Dictionary<string, IHealthReport> dependencies = new();
     public ImmutableDictionary<string, IHealthReport> Dependencies => dependencies.ToImmutableDictionary(x => x.Key, x => x.Value);
@@ -32,7 +32,12 @@ public class HealthReport : IHealthReport
     public void AddDependency(IHealthReport dependency)
     {
         var key = dependency.Name;
-        for (var i = 2; !dependencies.TryAdd(key, dependency); i++) key = $"{dependency.Name} ({i})";
+        var number = 1;
+        while (!dependencies.TryAdd(key, dependency))
+        {
+            number++;
+            key = $"{dependency.Name} ({number})";
+        }
     }
 
     /// <summary>
@@ -41,8 +46,8 @@ public class HealthReport : IHealthReport
     public override string ToString() => ToJson(writer => WriteReport(writer, this));
 
     /// <summary>
-    /// Returns "Healthy" if this report and all the ones below it are healthy. Otherwise, returns a JSON without the descriptions, 
-    /// nor what is below the dependencies that are healthy.
+    /// Returns "Healthy" if this report and all the ones below it are healthy. Otherwise, returns a JSON with the descriptions only 
+    /// of the ones that aren't, and without what is below the dependencies that are healthy. Descriptions may have names of queues and error messages.
     /// </summary>
     public string Summarize() => IsAllHealthy(this) ? HealthStatus.Healthy.ToString() : ToJson(writer => WriteSummary(writer, this));
 
@@ -63,6 +68,7 @@ public class HealthReport : IHealthReport
         writer.WriteStartObject();
         writer.WriteString("name", report.Name);
         writer.WriteString("status", report.Status.ToString());
+        if (report.Status != HealthStatus.Healthy && !string.IsNullOrEmpty(report.Description)) writer.WriteString("description", report.Description);
         if (!IsAllHealthy(report))
         {
             var below = DependenciesOf(report);
