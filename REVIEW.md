@@ -13,7 +13,7 @@ As alterações ficam por commitar até serem revistas.
 - [x] 3. Pool: 3.1 contrato, 3.2 empréstimo, 3.3 devolução e fecho, 3.4 redução, 3.5 estatísticas
 - [x] 4. RabbitCommon: 4.1 configuração, 4.2 ligação, 4.3 erros
 - [x] 5. Publicação: 5.1 interface, 5.2 ligações, 5.3 canal, 5.4 publisher, 5.5 injeção
-- [ ] 6. Subscrição: 6.1 interface, 6.2 arranque e pausa, **6.3 ack e nack (em curso)**, 6.4 saúde, 6.5 injeção
+- [ ] 6. Subscrição: 6.1 interface, 6.2 arranque e pausa, 6.3 ack e nack, **6.4 saúde (em curso)**, 6.5 injeção
 - [ ] 7. Testes de integração e balanço
 
 ## Decisões
@@ -21,15 +21,12 @@ As alterações ficam por commitar até serem revistas.
 |---|---|
 | Id da mensagem | Vive no envelope da aplicação, não nas propriedades AMQP. Os clientes não devem depender do broker: o objetivo é poder passar para Kafka, ou outro, mudando só a configuração. Está no README do publisher. |
 | Destinos do publisher | `To("NEW_ORDERS")`: o código só sabe o nome, e `Destinations`, na configuração, diz o exchange e, se for preciso, a routing key ou a fila, mas não ambas. `ForExchange`, `ForQueue`, `ForRouting` e `Exchanges` ficam obsoletos, mas funcionam, e podem ter as mesmas chaves durante a migração. Os erros dizem o destino, o exchange e a fila. |
-| Falha do ack | Distinguir a falha do ack, reject ou nack da falha do callback, no log e no tratamento. Implementar na 6.3. |
 | S3925 | Tirar `[Serializable]` das cinco exceções, incluindo as duas do CircuitBreaker (fecha também o tema na 2.1). |
 | `LogUtils` | Removido: medido, custava o mesmo que chamar o log, e escondia avisos do Sonar. Nunca foi publicado no NuGet. |
 | Teste depois do backoff | Se falha, o circuito reabre sempre, mesmo abaixo do limiar. Fica no `AbstractBreaker`, para valer também nas estratégias da aplicação. |
 | Saúde do circuito | Semiaberto passa a `Degraded`, "Circuit is half closed". |
 | Cancelamentos no circuito | Não contam como falha nem como sucesso, exceto o timeout do `HttpClient`. Um timeout feito com `CancelAfter` tem de ser convertido em `CircuitException` pela aplicação. |
 | `BlockingCircuitBreaker` | No `WrapAsync` espera sem prender a thread, e espera também pelo resultado do teste. O `Wrap` síncrono continua a bloquear. |
-| Pausa automática do subscriber | A `ResourceUnavailableException` ganha um `RetryAfter` opcional, que a `OpenCircuitException` preenche com o que falta do backoff. Ao recebê-lo, o subscriber para de consumir, devolve a mensagem com `basic.nack` e retoma sozinho. `UnSubscribeAsync` ganha sempre, `ResetAsync` retoma logo, e a saúde diz a razão da pausa. Sem opção de configuração. Medido num protótipo: 64 entregas em vez de 5022. Implementar tudo na 6.3, e rever a documentação: README do subscriber, do breaker e do Common, e a do `ISubscriber`. |
-| Callback cancelado | Feito na 6.2 para o fecho do subscriber. Nos outros casos, o subscriber deve devolver a mensagem com `basic.nack`, que não conta para o limite de entregas, em vez de `basic.reject`. Implementar na 6.3. |
 | Callback que devolve `false` | Continua a contar como sucesso para o circuito; fica documentado. No RabbitMQ é um `basic.reject` com requeue: conta para o limite de entregas e, esgotado o limite, vai para a dead letter ou perde-se. |
 | Backoff incremental com `OpenImmediately` | As reaberturas abaixo do limiar repetem a duração. Aceite: no limite é mais uma tentativa de entrega. |
 | Valores da configuração do circuito | Os negativos são rejeitados; zero é aceite. `"5"` são 5 dias: só se avisa no README. |
@@ -83,13 +80,21 @@ As alterações ficam por commitar até serem revistas.
 | Logs de uma falha de ligação | Dois em vez de três: o do pool, com o nome dele, e o da mensagem. Resolve o S2139. |
 | Handlers do subscriber | `MessageHandler<T>`, assíncrono, que se regista na injeção ou com `AddMsgHandler`. O `Handler<T>` síncrono fica obsoleto, mas funciona. São diferentes dos do publisher, porque um cifra e o outro decifra. Acrescentar um depois do `RegisterAsync` lança: antes, as mensagens já na fila chegavam ao callback sem passar por ele. |
 | Cancelar o `RegisterAsync` | `CancellationToken` opcional, que desiste mesmo. Com `WaitAsync`, o subscriber continuava a tentar e recebia mensagens depois do cancelamento. O callback e os handlers também podem receber um token, cancelado no `Dispose` mas não na pausa. |
-| Mensagens rejeitadas de vez | `UnauthorizedAccessException` continua a ser definitivo: o subscriber valida a autorização do pedido, e sem ela a mensagem nunca vai ser aceite sem uma correção. A nova `InvalidMessageException`, no Common, fica para uma mensagem imprópria por validação semântica ou de contexto. Implementar na 6.3. |
 | Canal fechado ou consumidor cancelado | O subscriber volta a registar-se sozinho, a cada 5 s, como no arranque, exceto em pausa. Antes parava de vez: bastava uma mensagem passar do tempo de confirmação do broker, 30 minutos por omissão, ou a fila ser apagada e criada outra vez. Se for só a ligação a cair, continua a ser o cliente a recuperá-la. |
 | Fechar o subscriber | Espera até 5 s pelo callback em curso e faz o ack; antes perdia-o, e a mensagem repetia-se. As que não começaram voltam à fila com `basic.nack`. Tem `DisposeAsync`. Um callback cancelado pelo fecho também devolve com `basic.nack`. |
 | Pausa do subscriber | As mensagens já entregues, mas por começar, voltam à fila com `basic.nack`. Antes ainda eram processadas: 49 com `PrefetchCount` 50. |
 | `PrefetchCount` | 10 por omissão, em vez de sem limite. Com 0 o broker não entrega a fila inteira, mas 2000 mensagens: a um segundo cada, a última passa dos 30 minutos. |
 | Uma mensagem de cada vez | Cada subscriber processa uma de cada vez, por ordem. Para mais, usam-se mais subscribers. Está no README. |
 | Canal partilhado no subscriber | Medido: cerca de 150 pausas, retomas e verificações de saúde enquanto o callback fazia o ack, sem erros. O intervalo de 5 s entre tentativas continua fixo. |
+| Falha do ack | Distingue-se da falha do callback: um aviso diz o resultado e que a mensagem vai ser entregue outra vez, sem tentar o `basic.reject`. |
+| Pausa automática do subscriber | Só com `RetryAfter`, que vem do circuito (o que falta do backoff) ou da aplicação: para de consumir, devolve a mensagem com `basic.nack` e retoma sozinho. `UnSubscribeAsync` ganha sempre, `ResetAsync` retoma logo, e a saúde diz a razão. Sem ele não há pausa: a de 1 s que se experimentou era um circuito escondido, e com 10% de falhas intermitentes baixava de 981 para 8 mensagens por segundo. |
+| Circuito no subscriber | Nenhum por omissão. Quem usa a biblioteca escolhe, com os seus dados. Razões em `docs/adr/0001`; os riscos de ter e de não ter estão no README do circuito e do subscriber. |
+| Contagem para a dead letter | Uma `CircuitException` não conta, e por isso esconde o problema de quem o deteta na dead letter. Mantém-se, mas explícito no README, na migração e no `CHANGELOG.md`, com a alternativa: lançar outra exceção, que também abre o circuito. |
+| Mensagem inválida no circuito | `InvalidMessageException` não conta como falha nem como sucesso. |
+| Notas da versão | `CHANGELOG.md`, com o que pode quebrar ou surpreender, e a ligação para ele em todos os pacotes. |
+| Callback cancelado | Só o cancelamento do próprio subscriber, ao fechar, devolve a mensagem sem contar. Os outros, como um timeout do `HttpClient`, contam como qualquer erro: com `basic.nack`, uma mensagem que desse sempre timeout repetia-se para sempre. Substitui o que se tinha decidido na 2.2. |
+| Mensagens rejeitadas de vez | `UnauthorizedAccessException` é definitivo: o subscriber valida a autorização do pedido, e sem ela a mensagem nunca vai ser aceite sem uma correção. `InvalidMessageException`, no Common, é para uma mensagem imprópria por validação semântica ou de contexto. O README avisa que o .NET também lança a primeira ao aceder a ficheiros. |
+| Logs do subscriber | Dizem sempre a fila, e avisam quando o callback devolve `false`. Sem o id da mensagem, que vive no envelope da aplicação e vinha sempre vazio. |
 
 ## Por discutir
 | Inspeção | Tema |
@@ -97,16 +102,16 @@ As alterações ficam por commitar até serem revistas.
 | 1.2 | `Summarize` não inclui as descrições, por isso não diz a razão do problema: acrescentar? |
 | 1.2 | `HealthReport` e `HealthStatus` têm os mesmos nomes que no ASP.NET Core, e não há ligação aos health checks dele |
 | 2.1 | O breaker usa `DateTime.UtcNow`: passar a `TimeProvider`, para não depender do acerto do relógio e para os testes não esperarem (anotado, para mais tarde) |
-| 6.3 | `InvalidMessageException` (decidido). Avisar no README que o .NET também lança `UnauthorizedAccessException` ao aceder a ficheiros, e que o callback tem de a apanhar para não perder a mensagem: medido com um ficheiro só de leitura, numa fila sem dead letter |
 | 1.2 | S1994 no ciclo de `HealthReport.cs`, visto só na análise local |
-| 6.3 | S6667 no log do circuito aberto; `MessageId` sempre vazio nos logs |
 | 7 | Teste de integração com uma ligação TLS completa: o broker de testes não tem certificado. Os unitários só confirmam a porta, o nome do servidor e que a ligação começa cifrada |
+| 7 | **Rever todas as alterações de comportamento por omissão**, com o crivo da 6.3: que impacto têm em quem usa a biblioteca, em que contexto prejudicam, quem as escolheu, e se se podem desligar. Não basta ser uma prática comum. Partir do `CHANGELOG.md` e das migrações, incluindo: `PrefetchCount` 10, recuperação automática, fecho com espera de 5 s, pausa que devolve mensagens, mensagens persistentes, `DefaultWaitTimeout` de 1 s, ligações partilhadas, arranque que falha com configuração errada, cancelamentos no circuito, ordem e redução do Pool |
 
 ## Depois da revisão
 | Tema | O quê |
 |---|---|
 | Métricas (`System.Diagnostics.Metrics`), para o OpenTelemetry | Num trabalho próprio, só a acrescentar, com nomes coerentes entre o Pool, o publisher e o subscriber, e que sirvam para o Kafka. No Pool: em uso, livres e máximo; pedidos à espera; tempos de espera, de criação e de uso; timeouts, erros de criação e perdidos. As estatísticas atuais mantêm-se. |
 | `content-type` das mensagens | Indicar `application/json`, para os consumidores que não usem esta biblioteca. As versões anteriores também não o indicavam. |
+| Circuito na configuração da fila | Escolher um circuito para um subscriber sem código, sempre de forma explícita. |
 | `IHealthCheck` do ASP.NET Core | Adiado antes da revisão, na mesma altura que as métricas. |
 
 ## Feito
@@ -156,3 +161,5 @@ As alterações ficam por commitar até serem revistas.
 | `6764517` | Publisher: configuração verificada no arranque; `Handler<T>` registados um a um; `Transient`; uma só secção; erros do pool de um destino |
 | `b6e9d8a` | Subscriber: `MessageHandler<T>` assíncrono e injetável; `RegisterAsync` cancelável; token no callback; handlers só antes do `RegisterAsync`; README |
 | `9603856` | RabbitSubscriber: recupera de um canal fechado; fecho e pausa por ordem; `PrefetchCount` 10 por omissão; código sem uso removido |
+| `6695582` | RabbitSubscriber: espera enquanto o circuito está aberto; `InvalidMessageException`; falha do ack distinta; logs com a fila. ADR 0001 |
+| `c4f5816` | `CHANGELOG.md` e ligação nas notas da versão dos pacotes |
