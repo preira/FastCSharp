@@ -1,4 +1,5 @@
-﻿using FastCSharp.Observability;
+﻿using FastCSharp.Circuit.Breaker;
+using FastCSharp.Observability;
 using FastCSharp.Subscriber;
 using Microsoft.Extensions.Configuration;
 
@@ -7,6 +8,7 @@ namespace FastCSharp.SDK.Subscriber;
 public abstract class AbstractSubscriber<T>: ISubscriber<T>
 {
     readonly List<MessageHandler<T>> handlers;
+    private readonly ICircuitBreaker? circuitBreaker;
     private bool isRegistered;
 
     /// <inheritdoc/>
@@ -16,8 +18,10 @@ public abstract class AbstractSubscriber<T>: ISubscriber<T>
     public abstract bool IsHealthy { get; } 
 
     /// <param name="handlers">The handlers that are injected. They run before the ones added with AddMsgHandler.</param>
-    protected AbstractSubscriber(IEnumerable<MessageHandler<T>>? handlers = null)
+    /// <param name="circuitBreaker">Wraps the callback, but not the handlers. By default there is none.</param>
+    protected AbstractSubscriber(IEnumerable<MessageHandler<T>>? handlers = null, ICircuitBreaker? circuitBreaker = null)
     {
+        this.circuitBreaker = circuitBreaker;
         this.handlers = [.. handlers ?? []];
     }
 
@@ -43,13 +47,15 @@ public abstract class AbstractSubscriber<T>: ISubscriber<T>
     {
         cancellationToken.ThrowIfCancellationRequested();
         isRegistered = true;
+        // The same as wrapping it in the code of the application.
+        var wrapped = circuitBreaker?.WrapAsync<bool, (T? Message, CancellationToken Stopping)>(input => callback(input.Message, input.Stopping));
         await _RegisterAsync(async (message, stopping) => 
             {
                 foreach (var handler in handlers)
                 {
                     message = await handler(message, stopping);
                 }
-                return await callback(message, stopping);
+                return await (wrapped == null ? callback(message, stopping) : wrapped((message, stopping)));
             }, cancellationToken);
         return this;
     }

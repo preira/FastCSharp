@@ -1,4 +1,5 @@
-﻿using FastCSharp.Subscriber;
+﻿using FastCSharp.Circuit.Breaker;
+using FastCSharp.Subscriber;
 using FastCSharp.Exceptions;
 using FastCSharp.SDK.Subscriber;
 using RabbitMQ.Client;
@@ -48,8 +49,9 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
             QueueConfig queue,
             ILoggerFactory loggerFactory,
             IEnumerable<MessageHandler<T>>? handlers = null,
-            string? key = null
-        ) : base(handlers)
+            string? key = null,
+            ICircuitBreaker? circuitBreaker = null
+        ) : base(handlers, circuitBreaker)
     {
         this.connect = connect;
         stopping = disposing.Token;

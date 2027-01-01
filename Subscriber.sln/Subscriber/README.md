@@ -86,4 +86,5 @@ After a `ResourceUnavailableException` with a `RetryAfter`, such as the one of a
 * `RegisterAsync` accepts a `CancellationToken`. Replace `RegisterAsync(callback).WaitAsync(stoppingToken)`, which only stopped waiting, with `RegisterAsync(callback, stoppingToken)`.
 * `AddMsgHandler` throws after `RegisterAsync`. Replace `(await subscriber.RegisterAsync(callback)).AddMsgHandler(handler)` with `await subscriber.AddMsgHandler(handler).RegisterAsync(callback)`.
 * `Handler<T>` is obsolete, but still works. Use `MessageHandler<T>`, which is asynchronous: `(message, cancellationToken) => Task.FromResult(message)`. If you also use the `Handler<T>` of `FastCSharp.Publisher` in the same file, the compiler can't tell them apart: add `using PublisherHandler = FastCSharp.Publisher.Handler<Order>;`.
+* The package depends on FastCSharp.CircuitBreaker, so that `AbstractSubscriber<T>` may wrap the callback with an `ICircuitBreaker`. It is only used if one is given.
 * Mocks and other implementations of the interface need the new `RegisterAsync` and `AddMsgHandler`. Those that extend `AbstractSubscriber<T>` need the new `_RegisterAsync`.

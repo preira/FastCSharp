@@ -4,6 +4,8 @@ Only the changes that may break an application or surprise who operates it. Each
 ## Unreleased
 CircuitBreaker, Publisher, Subscriber and RabbitSubscriber 4.0.0. Pool, RabbitCommon and RabbitPublisher 3.0.0. Common and Observability 2.0.0.
 
+A circuit breaker may be chosen [in the configuration of a queue](RabbitSubscriber.sln/RabbitSubscriber/README.md#in-the-configuration-of-the-queue), without changing the worker. By default there is none.
+
 HealthChecks 1.0.0 is new and optional: it uses the health reports in [the health checks of .NET](HealthChecks.sln/HealthChecks/README.md).
 
 ### The code still compiles, but the behaviour is different
@@ -30,6 +32,7 @@ HealthChecks 1.0.0 is new and optional: it uses the health reports in [the healt
 * `Ssl` in a connection with `HostName` is no longer ignored.
 
 **[FastCSharp.CircuitBreaker](CircuitBreaker.sln/CircuitBreaker/README.md#migrating-to-40)**
+* A call inside another one of the same circuit counts once.
 * Cancelled calls don't count as failures, including the timeouts made with `CancelAfter`. Set `"CountCancellations": true` to count them.
 * The log has a warning each time that a circuit opens, and once per backoff while the resource is down.
 * `OnClose` is a new event, called when the resource is back. The one of `CircuitBreakerBuilder`, which was called before testing it, is `OnReset`.

@@ -1,3 +1,4 @@
+using FastCSharp.Circuit.Breaker;
 using FastCSharp.Exceptions;
 using FastCSharp.RabbitCommon;
 using FastCSharp.RabbitSubscriber.Impl;
@@ -18,6 +19,7 @@ public static class RabbitSubscriberServiceExtension
     /// Registers an <see cref="ISubscriber{TMessage}"/> for a queue. Call it once per queue.
     /// If several queues have the same message type, inject each one with [FromKeyedServices("QUEUE_KEY")].
     /// Each injected subscriber has its own connection, which is closed by the container.
+    /// The circuit breaker that the queue names in the configuration, if any, wraps the callback.
     /// The registered <see cref="MessageHandler{TMessage}"/> run before the callback, for all the queues with that message type.
     /// </summary>
     /// <param name="queue">The key of the queue in the Subscribers of the configuration.</param>
@@ -34,6 +36,14 @@ public static class RabbitSubscriberServiceExtension
 
         var registered = services.Where(s => s.ServiceType == typeof(ISubscriber<TMessage>)).ToList();
         if (registered.Any(s => s.IsKeyedService && queue.Equals(s.ServiceKey))) return services;
+
+        // Otherwise a wrong name would only be noticed when the subscriber is injected. These options have no settings: they are only a way to run it when the host starts.
+        services.AddOptions<object>($"Check of the circuit breaker of {queue}").Validate<IServiceProvider>((_, sp) =>
+        {
+            var config = sp.GetRequiredService<IOptions<RabbitConfig>>().Value.Subscribers.Find(s => s.Queues.ContainsKey(queue));
+            if (config != null) FindCircuitBreaker(sp, queue, config.Queues[queue]);
+            return true;
+        }).ValidateOnStart();
 
         services.AddKeyedTransient<ISubscriber<TMessage>>(queue, (sp, _) => NewSubscriber<TMessage>(sp, queue));
         if (registered.Count == 0)
@@ -63,6 +73,16 @@ public static class RabbitSubscriberServiceExtension
             subscriber.Queues[queue],
             services.GetRequiredService<ILoggerFactory>(),
             services.GetServices<MessageHandler<TMessage>>(),
-            queue);
+            queue,
+            FindCircuitBreaker(services, queue, subscriber.Queues[queue]));
+    }
+
+    private static ICircuitBreaker? FindCircuitBreaker(IServiceProvider services, string queue, QueueConfig config)
+    {
+        // An empty one removes it, such as in an environment variable.
+        if (string.IsNullOrWhiteSpace(config.CircuitBreaker)) return null;
+        return services.GetKeyedService<ICircuitBreaker>(config.CircuitBreaker) ?? throw new IncorrectInitializationException(
+            $"The circuit breaker '{config.CircuitBreaker}' of the queue '{queue}' isn't registered, or has another letter case. " +
+            $"Register it with AddCircuitBreaker(configuration, \"{config.CircuitBreaker}\"), or as a keyed singleton {nameof(ICircuitBreaker)} if it is yours.");
     }
 }

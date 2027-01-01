@@ -195,7 +195,7 @@ public static class Broker
         if (!mayFail) Assert.True(response.IsSuccessStatusCode, $"{method} {path}: {response.StatusCode} {await response.Content.ReadAsStringAsync()}");
     }
 
-    public static IConfiguration Configuration(string name, string auth = "\"UserName\": \"guest\", \"Password\": \"guest\"", string extra = "")
+    public static IConfiguration Configuration(string name, string auth = "\"UserName\": \"guest\", \"Password\": \"guest\"", string extra = "", string queueExtra = "")
     {
         var destinations = (string key) => $$"""
             { "{{key}}": { "Exchange": "{{name}}.ex", "RoutingKey": "new" }, "{{key}}_NOBODY": { "Exchange": "{{name}}.ex", "RoutingKey": "nobody" }, "{{key}}_QUEUE": { "Exchange": "{{name}}.ex", "Queue": "{{name}}.q" } }
@@ -210,7 +210,7 @@ public static class Broker
               { "Connection": "MAIN", "VHost": "{{Billing}}", "ClientName": "{{name}}-pub", "Pool": {{pool}}, "Destinations": {{destinations("BILLING")}} }
             ],
             "Subscribers": [
-              { "Connection": "MAIN", "VHost": "{{Sales}}", "ClientName": "{{name}}-sub", "Queues": { "SALES_Q": { "Name": "{{name}}.q", "PrefetchCount": 1 } } },
+              { "Connection": "MAIN", "VHost": "{{Sales}}", "ClientName": "{{name}}-sub", "Queues": { "SALES_Q": { "Name": "{{name}}.q", "PrefetchCount": 1 {{queueExtra}} } } },
               { "Connection": "MAIN", "VHost": "{{Billing}}", "ClientName": "{{name}}-sub", "Queues": { "BILLING_Q": { "Name": "{{name}}.q", "PrefetchCount": 10 } } }
             ]
           }

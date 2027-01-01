@@ -24,13 +24,13 @@ To tell an intermittent failure from a permanent one is the purpose of the strat
 ## Decision
 1. The subscriber has no circuit breaker by default, and doesn't wait after a failure by its own decision.
 2. It only waits if someone tells it how long, with the `RetryAfter` of a `ResourceUnavailableException`. An open circuit breaker sets it to what remains of its backoff. The application may also set it.
-3. The application chooses whether to have a circuit breaker, by wrapping the callback, and its strategy, in the configuration. `"Enabled": false` disables it without changing the code.
+3. The application chooses whether to have a circuit breaker, by naming it in the configuration of the queue or by wrapping the callback, and its strategy, in the configuration. `"Enabled": false` disables it without changing the code.
 4. The documentation tells the risks of both choices.
 
 ## Alternatives
 * **Waiting a fixed time after each failure.** Rejected, for the reasons above.
 * **A circuit breaker by default, which may be disabled.** Rejected: any threshold or backoff would be a guess, and a wrong one stops the processing of an application that worked before.
-* **Choosing a circuit breaker in the configuration of the queue, without code.** It keeps the choice explicit. Left for later.
+* **Choosing a circuit breaker in the configuration of the queue, without code.** It keeps the choice explicit. Added later: a queue names a registered `ICircuitBreaker`, and without a name there is none.
 
 ## Consequences
 * An intermittent failure only costs its own attempt.

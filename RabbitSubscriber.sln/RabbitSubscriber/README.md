@@ -164,6 +164,33 @@ Register the circuit breaker in `Program.cs`.
 ```csharp
 builder.Services.AddCircuitBreaker(builder.Configuration);
 ```
+Then there are two ways to use it:  
+
+| | In the configuration of the queue | In the code |
+|---|---|---|
+| The worker | Doesn't change | Wraps the callback |
+| What is protected | The whole callback | What you wrap, such as a single HTTP request |
+| Several resources in the same callback | A single circuit for all | One for each |
+| To add, remove or replace it | Change the configuration, among the ones that are registered | Change the code |
+
+Both pause the subscriber while the circuit is open. They may be used in the same application, in different queues.  
+
+#### In the configuration of the queue
+Name the circuit breaker, which is the section given to `AddCircuitBreaker`, `CircuitBreaker` by default:  
+```json
+"Queues": { "DIRECT_QUEUE": { "Name": "test.direct.q", "PrefetchCount": 1, "CircuitBreaker": "CircuitBreaker" } }
+```
+* Without it there is none. To remove it in one environment, set it to an empty text, e.g. with `RabbitConfig__Subscribers__0__Queues__DIRECT_QUEUE__CircuitBreaker=`.
+* If it isn't registered, the application doesn't start.
+* Queues with the same name share the circuit. Do it only if they need the same resource.
+* The `MessageHandler<T>` are outside the circuit: if one fails, it doesn't count.
+* It may be [the one of another library](https://github.com/preira/FastCSharp/blob/main/CircuitBreaker.sln/CircuitBreaker/README.md#other-libraries).
+* Avoid a `BlockingCircuitBreaker`: it waits with the message, instead of pausing the subscriber.
+* **The callback still has to tell who is to blame.** Unless it throws a `CircuitException`, a failure counts towards the delivery limit of the message. See [Choosing the exception](#choosing-the-exception).
+
+If the callback was already wrapped, remove it from the code. If you forget, nothing breaks: the same circuit counts each message once.  
+
+#### In the code
 Replace the code in `Worker.cs` with the one below.  
 ```csharp
 using FastCSharp.Circuit.Breaker;

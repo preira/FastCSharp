@@ -242,5 +242,10 @@ public class QueueConfig
     /// <seealso href="https://www.rabbitmq.com/docs/quorum-queues#poison-message-handling"/>
     public int RedeliveriesPerWarning { get; set; } = 5;
 
+    /// <summary>
+    /// The name of a registered circuit breaker, which wraps the callback. By default there is none, and the callback may also be wrapped by the code.
+    /// </summary>
+    public string? CircuitBreaker { get; set; }
+
     public IConfigurationSection? Options { get; set; }
 }

@@ -1,7 +1,10 @@
+using FastCSharp.Circuit.Breaker;
 using FastCSharp.Exceptions;
 using FastCSharp.Subscriber;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Moq;
 using Xunit;
 
 namespace FastCSharp.RabbitSubscriber.Test;
@@ -68,6 +71,53 @@ public class Injection_UnitTest
     public void AQueueWithoutAKeyThrowsAtOnce(string? queue)
     {
         Assert.ThrowsAny<ArgumentException>(() => new ServiceCollection().AddRabbitSubscriber<string>(configuration, queue!));
+    }
+
+    private IHost WithCircuit(string? name, string setting = "CircuitBreaker", ICircuitBreaker? circuit = null) => new HostBuilder().ConfigureServices(services =>
+    {
+        if (circuit != null) services.AddKeyedSingleton("OrdersApi", circuit);
+        services.AddRabbitSubscriber<string>(new ConfigurationBuilder().AddConfiguration(configuration).AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [$"RabbitConfig:Subscribers:0:Queues:Q_1:{setting}"] = name
+        }).Build(), "Q_1");
+    }).Build();
+
+    [Fact]
+    public async Task ACircuitBreakerThatIsNotRegisteredKeepsTheApplicationFromStarting()
+    {
+        using var host = WithCircuit("OrdersApi");
+        const string expected = "'OrdersApi' of the queue 'Q_1' isn't registered";
+        Assert.Contains(expected, (await Assert.ThrowsAsync<IncorrectInitializationException>(() => host.StartAsync())).Message);
+        // Without a host.
+        Assert.Contains(expected, Assert.Throws<IncorrectInitializationException>(() => host.Services.GetRequiredService<ISubscriber<string>>()).Message);
+    }
+
+    [Fact]
+    public async Task TheCircuitBreakerOfAQueueMayBeOfTheApplication()
+    {
+        var circuit = new Mock<ICircuitBreaker>();
+        using var host = WithCircuit("OrdersApi", circuit: circuit.Object);
+        await host.StartAsync();
+        using var subscriber = host.Services.GetRequiredService<ISubscriber<string>>();
+        _ = subscriber.RegisterAsync(_ => Task.FromResult(true));
+        circuit.Verify(c => c.WrapAsync(It.IsAny<Func<(string?, CancellationToken), Task<bool>>>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public async Task WithoutANameThereIsNoCircuitBreaker(string? name)
+    {
+        using var host = WithCircuit(name);
+        await host.StartAsync();
+        Assert.NotNull(host.Services.GetRequiredService<ISubscriber<string>>());
+    }
+
+    [Fact]
+    public void TheCircuitBreakerIsANameAndNotItsSettings()
+    {
+        using var host = WithCircuit("FixedBackoff", "CircuitBreaker:Backoff:Type");
+        Assert.Contains("must be a single value", Assert.Throws<IncorrectInitializationException>(() => host.Services.GetRequiredService<ISubscriber<string>>()).Message);
     }
 
     [Fact]

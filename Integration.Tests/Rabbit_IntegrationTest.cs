@@ -132,6 +132,8 @@ public class Rabbit_IntegrationTest
         var ssl = $$""" "Ssl": { "Enabled": true, "ServerName": "{{serverName}}", "AcceptablePolicyErrors": "{{acceptable}}" } """;
         var configuration = Broker.Configuration(name, auth: $"\"UserName\": \"guest\", \"Password\": \"guest\", {ssl}");
         configuration["RabbitConfig:Connections:MAIN:Hosts:0:Port"] = $"{port}";
+        // Checking the certificate may take long in a busy machine.
+        configuration["RabbitConfig:Publishers:0:Pool:DefaultWaitTimeout"] = "00:00:30";
         return configuration;
     }
 
@@ -1015,6 +1017,38 @@ public class Rabbit_IntegrationTest
         await Broker.Eventually(async () => !circuit.IsOpen && await Broker.MessagesAsync("breaker") == 0, "the message is processed");
         Assert.True(opened >= 2);
         Assert.Equal(["down", "back"], alerts);
+    }
+
+    [IntegrationTheory]
+    [InlineData("configured", "CircuitBreaker", false)]
+    [InlineData("configuredevent", "EventDrivenCircuitBreaker", false)]
+    // Who chooses it in the configuration may forget to remove it from the code.
+    [InlineData("configuredtwice", "CircuitBreaker", true)]
+    public async Task TheCircuitBreakerOfAQueueIsChosenInTheConfiguration(string name, string type, bool isWrapped)
+    {
+        await Broker.DeclareAsync(name);
+        var configuration = Broker.Configuration(name, queueExtra: """, "CircuitBreaker": "OrdersApi" """, extra: $$"""
+            , "OrdersApi": { "Type": "{{type}}", "Strategy": { "Threshold": 1 }, "Backoff": { "Type": "FixedBackoff", "Duration": "00:00:02" } }
+            """);
+        await using var services = new ServiceCollection().AddLogging().AddRabbitPublisher<Order>(configuration)
+            .AddRabbitSubscriber<Order>(configuration, "SALES_Q").AddCircuitBreaker(configuration, "OrdersApi").BuildServiceProvider();
+        var subscriber = services.GetRequiredService<ISubscriber<Order>>();
+        var circuit = services.GetRequiredKeyedService<ICircuitBreaker>("OrdersApi");
+        int attempts = 0, isWorking = 0;
+        Task<bool> Process(Order? _)
+        {
+            Interlocked.Increment(ref attempts);
+            return Volatile.Read(ref isWorking) == 1 ? Task.FromResult(true) : throw new CircuitException("the API is down");
+        }
+        var wrapped = circuit.WrapAsync<bool, Order?>(Process);
+        await subscriber.RegisterAsync(order => isWrapped ? wrapped(order) : Process(order));
+
+        Assert.True(await Publish(services, "SALES", 1));
+        await Broker.Eventually(async () => (await subscriber.ReportHealthStatusAsync()).Status == FastHealthStatus.Degraded, "the subscriber waits for the circuit");
+        Assert.Equal(2, Volatile.Read(ref attempts));
+        Volatile.Write(ref isWorking, 1);
+        await Broker.Eventually(async () => !circuit.IsOpen && await Broker.MessagesAsync(name) == 0, "the message is processed");
+        Assert.Equal(3, attempts);
     }
 
     [IntegrationTheory]

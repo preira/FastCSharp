@@ -35,6 +35,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\Observability.sln\Observability\Observability.csproj" />
+    <ProjectReference Include="..\..\CircuitBreaker.sln\CircuitBreaker\CircuitBreaker.csproj" />
   </ItemGroup>
 
   <ItemGroup>

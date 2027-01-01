@@ -5,6 +5,7 @@ using RabbitMQ.Client.Events;
 using Microsoft.Extensions.Logging;
 using System.Text.Json;
 using FastCSharp.Exceptions;
+using FastCSharp.Circuit.Breaker;
 using FastCSharp.Subscriber;
 using FastCSharp.RabbitCommon;
 using FastCSharp.RabbitSubscriber.Impl;
@@ -736,6 +737,30 @@ public class RabbitSubscriber_UnitTest
         await subscriber.GetAsyncListener(_ => Task.FromResult(true))(channel.Object,
             new("tag", 1, false, "", "", new BasicProperties { ContentType = "text/plain" }, "just a text"u8.ToArray()));
         channel.Verify(c => c.BasicRejectAsync(1, false, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Test_TheCircuitBreakerWrapsTheCallbackAndNotTheHandlers()
+    {
+        var (connection, channel) = NewConnection();
+        List<AsyncEventingBasicConsumer> consumers = new();
+        SetUpConsumer(channel, consumers);
+        var steps = new List<string>();
+        var circuit = new Mock<ICircuitBreaker>();
+        circuit.Setup(c => c.WrapAsync(It.IsAny<Func<(string?, CancellationToken), Task<bool>>>())).Returns((Func<(string?, CancellationToken), Task<bool>> callback) => async input =>
+        {
+            steps.Add("enter");
+            var result = await callback(input);
+            steps.Add("leave");
+            return result;
+        });
+        MessageHandler<string> handler = (message, _) => { steps.Add("handler"); return Task.FromResult<string?>(message + "!"); };
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory, [handler], circuitBreaker: circuit.Object);
+        await subscriber.RegisterAsync(message => { steps.Add(message!); return Task.FromResult(true); });
+        await consumers[0].HandleBasicDeliverAsync("tag", 1, false, "", "", new BasicProperties(), JsonSerializer.SerializeToUtf8Bytes("text"));
+
+        Assert.Equal(["handler", "enter", "text!", "leave"], steps);
+        channel.Verify(c => c.BasicAckAsync(1, false, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     public abstract class Unreadable;

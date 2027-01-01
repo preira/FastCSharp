@@ -35,6 +35,7 @@ internal static class RabbitConfigReader
         var children = section.GetChildren().ToList();
         // The application owns what is in Options.
         if (children.Count == 0 || type == typeof(IConfigurationSection)) return;
+        if (type == typeof(string)) throw Error($"'{section.Path}' must be a single value, such as a name, and not a section.");
         if (type.IsGenericType)
         {
             // The values of a dictionary, or the elements of a list.
