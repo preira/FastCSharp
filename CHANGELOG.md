@@ -1,0 +1,41 @@
+# Changelog
+Only the changes that may break an application or surprise who operates it. Each README has the whole list, in its section about migrating.
+
+## Unreleased
+CircuitBreaker, Publisher, Subscriber and RabbitSubscriber 4.0.0. Pool, RabbitCommon and RabbitPublisher 3.0.0. Common and Observability 2.0.0.
+
+### The code still compiles, but the behaviour is different
+**[FastCSharp.RabbitSubscriber](RabbitSubscriber.sln/RabbitSubscriber/README.md#migrating-to-40)**
+* **With RabbitMQ 4.3 or later, a message that fails with a `CircuitException` doesn't count towards the delivery limit, and never gets to the dead letter queue.** If you notice problems there, see [what to do](RabbitSubscriber.sln/RabbitSubscriber/README.md#choosing-the-exception). The other failures count, even with RabbitMQ 4.3, which stopped counting them with the previous versions.
+* While a circuit breaker is open, the subscriber stops consuming by itself.
+* `PrefetchCount` is 10 by default, instead of unlimited.
+* A closed channel, or a queue that is deleted and created again, no longer stops the subscriber for good.
+* Pausing returns to the queue the messages that were delivered in advance, instead of processing them.
+* Disposing waits up to 5 seconds for the message that is being processed.
+* `NetworkRecoveryInterval` is 5 seconds by default, instead of 10.
+
+**[FastCSharp.RabbitPublisher](RabbitPublisher.sln/RabbitPublisher/README.md#migrating-to-30)** and **[FastCSharp.Publisher](Publisher.sln/Publisher/README.md#migrating-to-40)**
+* `PublishAsync` returns a `PublishResult`. An endpoint that returns it directly writes a JSON object instead of `true`.
+* `PublishAsync` throws when trying again is useless, instead of returning `false`.
+* Messages are persistent.
+* Connections are shared by several messages at the same time.
+* The pool waits 1 second by default, instead of 100 ms, before giving up.
+
+**[FastCSharp.RabbitCommon](RabbitCommon.sln/RabbitCommon/README.md#migrating-to-30)**
+* The application doesn't start with a wrong configuration, including unknown settings, which used to be ignored.
+* `Ssl` in a connection with `HostName` is no longer ignored.
+
+**[FastCSharp.CircuitBreaker](CircuitBreaker.sln/CircuitBreaker/README.md#migrating-to-40)**
+* Cancelled calls don't count as failures.
+* A missing section, an unknown setting or an unknown `Type` throws, instead of being ignored.
+
+**[FastCSharp.Pool](Pool.sln/Pool/README.md#migrating-to-30)**
+* The requests are served by order of arrival.
+
+### The code must change
+* .NET 10 is required, and only quorum queues are supported.
+* Publishers, subscribers and circuit breakers are only available through dependency injection.
+* `RabbitPublisherConfig` and `RabbitSubscriberConfig` were replaced with `RabbitConfig`.
+* The methods are asynchronous.
+
+See the sections about migrating of each package: [CircuitBreaker](CircuitBreaker.sln/CircuitBreaker/README.md#migrating-to-40), [Common](Common.sln/Common/README.md#migrating-to-20), [Observability](Observability.sln/Observability/README.md#migrating-to-20), [Pool](Pool.sln/Pool/README.md#migrating-to-30), [Publisher](Publisher.sln/Publisher/README.md#migrating-to-40), [RabbitCommon](RabbitCommon.sln/RabbitCommon/README.md#migrating-to-30), [RabbitPublisher](RabbitPublisher.sln/RabbitPublisher/README.md#migrating-to-30), [RabbitSubscriber](RabbitSubscriber.sln/RabbitSubscriber/README.md#migrating-to-40) and [Subscriber](Subscriber.sln/Subscriber/README.md#migrating-to-40).
