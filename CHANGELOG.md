@@ -10,6 +10,7 @@ HealthChecks 1.0.0 is new and optional: it uses the health reports in [the healt
 **[FastCSharp.RabbitSubscriber](RabbitSubscriber.sln/RabbitSubscriber/README.md#migrating-to-40)**
 * **A message that fails with a `CircuitException` doesn't count towards the delivery limit, and never gets to the dead letter queue.** If you notice problems there, see [what to do](RabbitSubscriber.sln/RabbitSubscriber/README.md#choosing-the-exception). The other failures count, which RabbitMQ 4.3 had stopped doing with the previous versions.
 * **So a resource that is down for half a second may be enough to give up on a message**, which is lost if there is no dead letter exchange. See [how to avoid it](RabbitSubscriber.sln/RabbitSubscriber/README.md#failures).
+* **A message with a `content-type` that isn't JSON, such as `application/octet-stream`, is rejected for good**, even if its body is JSON. Check what the other publishers of your queues set. See [the formats](RabbitSubscriber.sln/RabbitSubscriber/README.md#format).
 * While a circuit breaker is open, the subscriber stops consuming by itself, unless the callback catches the `OpenCircuitException`. The events of the circuit breaker are still there, and may still pause it.
 * A closed channel, or a queue that is deleted and created again, no longer stops the subscriber for good.
 * Pausing returns to the queue the messages that were delivered in advance, instead of processing them. They may be delivered in another order, which [isn't guaranteed](RabbitSubscriber.sln/RabbitSubscriber/README.md#concurrency-and-prefetchcount).
@@ -20,7 +21,7 @@ HealthChecks 1.0.0 is new and optional: it uses the health reports in [the healt
 **[FastCSharp.RabbitPublisher](RabbitPublisher.sln/RabbitPublisher/README.md#migrating-to-30)** and **[FastCSharp.Publisher](Publisher.sln/Publisher/README.md#migrating-to-40)**
 * `PublishAsync` returns a `PublishResult`. An endpoint that returns it directly writes a JSON object instead of `true`.
 * `PublishAsync` throws when trying again is useless, instead of returning `false`.
-* Messages are persistent.
+* Messages are persistent, and have the `content-type` `application/json`.
 * Connections are shared by several messages at the same time.
 * The pool waits 1 second by default, instead of 100 ms, before giving up.
 

@@ -191,7 +191,7 @@ This is a decision: having no one interested in an event may be normal, and the 
 
 The broker only tells that the message reached **some** queue, and not which. The queue is checked once per connection, and again when the connection recovers, so if it is deleted later and another one also receives the message, as in a `fanout` exchange, `PublishAsync` returns `Published`. Routing is up to the topology: if only one queue must receive the message, bind only that one.  
 
-Messages are published as persistent.  
+Messages are published as persistent, and with the `content-type` property `application/json`.  
 
 The `message-id` and `correlation-id` properties of AMQP are not set, by design. If you need them, e.g. to detect duplicates, make them part of the message, such as in an envelope with its own `Id`. Only who creates the message knows that it is the same one when it is published again, and this way your code doesn't depend on the broker: Kafka, for example, has no such properties.  
 
@@ -284,4 +284,5 @@ Send an IEnumerable of messages and they will be published in a single batch, in
 * The section `RabbitPublisherConfig` was replaced with `RabbitConfig`. Move the hosts and credentials to `Connections`, and the exchanges (now `Destinations`), `Timeout` and `Pool` to `Publishers`.
 * `AddRabbitPublisher<T>(file)` was removed. Add the file to the configuration of your host: `builder.Configuration.AddJsonFile(file)`.
 * Messages are published as persistent.
+* Messages have the `content-type` property `application/json`. Before, they had none.
 * .NET 10 is required.

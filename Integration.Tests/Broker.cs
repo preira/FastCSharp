@@ -127,8 +127,8 @@ public static class Broker
         await Send(HttpMethod.Put, $"permissions/{Sales}/{name}", new { configure = ".*", write = ".*", read = ".*" });
     }
 
-    public static Task PublishRawAsync(string name, string payload) => Send(HttpMethod.Post, $"exchanges/{Sales}/{name}.ex/publish", 
-        new { properties = new { }, routing_key = "new", payload, payload_encoding = "string" });
+    public static Task PublishRawAsync(string name, string payload, string? contentType = null) => Send(HttpMethod.Post, $"exchanges/{Sales}/{name}.ex/publish", 
+        new { properties = contentType == null ? (object)new { } : new { content_type = contentType }, routing_key = "new", payload, payload_encoding = "string" });
 
     public static async Task<string[]> ConnectionsAsync(string clientName)
     {

@@ -395,6 +395,7 @@ public class RabbitConnectionPoolTests
 
         Assert.Equal([("q", true), ("k", false), ("", false)], published.Select(p => (p.Key, p.Mandatory)));
         Assert.All(published, p => Assert.True(p.Properties.Persistent));
+        Assert.All(published, p => Assert.Equal("application/json", p.Properties.ContentType));
         // The client writes in them.
         Assert.Equal(3, published.Select(p => p.Properties).Distinct(ReferenceEqualityComparer.Instance).Count());
     }

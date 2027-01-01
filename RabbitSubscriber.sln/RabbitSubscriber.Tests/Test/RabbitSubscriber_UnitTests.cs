@@ -701,6 +701,43 @@ public class RabbitSubscriber_UnitTest
         channel.Verify(c => c.BasicRejectAsync(1, isRequeued, It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    [InlineData("application/json", true)]
+    [InlineData("Application/JSON; charset=utf-8", true)]
+    [InlineData("text/json", true)]
+    [InlineData("application/cloudevents+json", true)]
+    [InlineData("application/xml", false)]
+    [InlineData("text/plain; charset=UTF-8", true)]
+    [InlineData("text/html", false)]
+    [InlineData("not a type", false)]
+    public async Task Test_OnlyJsonIsSupported(string? contentType, bool isSupported)
+    {
+        var (connection, channel) = NewConnection();
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
+        await subscriber.RegisterAsync(_ => Task.FromResult(true));
+        var isCalled = false;
+        var properties = new BasicProperties { ContentType = contentType };
+        await subscriber.GetAsyncListener(_ => { isCalled = true; return Task.FromResult(true); })(channel.Object,
+            new("tag", 1, false, "", "", properties, JsonSerializer.SerializeToUtf8Bytes("text")));
+
+        Assert.Equal(isSupported, isCalled);
+        channel.Verify(c => c.BasicAckAsync(1, false, It.IsAny<CancellationToken>()), isSupported ? Times.Once : Times.Never);
+        channel.Verify(c => c.BasicRejectAsync(1, false, It.IsAny<CancellationToken>()), isSupported ? Times.Never : Times.Once);
+    }
+
+    [Fact]
+    public async Task Test_ATextThatIsNotJsonIsRejected()
+    {
+        var (connection, channel) = NewConnection();
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name", PrefetchCount = 1 }, loggerFactory);
+        await subscriber.RegisterAsync(_ => Task.FromResult(true));
+        await subscriber.GetAsyncListener(_ => Task.FromResult(true))(channel.Object,
+            new("tag", 1, false, "", "", new BasicProperties { ContentType = "text/plain" }, "just a text"u8.ToArray()));
+        channel.Verify(c => c.BasicRejectAsync(1, false, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     public abstract class Unreadable;
 
     [Fact]

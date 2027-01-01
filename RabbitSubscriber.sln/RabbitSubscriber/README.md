@@ -79,6 +79,7 @@ See [FastCSharp.RabbitCommon](https://github.com/preira/FastCSharp/blob/main/Rab
 | The callback throws a `ResourceUnavailableException`, including `CircuitException` and `OpenCircuitException` | The message returns to the queue **without** counting towards its delivery limit, and the subscriber stops consuming for the time in its `RetryAfter`, if it is set, as in an `OpenCircuitException` |
 | The message can't be read, or the callback throws `InvalidMessageException` or `UnauthorizedAccessException` | The message is rejected for good. **.NET also throws `UnauthorizedAccessException` when a file can't be accessed**: catch it there, or the message is lost |
 | The callback succeeds but the message can't be acknowledged, e.g. because the channel was closed | The message is delivered again. A warning tells it |
+| The message has a `content-type` that isn't JSON, such as `application/xml` | The message is rejected for good, even if its body is JSON. See [Format](#format) |
 | The connection is lost | It is recovered automatically and the subscriber keeps consuming, unless it was unsubscribed. **With `"AutomaticRecoveryEnabled": false` it stops consuming**, and is `Unhealthy`, until your application calls `ResetAsync`. See [Connection loss](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#connection-loss) |
 | Only the channel is closed, or the queue is deleted | It tries again every 5 seconds, as when starting, unless it was unsubscribed. The health is unhealthy meanwhile |
 | The subscriber is disposed, or the application stops, while the callback is running | It waits for it up to 5 seconds. If the callback is cancelled by its `CancellationToken`, the message returns to the queue **without** counting towards its delivery limit. If it doesn't end in time, the message is delivered again, and counts. See [Stopping](#stopping) |
@@ -91,6 +92,20 @@ Except when there is a `RetryAfter`, the subscriber doesn't limit the attempts n
 * Throw a `ResourceUnavailableException` when the resource is to blame, which doesn't count.
 
 A warning is logged every 5 times that a message is delivered again. To change it set `RedeliveriesPerWarning` in the queue to a number lower than its delivery limit, or to 0 to disable it.  
+
+## Format
+**Messages are read as JSON, in UTF-8.** Anyone may publish to a queue, so the `content-type` property is checked first:  
+
+| `content-type` | The message |
+|---|---|
+| None, as in the previous versions of FastCSharp.RabbitPublisher | Is assumed to be JSON |
+| `application/json`, `text/json`, or ending in `+json`, such as `application/cloudevents+json` | Is read |
+| `text/plain` | Is read, since some libraries, such as [Spring AMQP](https://docs.spring.io/spring-amqp/reference/amqp/message-converters.html), set it by default when they are given a text, even if it is JSON |
+| Any other | Is rejected for good: it goes to the dead letter exchange or, if there is none, **is lost**. An error is logged, with the `content-type` |
+
+A message that is read and isn't valid JSON is also rejected for good.  
+
+**Check what the other publishers of your queues set**, such as `application/octet-stream`.  
 
 ## Stopping
 **Use the `CancellationToken` that the callback receives**, so that the application stops at once. It is cancelled when the subscriber is disposed:  
@@ -363,6 +378,7 @@ await subscriber.RegisterAsync(ProcessAsync);
 * `IsHealthy` is `false` when the subscriber isn't paused nor waiting for a resource and isn't consuming, such as after the queue was deleted.
 * The health report is named after the message and the queue, instead of ``RabbitSubscriber`1``, and its description tells the reason. Update the alerts that use them.
 * The health is `Degraded` while the subscriber waits for a resource.
+* **A message with a `content-type` that isn't JSON is rejected for good**, even if its body is JSON. Before, the `content-type` was ignored. Check what the other publishers of your queues set. See [Format](#format).
 * **`PrefetchCount` is required.** Set it to 0 to keep the previous behaviour when it was missing. See [how to choose it](#concurrency-and-prefetchcount).
 * The subscriber also recovers when only the channel is closed, or the queue is deleted and created again.
 * Disposing a subscriber waits up to 5 seconds for the message that is being processed, and acknowledges it. Before, it was delivered again. See [Stopping](#stopping).

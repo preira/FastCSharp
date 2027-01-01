@@ -3,6 +3,7 @@ using FastCSharp.Exceptions;
 using FastCSharp.SDK.Subscriber;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
+using System.Net.Http.Headers;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Configuration;
@@ -526,6 +527,13 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
 
         try
         {
+            if (!MayBeJson(ea.BasicProperties.ContentType))
+            {
+                logger.LogError("Message {Tag} of queue '{Queue}' has an unsupported format: its content-type is '{ContentType}', and only JSON is supported. " + RejectedForGood, 
+                    ea.DeliveryTag, QConfig.Name, ea.BasicProperties.ContentType);
+                return Outcome.Rejected;
+            }
+
             T? message;
             try
             {
@@ -563,6 +571,18 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
             logger.LogError(e, "Failed to process message {Tag} of queue '{Queue}'. It returns to the queue and counts towards its delivery limit.", ea.DeliveryTag, QConfig.Name);
             return Outcome.Failed;
         }
+    }
+
+    /// <summary>
+    /// Anyone may publish to the queue. Without a content-type it is assumed to be JSON, as it always was.
+    /// </summary>
+    private static bool MayBeJson(string? contentType)
+    {
+        if (string.IsNullOrWhiteSpace(contentType)) return true;
+        if (!MediaTypeHeaderValue.TryParse(contentType, out var type)) return false;
+        // Some libraries set text/plain when they are given a text, even if it is JSON. The last one is for types such as application/cloudevents+json.
+        string[] accepted = ["application/json", "text/json", "text/plain"];
+        return type.MediaType is { } name && (accepted.Contains(name, StringComparer.OrdinalIgnoreCase) || name.EndsWith("+json", StringComparison.OrdinalIgnoreCase));
     }
 
     private const string RejectedForGood = "It is rejected for good: it goes to the dead letter exchange of the queue or, if there is none, is lost.";

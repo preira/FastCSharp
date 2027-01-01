@@ -390,6 +390,23 @@ public class Rabbit_IntegrationTest
         await Broker.Eventually(async () => await Broker.MessagesAsync("nack") == 0, "the queue is empty");
     }
 
+    [IntegrationFact]
+    public async Task AMessageThatIsNotJsonIsRejectedAndTheOnesWithoutContentTypeAreAccepted()
+    {
+        await Broker.DeclareAsync("format");
+        await using var services = Services(Broker.Configuration("format"));
+        var received = await Consume(services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q"));
+
+        await Broker.PublishRawAsync("format", """{"Id":1}""", "application/xml");
+        await Broker.PublishRawAsync("format", """{"Id":2}""");
+        await Broker.PublishRawAsync("format", """{"Id":4}""", "text/plain");
+        Assert.True(await Publish(services, "SALES", 3));
+
+        await Received(received, 2, 3, 4);
+        await Broker.Eventually(async () => await Broker.MessagesAsync("format") == 0, "the queue is empty");
+        Assert.DoesNotContain(1, received);
+    }
+
     [IntegrationTheory]
     [InlineData("stopped", false)]
     [InlineData("stoppedpaused", true)]
@@ -462,16 +479,16 @@ public class Rabbit_IntegrationTest
     [IntegrationFact]
     public async Task ACancelledSubscriberDoesNotConsumeWhenTheQueueAppears()
     {
-        await Broker.DeclareAsync("cancelled");
-        await Broker.DeleteQueueAsync("cancelled");
-        await using var services = Services(Broker.Configuration("cancelled"));
+        await Broker.DeclareAsync("cancelledsub");
+        await Broker.DeleteQueueAsync("cancelledsub");
+        await using var services = Services(Broker.Configuration("cancelledsub"));
         var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
         ConcurrentQueue<int> received = new();
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(1));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => subscriber.RegisterAsync(
             order => { received.Enqueue(order!.Id); return Task.FromResult(true); }, cancellation.Token));
 
-        await Broker.DeclareAsync("cancelled");
+        await Broker.DeclareAsync("cancelledsub");
         Assert.True(await Publish(services, "SALES", 1));
         // It would try again after 5 seconds.
         await Task.Delay(7000);
@@ -623,10 +640,10 @@ public class Rabbit_IntegrationTest
     [IntegrationFact]
     public async Task ABatchGoesOnAfterTheMessageThatFailed()
     {
-        await Broker.DeclareAsync("batch");
+        await Broker.DeclareAsync("batchfailed");
         var collection = new ServiceCollection();
         collection.AddLogging();
-        collection.AddRabbitPublisher<string>(Broker.Configuration("batch"));
+        collection.AddRabbitPublisher<string>(Broker.Configuration("batchfailed"));
         await using var services = collection.BuildServiceProvider();
         using var scope = services.CreateScope();
         var publisher = scope.ServiceProvider.GetRequiredService<IAsyncPublisher<string>>().To("SALES");
@@ -639,7 +656,7 @@ public class Rabbit_IntegrationTest
         Assert.Equal((2, PublishStatus.Refused), (failed.Index, failed.Status));
         Assert.IsType<PermanentFailureException>(failed.Error);
         Assert.True(await publisher.PublishBatchAsync(result.NotSent, BatchMode.OneByOne));
-        await Broker.Eventually(async () => await Broker.MessagesAsync("batch") == 4, "only the others are in the queue, once");
+        await Broker.Eventually(async () => await Broker.MessagesAsync("batchfailed") == 4, "only the others are in the queue, once");
 
         // The broker closed the channel, and doesn't tell because of which one.
         result = await publisher.PublishBatchAsync(messages);

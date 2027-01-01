@@ -147,7 +147,8 @@ internal sealed class RabbitChannel : Individual<IChannel>, IRabbitChannel
             mandatory: isQueueExpected, 
             // Quorum queues always store the messages on disk, but a queue is only a quorum queue if declared as such.
             // One for each message: the client writes the headers of the message in it, such as the ones used for tracing.
-            new BasicProperties { Persistent = true }, 
+            // The publisher always writes JSON.
+            new BasicProperties { Persistent = true, ContentType = "application/json" }, 
             body, 
             cancellationToken);
 
