@@ -14,7 +14,7 @@ As alterações ficam por commitar até serem revistas.
 - [x] 4. RabbitCommon: 4.1 configuração, 4.2 ligação, 4.3 erros
 - [x] 5. Publicação: 5.1 interface, 5.2 ligações, 5.3 canal, 5.4 publisher, 5.5 injeção
 - [x] 6. Subscrição: 6.1 interface, 6.2 arranque e pausa, 6.3 ack e nack, 6.4 saúde, 6.5 injeção
-- [ ] 7. Testes de integração e balanço
+- [ ] 7. **Testes de integração e balanço (em curso)**
 
 ## Decisões
 | Tema | Decisão |
@@ -96,6 +96,9 @@ As alterações ficam por commitar até serem revistas.
 | `Summarize` | Inclui a descrição do que não está `Healthy`. Pode mostrar nomes de filas e erros, o que está na migração e no `CHANGELOG.md`. |
 | Injeção do subscriber | Um novo por injeção, e não partilhado: dois workers da mesma fila processam em paralelo, e `GetRequiredKeyedService` substitui o `NewSubscriber` um para um. A migração tem o antes e depois de um worker, de vários subscribers e de uma consola. A chave não é verificada no arranque se ninguém a injetar; uma chave vazia é recusada logo, porque bloqueava a aplicação. |
 | Eventos do circuito | Mantêm-se, como parte da interface: servem para a aplicação fazer alarmística, alternativas e o que mais precisar. A pausa automática do subscriber não os substitui. |
+| Repetição do `OnOpen` | Continua a ser chamado em cada reabertura, porque quem pausa com ele precisa disso, mas o argumento diz se é um problema novo (`IsReopening`), desde quando, e o backoff. |
+| `OnClose` | Chamado só depois de um teste com sucesso. O do `CircuitBreakerBuilder` antigo estava ligado ao `OnReset`, sem nada verificado: está na migração. |
+| Log do circuito | Aviso ao abrir e em cada reabertura, e informação ao fechar, em todos os tipos. Antes não havia nada, embora o README dissesse que sim. |
 | Distância para os exemplos antigos | Medida com os três programas do `FastCSharp.TestRabbitImpl`, portados para a versão nova e corridos contra o broker. O código muda pouco. Na configuração, as chaves repetidas em dois hosts virtuais têm de mudar. Um `catch` que devolve `false`, sem os eventos do circuito, perdeu 5 mensagens em 3 s: está na migração. |
 | Serviços *scoped* no subscriber | Um âmbito por mensagem, criado pela aplicação no callback. Está no README, com exemplo. |
 | Métodos de registo | Todos devolvem `IServiceCollection`, também no CircuitBreaker e no Pool. |
@@ -118,7 +121,6 @@ As alterações ficam por commitar até serem revistas.
 | Métricas (`System.Diagnostics.Metrics`), para o OpenTelemetry | Num trabalho próprio, só a acrescentar, com nomes coerentes entre o Pool, o publisher e o subscriber, e que sirvam para o Kafka. No Pool: em uso, livres e máximo; pedidos à espera; tempos de espera, de criação e de uso; timeouts, erros de criação e perdidos. As estatísticas atuais mantêm-se. |
 | `content-type` das mensagens | Indicar `application/json`, para os consumidores que não usem esta biblioteca. As versões anteriores também não o indicavam. |
 | Circuito na configuração da fila | Escolher um circuito para um subscriber sem código, sempre de forma explícita. |
-| Evento `OnClose` no circuito | Chamado quando um teste confirma que o recurso voltou, para fechar alertas. O `OnReset` é chamado antes do teste. |
 | `IHealthCheck` do ASP.NET Core | Adiado antes da revisão, na mesma altura que as métricas. |
 
 ## Feito
@@ -176,3 +178,4 @@ As alterações ficam por commitar até serem revistas.
 | `bc6e668` | Circuito e Pool: os métodos de registo podem ser encadeados |
 | `f3ffb21` | README do circuito: para que servem os eventos, e quando são chamados |
 | `2513fae` | RabbitSubscriber: chave vazia recusada, erro com as chaves que existem; README com a migração da factory e os serviços *scoped* |
+| `f9e2917` | Circuito: `OnOpen` com contexto, `OnClose` verificado, e as mudanças no log |
