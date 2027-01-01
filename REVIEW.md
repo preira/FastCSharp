@@ -115,6 +115,7 @@ As alterações ficam por commitar até serem revistas.
 | Callback cancelado | Só o cancelamento do próprio subscriber, ao fechar, devolve a mensagem sem contar. Os outros, como um timeout do `HttpClient`, contam como qualquer erro: com `basic.nack`, uma mensagem que desse sempre timeout repetia-se para sempre. Substitui o que se tinha decidido na 2.2. |
 | Mensagens rejeitadas de vez | `UnauthorizedAccessException` é definitivo: o subscriber valida a autorização do pedido, e sem ela a mensagem nunca vai ser aceite sem uma correção. `InvalidMessageException`, no Common, é para uma mensagem imprópria por validação semântica ou de contexto. O README avisa que o .NET também lança a primeira ao aceder a ficheiros. |
 | Logs do subscriber | Dizem sempre a fila, e avisam quando o callback devolve `false`. Sem o id da mensagem, que vive no envelope da aplicação e vinha sempre vazio. |
+| Publicação no NuGet | Um workflow do GitHub, `publish.yml`, começado à mão no `main` e com aprovação. Só publica as versões que ainda não existem, e só de um commit que passou nos testes. Sem chave guardada: o NuGet confia no workflow (*Trusted Publishing*). As DLL deixam de levar o caminho da máquina onde foram compiladas. |
 
 ## Por discutir
 Nada, de momento.

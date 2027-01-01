@@ -1,0 +1,109 @@
+# Publishes to NuGet the packages whose version isn't there yet. Started by hand, in the Actions tab, and only from main.
+#
+# There is no API key to keep: NuGet trusts this file, in this repository and environment, and gives a key that lasts one hour.
+# What must exist, in this order:
+#   1. In GitHub, Settings > Environments: "nuget", with a required reviewer and only the branch main.
+#      If it doesn't exist, GitHub creates it without any protection, and nobody has to approve.
+#   2. In GitHub, in the variables of that environment: NUGET_USER, with the name of the profile in nuget.org, and not the email.
+#   3. In nuget.org, Trusted Publishing: a policy for this repository, the file publish.yml and the environment nuget.
+name: Publish to NuGet
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish
+
+jobs:
+  pack:
+    name: Build the packages
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check that this commit passed the tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow sonar.yml --commit "$GITHUB_SHA" --event push --status success --json databaseId --jq length)
+          if [ "$passed" = 0 ]; then
+            echo "::error::The workflow of SonarCloud, which has the unit and integration tests, didn't pass for $GITHUB_SHA."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      # The projects generate their packages when they are built.
+      # ContinuousIntegrationBuild removes the paths of the machine from the assemblies.
+      - name: Build
+        run: |
+          dotnet build BuildAll/BuildAll.sln -c Release -p:ContinuousIntegrationBuild=true -p:PublishRepositoryUrl=true
+          mkdir packages
+          cp ./*.sln/*/bin/Release/*.nupkg packages/
+
+      - name: Tell what is going to be published
+        run: |
+          {
+            echo "### Packages"
+            echo "Changelog: $(grep -m1 '^## ' CHANGELOG.md | tr -d '\r#')"
+            echo
+            echo "| Package | |"
+            echo "|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for file in packages/*.nupkg; do
+            name=$(basename "$file" .nupkg)
+            id=$(echo "$name" | sed -E 's/\.[0-9]+\.[0-9]+\.[0-9]+.*$//')
+            version=${name#"$id".}
+            url="https://api.nuget.org/v3-flatcontainer/${id,,}/${version,,}/${id,,}.nuspec"
+            status=$(curl -s -o /dev/null -w '%{http_code}' "$url")
+            case "$status" in
+              200) what="already published, skipped" ;;
+              404) what="**to publish**" ;;
+              *) what="unknown, NuGet answered $status" ;;
+            esac
+            echo "| $id $version | $what |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: packages/*.nupkg
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: pack
+    runs-on: ubuntu-latest
+    # Waits for the approval.
+    environment: nuget
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: packages
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Get a temporary key
+        id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      # If it stops half way, run it again: the ones that were published are skipped.
+      - name: Publish
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: dotnet nuget push "packages/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
