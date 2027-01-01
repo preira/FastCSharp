@@ -13,7 +13,7 @@ As alterações ficam por commitar até serem revistas.
 - [x] 3. Pool: 3.1 contrato, 3.2 empréstimo, 3.3 devolução e fecho, 3.4 redução, 3.5 estatísticas
 - [x] 4. RabbitCommon: 4.1 configuração, 4.2 ligação, 4.3 erros
 - [x] 5. Publicação: 5.1 interface, 5.2 ligações, 5.3 canal, 5.4 publisher, 5.5 injeção
-- [ ] 6. Subscrição: 6.1 interface, **6.2 arranque e pausa (em curso)**, 6.3 ack e nack, 6.4 saúde, 6.5 injeção
+- [ ] 6. Subscrição: 6.1 interface, 6.2 arranque e pausa, **6.3 ack e nack (em curso)**, 6.4 saúde, 6.5 injeção
 - [ ] 7. Testes de integração e balanço
 
 ## Decisões
@@ -29,7 +29,7 @@ As alterações ficam por commitar até serem revistas.
 | Cancelamentos no circuito | Não contam como falha nem como sucesso, exceto o timeout do `HttpClient`. Um timeout feito com `CancelAfter` tem de ser convertido em `CircuitException` pela aplicação. |
 | `BlockingCircuitBreaker` | No `WrapAsync` espera sem prender a thread, e espera também pelo resultado do teste. O `Wrap` síncrono continua a bloquear. |
 | Pausa automática do subscriber | A `ResourceUnavailableException` ganha um `RetryAfter` opcional, que a `OpenCircuitException` preenche com o que falta do backoff. Ao recebê-lo, o subscriber para de consumir, devolve a mensagem com `basic.nack` e retoma sozinho. `UnSubscribeAsync` ganha sempre, `ResetAsync` retoma logo, e a saúde diz a razão da pausa. Sem opção de configuração. Medido num protótipo: 64 entregas em vez de 5022. Implementar tudo na 6.3, e rever a documentação: README do subscriber, do breaker e do Common, e a do `ISubscriber`. |
-| Callback cancelado | O subscriber deve devolver a mensagem com `basic.nack`, que não conta para o limite de entregas, em vez de `basic.reject`. Implementar na 6.3. |
+| Callback cancelado | Feito na 6.2 para o fecho do subscriber. Nos outros casos, o subscriber deve devolver a mensagem com `basic.nack`, que não conta para o limite de entregas, em vez de `basic.reject`. Implementar na 6.3. |
 | Callback que devolve `false` | Continua a contar como sucesso para o circuito; fica documentado. No RabbitMQ é um `basic.reject` com requeue: conta para o limite de entregas e, esgotado o limite, vai para a dead letter ou perde-se. |
 | Backoff incremental com `OpenImmediately` | As reaberturas abaixo do limiar repetem a duração. Aceite: no limite é mais uma tentativa de entrega. |
 | Valores da configuração do circuito | Os negativos são rejeitados; zero é aceite. `"5"` são 5 dias: só se avisa no README. |
@@ -84,6 +84,12 @@ As alterações ficam por commitar até serem revistas.
 | Handlers do subscriber | `MessageHandler<T>`, assíncrono, que se regista na injeção ou com `AddMsgHandler`. O `Handler<T>` síncrono fica obsoleto, mas funciona. São diferentes dos do publisher, porque um cifra e o outro decifra. Acrescentar um depois do `RegisterAsync` lança: antes, as mensagens já na fila chegavam ao callback sem passar por ele. |
 | Cancelar o `RegisterAsync` | `CancellationToken` opcional, que desiste mesmo. Com `WaitAsync`, o subscriber continuava a tentar e recebia mensagens depois do cancelamento. O callback e os handlers também podem receber um token, cancelado no `Dispose` mas não na pausa. |
 | Mensagens rejeitadas de vez | `UnauthorizedAccessException` continua a ser definitivo: o subscriber valida a autorização do pedido, e sem ela a mensagem nunca vai ser aceite sem uma correção. A nova `InvalidMessageException`, no Common, fica para uma mensagem imprópria por validação semântica ou de contexto. Implementar na 6.3. |
+| Canal fechado ou consumidor cancelado | O subscriber volta a registar-se sozinho, a cada 5 s, como no arranque, exceto em pausa. Antes parava de vez: bastava uma mensagem passar do tempo de confirmação do broker, 30 minutos por omissão, ou a fila ser apagada e criada outra vez. Se for só a ligação a cair, continua a ser o cliente a recuperá-la. |
+| Fechar o subscriber | Espera até 5 s pelo callback em curso e faz o ack; antes perdia-o, e a mensagem repetia-se. As que não começaram voltam à fila com `basic.nack`. Tem `DisposeAsync`. Um callback cancelado pelo fecho também devolve com `basic.nack`. |
+| Pausa do subscriber | As mensagens já entregues, mas por começar, voltam à fila com `basic.nack`. Antes ainda eram processadas: 49 com `PrefetchCount` 50. |
+| `PrefetchCount` | 10 por omissão, em vez de sem limite. Com 0 o broker não entrega a fila inteira, mas 2000 mensagens: a um segundo cada, a última passa dos 30 minutos. |
+| Uma mensagem de cada vez | Cada subscriber processa uma de cada vez, por ordem. Para mais, usam-se mais subscribers. Está no README. |
+| Canal partilhado no subscriber | Medido: cerca de 150 pausas, retomas e verificações de saúde enquanto o callback fazia o ack, sem erros. O intervalo de 5 s entre tentativas continua fixo. |
 
 ## Por discutir
 | Inspeção | Tema |
@@ -91,11 +97,6 @@ As alterações ficam por commitar até serem revistas.
 | 1.2 | `Summarize` não inclui as descrições, por isso não diz a razão do problema: acrescentar? |
 | 1.2 | `HealthReport` e `HealthStatus` têm os mesmos nomes que no ASP.NET Core, e não há ligação aos health checks dele |
 | 2.1 | O breaker usa `DateTime.UtcNow`: passar a `TimeProvider`, para não depender do acerto do relógio e para os testes não esperarem (anotado, para mais tarde) |
-| 6.2 | `PrefetchCount` sem limite por omissão: pode trazer a fila inteira para memória |
-| 6.2 | S6966 em `RabbitSubscriberImpl.cs` (`Cancel` ou `CancelAsync`) |
-| 6.2 | S6667: três logs de interrupções normais não passam a exceção. Já existiam, mas o `LogUtils` escondia-os do Sonar |
-| 6.2, 6.3 | Desligar ordeiramente: o `Dispose` do subscriber espera até 5 s pelo callback em curso, mas o ack dele perde-se e a mensagem é entregue outra vez. Com `UnSubscribeAsync`, esperar e só depois `Dispose`, o ack é feito. O callback também não recebe nenhum `CancellationToken`. |
-| 6.2 | O `UnSubscribeAsync` e o `ResetAsync` usam o canal enquanto um callback pode estar a fazer o ack no mesmo canal: confirmar se há exclusão mútua, como o RabbitMQ pede |
 | 6.3 | `InvalidMessageException` (decidido). Avisar no README que o .NET também lança `UnauthorizedAccessException` ao aceder a ficheiros, e que o callback tem de a apanhar para não perder a mensagem: medido com um ficheiro só de leitura, numa fila sem dead letter |
 | 1.2 | S1994 no ciclo de `HealthReport.cs`, visto só na análise local |
 | 6.3 | S6667 no log do circuito aberto; `MessageId` sempre vazio nos logs |
@@ -154,3 +155,4 @@ As alterações ficam por commitar até serem revistas.
 | `08541d1` | RabbitMQ: a renovação de tokens conta o prazo desde que a ligação começa a abrir |
 | `6764517` | Publisher: configuração verificada no arranque; `Handler<T>` registados um a um; `Transient`; uma só secção; erros do pool de um destino |
 | `b6e9d8a` | Subscriber: `MessageHandler<T>` assíncrono e injetável; `RegisterAsync` cancelável; token no callback; handlers só antes do `RegisterAsync`; README |
+| `9603856` | RabbitSubscriber: recupera de um canal fechado; fecho e pausa por ordem; `PrefetchCount` 10 por omissão; código sem uso removido |
