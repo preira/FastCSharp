@@ -634,6 +634,29 @@ public class RabbitSubscriber_UnitTest
     }
 
     [Fact]
+    public async Task Test_DisposeDoesNotWaitTwiceForACallbackThatDoesNotEnd()
+    {
+        var (connection, channel) = NewConnection();
+        List<AsyncEventingBasicConsumer> consumers = new();
+        SetUpConsumer(channel, consumers);
+        var processing = new TaskCompletionSource<bool>();
+        // As RabbitMQ.Client does.
+        channel.Setup(c => c.Dispose()).Callback(() => processing.Task.Wait());
+        var closed = new TaskCompletionSource();
+        connection.Setup(c => c.Dispose()).Callback(closed.SetResult);
+        var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        await subscriber.RegisterAsync(_ => processing.Task);
+        _ = consumers[0].HandleBasicDeliverAsync("tag", 1, false, "", "", new BasicProperties(), JsonSerializer.SerializeToUtf8Bytes("text"));
+
+        // 5 seconds, and not 10.
+        await subscriber.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(8));
+        Assert.False(closed.Task.IsCompleted);
+
+        processing.SetResult(true);
+        await closed.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
     public async Task Test_ACallbackCancelledByTheDisposeDoesNotCountTowardsTheDeliveryLimit()
     {
         var (connection, channel) = NewConnection();

@@ -668,29 +668,46 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
         }
         // The messages that weren't started return to the queue.
         await disposing.CancelAsync();
+        var isFinished = false;
         try
         {
             await FinishMessages().WaitAsync(CloseTimeout, CancellationToken.None);
+            isFinished = true;
         }
         catch (Exception e)
         {
             logger.LogWarning(e, "The message being processed by consumer '{Tag}' did not finish before closing, and will be delivered again.", ConsumerTag);
         }
 
-        // An unresponsive broker must not prevent the application from stopping.
+        var closing = Task.Run(CloseConnection, CancellationToken.None);
+        // Closing also waits for the message being processed, or for the broker. If one of them already took too long, 
+        // it ends in the background, or with the application.
+        if (isFinished)
+        {
+            try
+            {
+                // An unresponsive broker must not prevent the application from stopping.
+                await closing.WaitAsync(CloseTimeout, CancellationToken.None);
+            }
+            catch (TimeoutException e)
+            {
+                logger.LogWarning(e, "Could not close the connection gracefully.");
+            }
+        }
+        disposing.Dispose();
+    }
+
+    private void CloseConnection()
+    {
         try
         {
-            await Task.Run(() =>
-            {
-                channel?.Dispose();
-                connection?.Dispose();
-            }, CancellationToken.None).WaitAsync(CloseTimeout, CancellationToken.None);
+            channel?.Dispose();
+            connection?.Dispose();
         }
         catch (Exception e)
         {
             logger.LogWarning(e, "Could not close the connection gracefully.");
         }
-        disposing.Dispose();
     }
 
     private async Task FinishMessages()
