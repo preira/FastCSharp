@@ -16,9 +16,11 @@ report.AddDependency(await subscriber.ReportHealthStatusAsync());
 * Dependencies may have the same name. The second one gets the key `name (2)`.
 
 ## Using it in a monitoring system
+**What to answer to a monitoring system is up to your application, in each phase: starting, running and stopping.** These reports only tell facts. The library doesn't know how long your application takes to start, what it can do without the broker, nor what happens when the answer is bad. See [why](https://github.com/preira/FastCSharp/blob/main/docs/adr/0002-the-application-decides-how-to-answer-a-monitoring-system.md).  
+
 **Use it to alert someone, not to restart the application.** When the broker is down all the instances are unhealthy, and restarting them doesn't bring it back. Besides, publishers and subscribers recover by themselves.  
 
-If the system makes different questions, as Kubernetes does, give them different answers:  
+If the system makes different questions, as Kubernetes does, give them different answers. This is a starting point:  
 
 | Question | Answer with | If it fails |
 |---|---|---|
@@ -27,7 +29,7 @@ If the system makes different questions, as Kubernetes does, give them different
 | Can it receive requests? (*readiness*) | It depends on your application. A subscriber doesn't receive messages through HTTP, so its health usually doesn't matter here. If it does, all the instances stop receiving requests while the broker is down | The instance stops receiving requests |
 | Is there something to solve? | `Summarize()` | Someone is alerted |
 
-**A subscriber is `Unhealthy` while the application starts**, until it consumes. The description tells it, and since when. Only alert when it lasts longer than your application usually takes to start: if the broker or the queue don't exist, it stays like that until they do.  
+**A subscriber is `Unhealthy` while the application starts**, until it consumes. The description tells it, and since when. If the broker or the queue don't exist, it stays like that until they do. Decide what your application answers meanwhile, and after how long it is a problem.  
 
 ## Migrating to 2.0
 * `ReportHealthStatus` was renamed to `ReportHealthStatusAsync`.

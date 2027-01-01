@@ -236,6 +236,8 @@ app.MapGet("/health", async (Worker worker) => (await worker.ReportHealthStatusA
 ```
 
 ### While the application starts
+**The subscriber is `Unhealthy` until it consumes. What your application answers meanwhile to a monitoring system is up to you**, since only you know how long it takes to start and what it can do without the broker. Your code knows when it started: when `RegisterAsync` finishes. See [why](https://github.com/preira/FastCSharp/blob/main/docs/adr/0002-the-application-decides-how-to-answer-a-monitoring-system.md).  
+
 Call `RegisterAsync` in the `ExecuteAsync` of a `BackgroundService`, as above, and not in the `StartAsync` of an `IHostedService`. `StartAsync` keeps the application from starting until the broker and the queue are available, so a web application doesn't answer any request, including the ones of a monitoring system, which may restart it.  
 
 Don't restart the application because the subscriber is `Unhealthy`. See [Using it in a monitoring system](https://github.com/preira/FastCSharp/blob/main/Observability.sln/Observability/README.md#using-it-in-a-monitoring-system).  
