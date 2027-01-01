@@ -12,6 +12,7 @@ CircuitBreaker, Publisher, Subscriber and RabbitSubscriber 4.0.0. Pool, RabbitCo
 * A closed channel, or a queue that is deleted and created again, no longer stops the subscriber for good.
 * Pausing returns to the queue the messages that were delivered in advance, instead of processing them.
 * Disposing waits up to 5 seconds for the message that is being processed.
+* The health report has another name, such as `RabbitSubscriber<Order> [ORDERS_Q]`, and is `Degraded` while the subscriber waits for a resource.
 * `NetworkRecoveryInterval` is 5 seconds by default, instead of 10.
 
 **[FastCSharp.RabbitPublisher](RabbitPublisher.sln/RabbitPublisher/README.md#migrating-to-30)** and **[FastCSharp.Publisher](Publisher.sln/Publisher/README.md#migrating-to-40)**
@@ -28,6 +29,9 @@ CircuitBreaker, Publisher, Subscriber and RabbitSubscriber 4.0.0. Pool, RabbitCo
 **[FastCSharp.CircuitBreaker](CircuitBreaker.sln/CircuitBreaker/README.md#migrating-to-40)**
 * Cancelled calls don't count as failures.
 * A missing section, an unknown setting or an unknown `Type` throws, instead of being ignored.
+
+**[FastCSharp.Observability](Observability.sln/Observability/README.md#migrating-to-20)**
+* `Summarize()` tells why something isn't healthy. That may include names of queues and error messages: check who can see it.
 
 **[FastCSharp.Pool](Pool.sln/Pool/README.md#migrating-to-30)**
 * The requests are served by order of arrival.

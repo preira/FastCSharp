@@ -57,7 +57,7 @@ builder.Services.AddSingleton<MessageHandler<Order>>(services =>
 After a `ResourceUnavailableException` with a `RetryAfter`, such as the one of an open circuit breaker, the subscriber pauses and resumes by itself. `UnSubscribeAsync` still pauses it until you call `ResetAsync`, and `ResetAsync` resumes at once.  
 
 ## Health
-`ReportHealthStatusAsync` tells whether it is receiving messages, or paused and able to. `IsHealthy` does the same, but blocks the thread meanwhile.  
+`ReportHealthStatusAsync` tells whether it is receiving messages, and why if it isn't. It is `Healthy` when paused with `UnSubscribeAsync` and able to resume, `Degraded` while it waits for a resource, and `Unhealthy` until `RegisterAsync` finishes. `IsHealthy` is `false` only when it is `Unhealthy`, and blocks the thread meanwhile.  
 
 ## Options
 `Options` has the settings that you add to the subscriber in the configuration. The library doesn't use them.  

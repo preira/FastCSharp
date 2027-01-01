@@ -73,7 +73,7 @@ public class RabbitSubscriber_UnitTest
             channel.Verify(channel => channel.QueueDeclarePassiveAsync(queue.Name, It.IsAny<CancellationToken>()), Times.Once);
             channel.Verify(channel => channel.BasicQosAsync(0, (ushort)queue.PrefetchCount, false, It.IsAny<CancellationToken>()), Times.Once);
 
-            Assert.False(subscriber.IsHealthy);
+            Assert.True(subscriber.IsHealthy);
 
         }
         channel.Verify(channel => channel.Dispose(), Times.Once);
@@ -133,8 +133,7 @@ public class RabbitSubscriber_UnitTest
 
             var report = await subscriber.ReportHealthStatusAsync();
             Assert.NotNull(report);
-            Assert.Equal(HealthStatus.Unhealthy, report.Status);
-            Assert.NotNull(report.Summarize());
+            Assert.Equal(HealthStatus.Healthy, report.Status);
         }
     }
 
@@ -231,8 +230,7 @@ public class RabbitSubscriber_UnitTest
 
             var report = await subscriber.ReportHealthStatusAsync();
             Assert.NotNull(report);
-            Assert.Equal(HealthStatus.Unhealthy, report.Status);
-            Assert.NotNull(report.Summarize());
+            Assert.Equal(HealthStatus.Healthy, report.Status);
         }
     }
 
@@ -749,8 +747,10 @@ public class RabbitSubscriber_UnitTest
         Assert.Equal([nameof(IChannel.BasicCancelAsync), nameof(IChannel.BasicNackAsync), nameof(IChannel.BasicNackAsync)],
             channel.Invocations.Select(i => i.Method.Name).Where(n => n is nameof(IChannel.BasicCancelAsync) or nameof(IChannel.BasicNackAsync)));
         var report = await subscriber.ReportHealthStatusAsync();
-        Assert.Equal(HealthStatus.Healthy, report.Status);
+        Assert.Equal(HealthStatus.Degraded, report.Status);
         Assert.Contains("the database is down", report.Description);
+        // Who resets what isn't healthy would end the wait.
+        Assert.True(subscriber.IsHealthy);
         Assert.Equal(1, Registrations(channel));
 
         await Task.Delay(900);
@@ -893,6 +893,85 @@ public class RabbitSubscriber_UnitTest
         Assert.False(stopping.IsCancellationRequested);
         subscriber.Dispose();
         Assert.True(stopping.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task Test_TheHealthTellsThePhaseAndTheReason()
+    {
+        var (connection, channel) = NewConnection();
+        var connecting = new TaskCompletionSource<IConnection>();
+        var subscriber = new RabbitSubscriber<string>(() => connecting.Task, new QueueConfig { Name = "queue.name" }, loggerFactory, key: "SALES_Q");
+        async Task Check(HealthStatus status, params string[] texts)
+        {
+            var report = await subscriber.ReportHealthStatusAsync();
+            Assert.Equal("RabbitSubscriber<String> [SALES_Q]", report.Name);
+            Assert.Equal(status, report.Status);
+            Assert.All(texts, text => Assert.Contains(text, report.Description));
+        }
+        await Check(HealthStatus.Unhealthy, "RegisterAsync wasn't called");
+
+        using var cancellation = new CancellationTokenSource();
+        var cancelled = subscriber.RegisterAsync(_ => Task.FromResult(true), cancellation.Token);
+        await Check(HealthStatus.Unhealthy, "Starting since", "no connection");
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+        await Check(HealthStatus.Unhealthy, "was cancelled");
+
+        channel.Setup(c => c.QueueDeclarePassiveAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ThrowsAsync(new IOException("no queue"));
+        connecting.SetResult(connection.Object);
+        var registration = subscriber.RegisterAsync(_ => Task.FromResult(true));
+        await Task.Delay(200);
+        await Check(HealthStatus.Unhealthy, "Starting since", "'queue.name'", "no queue");
+        // The broker closes the channel, and the reason must not be lost.
+        channel.Setup(c => c.IsOpen).Returns(false);
+        await Check(HealthStatus.Unhealthy, "Starting since", "channel is closed", "no queue");
+
+        channel.Setup(c => c.IsOpen).Returns(true);
+        channel.Setup(c => c.QueueDeclarePassiveAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(new QueueDeclareOk("queue.name", 0, 0));
+        await registration.WaitAsync(TimeSpan.FromSeconds(8));
+        await Check(HealthStatus.Healthy, "Consuming.");
+
+        channel.Setup(c => c.IsOpen).Returns(false);
+        var lost = (await subscriber.ReportHealthStatusAsync()).Description;
+        Assert.StartsWith("Not consuming. The channel is closed.", lost);
+        Assert.DoesNotContain("no queue", lost);
+
+        subscriber.Dispose();
+        await Check(HealthStatus.Unhealthy, "disposed");
+    }
+
+    [Fact]
+    public async Task Test_TheHealthTellsWhatHappensToTheMessages()
+    {
+        var (connection, channel) = NewConnection();
+        using var subscriber = new RabbitSubscriber<string>(() => Task.FromResult(connection.Object), new QueueConfig { Name = "queue.name" }, loggerFactory);
+        await subscriber.RegisterAsync(_ => Task.FromResult(true));
+        async Task<string> Describe()
+        {
+            var report = await subscriber.ReportHealthStatusAsync();
+            Assert.Equal(HealthStatus.Healthy, report.Status);
+            return report.Description!;
+        }
+
+        var failing = subscriber.GetAsyncListener(_ => throw new InvalidOperationException("bug"));
+        await failing(channel.Object, Delivery(1));
+        await failing(channel.Object, Delivery(2));
+        Assert.Equal("Consuming. Failures in a row: 2.", await Describe());
+
+        // The oldest is the one that may be stuck.
+        TaskCompletionSource<bool> stuck = new(), next = new();
+        var first = subscriber.GetAsyncListener(_ => stuck.Task)(channel.Object, Delivery(3));
+        var since = await Describe();
+        Assert.Contains("Processing a message since", since);
+        await Task.Delay(1100);
+        var second = subscriber.GetAsyncListener(_ => next.Task)(channel.Object, Delivery(4));
+        next.SetResult(true);
+        await second;
+        Assert.Equal(since.Replace(" Failures in a row: 2.", ""), await Describe());
+
+        stuck.SetResult(true);
+        await first;
+        Assert.Equal("Consuming.", await Describe());
     }
 
     [Fact]

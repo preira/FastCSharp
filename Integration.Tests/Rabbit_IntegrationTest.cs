@@ -1023,6 +1023,33 @@ public class Rabbit_IntegrationTest
     }
 
     [IntegrationFact]
+    public async Task TheHealthTellsWhyTheSubscriberIsNotConsuming()
+    {
+        await Broker.DeclareAsync("health");
+        await using var services = Services(Broker.Configuration("health"));
+        var subscriber = services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q");
+        async Task Until(HealthStatus status, params string[] texts) => await Broker.Eventually(async () =>
+        {
+            var report = await subscriber.ReportHealthStatusAsync();
+            return report.Name == "RabbitSubscriber<Order> [SALES_Q]" && report.Status == status && texts.All(report.Description!.Contains);
+        }, $"it is {status}: {string.Join(", ", texts)}");
+
+        await Until(HealthStatus.Unhealthy, "RegisterAsync wasn't called");
+        await Broker.DeleteQueueAsync("health");
+        var registration = subscriber.RegisterAsync(_ => throw new ResourceUnavailableException("the database is down") { RetryAfter = TimeSpan.FromMinutes(1) });
+        await Until(HealthStatus.Unhealthy, "Starting since", "no queue");
+
+        await Broker.DeclareAsync("health");
+        await registration.WaitAsync(TimeSpan.FromSeconds(30));
+        await Until(HealthStatus.Healthy, "Consuming.");
+
+        Assert.True(await Publish(services, "SALES", 1));
+        await Until(HealthStatus.Degraded, "the database is down", "Failures in a row: 1.");
+        await subscriber.UnSubscribeAsync();
+        await Until(HealthStatus.Healthy, "paused");
+    }
+
+    [IntegrationFact]
     public async Task AMessageOutlivesALongFailureOfTheResource()
     {
         await Broker.DeclareAsync("outage");

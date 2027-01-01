@@ -36,25 +36,8 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
         get 
         {
             // In another thread, to avoid a deadlock if the caller has a synchronization context.
-            return Task.Run(IsHealthyAsync, CancellationToken.None).GetAwaiter().GetResult();
-        }
-    }
-
-    private async Task<bool> IsHealthyAsync()
-    {
-        var current = channel;
-        if (connection?.IsOpen != true || current?.IsOpen != true) return false;
-        try
-        {
-            // The answer isn't cancelled, only ignored, since the channel is also used to consume.
-            var queue = await current.QueueDeclarePassiveAsync(QConfig.Name!, CancellationToken.None).WaitAsync(HealthTimeout, stopping);
-            // When the queue is deleted the consumer is gone, even if the queue is created again.
-            return queue.QueueName == QConfig.Name && (IsPaused || waiting != null || isConsuming);
-        }
-        catch (Exception e)
-        {
-            logger.LogWarning(e, "Queue passive declare failed. Queue may not exist or connection is not healthy.");
-            return false;
+            // Waiting for a resource isn't a reason to call ResetAsync, which would end the wait.
+            return Task.Run(CheckHealth, CancellationToken.None).GetAwaiter().GetResult().Status != HealthStatus.Unhealthy;
         }
     }
 
@@ -62,12 +45,14 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
             Func<Task<IConnection>> connect,
             QueueConfig queue,
             ILoggerFactory loggerFactory,
-            IEnumerable<MessageHandler<T>>? handlers = null
+            IEnumerable<MessageHandler<T>>? handlers = null,
+            string? key = null
         ) : base(handlers)
     {
         this.connect = connect;
         stopping = disposing.Token;
         QConfig = queue;
+        name = $"{nameof(RabbitSubscriber<T>)}<{typeof(T).Name}> [{key ?? queue.Name}]";
         Options = QConfig.Options;
 
         logger = loggerFactory.CreateLogger<RabbitSubscriber<T>>();
@@ -99,6 +84,18 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
     // Set while a resource isn't available. Registering the consumer ends it.
     private volatile Waiting? waiting;
     private int isRecovering;
+
+    // Only to report the health.
+    private readonly string name;
+    private sealed record Moment(DateTime Time);
+    // Set from the first request to consume until the consumer is registered, or the request is cancelled.
+    private volatile Moment? starting;
+    private volatile bool hasStarted;
+    // Why the consumer couldn't be registered.
+    private volatile string? lastError;
+    private volatile Moment? processing;
+    private int failuresInARow;
+
     private bool IsLost => consumer != null && consumingChannel != null && !(isConsuming && channel?.IsOpen == true);
 
     // What the application wants, whatever the state of the connection. Cancelled when it is to be paused, 
@@ -164,6 +161,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
         }
         catch (Exception e)
         {
+            lastError = e.GetBaseException().Message;
             if (logger.IsEnabled(LogLevel.Error))
             {
                 logger.LogError(e, "Error connecting to Rabbit MQ. Retrying in 5 seconds.");
@@ -210,6 +208,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
     {
         var callback = _callback ?? throw new IncorrectInitializationException("Callback not registered. Call RegisterAsync before ResetAsync.");
 
+        if (!hasStarted) starting ??= new Moment(DateTime.UtcNow);
         var current = Resume();
         var registration = RetryRegisterConsumer(callback, current.Token, cancellationToken);
         try
@@ -219,6 +218,7 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
         }
         catch (Exception e) when (cancellationToken.IsCancellationRequested)
         {
+            starting = null;
             _ = Withdraw(registration);
             throw new OperationCanceledException($"Registration of consumer '{ConsumerTag}' cancelled.", e, cancellationToken);
         }
@@ -346,11 +346,15 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
                                     cancellationToken: CancellationToken.None);
             consumingChannel = channel;
             waiting = null;
+            hasStarted = true;
+            starting = null;
+            lastError = null;
             return true;
         }
         catch (Exception e) when (!cancellation.IsCancellationRequested)
         {
             isConsuming = false;
+            lastError = e.GetBaseException().Message;
             logger.LogError(e, "Error registering consumer '{Tag}' for queue '{Queue}'. Retrying in 5 seconds.", ConsumerTag, QConfig.Name);
             return false;
         }
@@ -488,9 +492,27 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
 
             // Otherwise it was only delivered in advance.
             var isToProcess = !IsPaused && waiting == null && !stopping.IsCancellationRequested;
-            var outcome = isToProcess ? await Process(ea, callback) : Outcome.Returned;
+            var outcome = isToProcess ? await ProcessAndNotice(ea, callback) : Outcome.Returned;
             await Settle(source, ea.DeliveryTag, outcome);
         };
+    }
+
+    private async Task<Outcome> ProcessAndNotice(BasicDeliverEventArgs ea, OnMessageCallback<T> callback)
+    {
+        var current = new Moment(DateTime.UtcNow);
+        // After the channel is replaced, the previous message may still be in progress. That is the one to notice.
+        Interlocked.CompareExchange(ref processing, current, null);
+        try
+        {
+            var outcome = await Process(ea, callback);
+            if (outcome == Outcome.Processed) Interlocked.Exchange(ref failuresInARow, 0);
+            else Interlocked.Increment(ref failuresInARow);
+            return outcome;
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref processing, null, current);
+        }
     }
 
     private async Task<Outcome> Process(BasicDeliverEventArgs ea, OnMessageCallback<T> callback)
@@ -682,17 +704,59 @@ internal class RabbitSubscriber<T> : AbstractSubscriber<T>, IAsyncDisposable
     /// <inheritdoc/>
     public override async Task<IHealthReport> ReportHealthStatusAsync()
     {
-        var status = await IsHealthyAsync() ? HealthStatus.Healthy : HealthStatus.Unhealthy;
-        var pause = (IsPaused, waiting) switch
+        var (status, description) = await CheckHealth();
+        return new HealthReport(name, status, description);
+    }
+
+    private async Task<(HealthStatus Status, string Description)> CheckHealth()
+    {
+        if (disposedValue) return (HealthStatus.Unhealthy, "The subscriber was disposed.");
+        var start = starting;
+        if (!hasStarted && start == null) return (HealthStatus.Unhealthy, "The subscriber wasn't started: RegisterAsync wasn't called yet, or was cancelled.");
+
+        var problem = await FindProblem();
+        var wait = waiting;
+        var (status, state) = (problem, IsPaused, wait) switch
         {
-            (true, _) => ". The subscriber is paused.",
-            (_, { } wait) => $". The subscriber is waiting until {wait.Until:u} to try again: {wait.Reason}",
-            _ => ""
+            (null, true, _) => (HealthStatus.Healthy, "The subscriber is paused."),
+            (null, _, not null) => (HealthStatus.Degraded, $"The subscriber is waiting until {wait.Until:u} to try again: {wait.Reason}"),
+            (null, _, _) => (HealthStatus.Healthy, "Consuming."),
+            (_, true, _) => (HealthStatus.Unhealthy, $"The subscriber is paused. {problem}"),
+            _ when !hasStarted && start != null => (HealthStatus.Unhealthy, $"Starting since {start.Time:u}. {problem}"),
+            _ => (HealthStatus.Unhealthy, $"Not consuming. {problem}")
         };
-        return new HealthReport(GetType().Name, status)
+
+        // Only told: what is too long, or too many, is up to the application.
+        var message = processing is { } current ? $" Processing a message since {current.Time:u}." : "";
+        var failures = Volatile.Read(ref failuresInARow);
+        return (status, state + message + (failures > 0 ? $" Failures in a row: {failures}." : ""));
+    }
+
+    /// <summary>
+    /// Returns what prevents the subscriber from consuming, or null.
+    /// </summary>
+    private async Task<string?> FindProblem()
+    {
+        var error = lastError is { } last ? $" Last error: {last}" : "";
+        var current = channel;
+        if (connection?.IsOpen != true) return "There is no connection to the broker." + error;
+        if (current?.IsOpen != true) return "The channel is closed." + error;
+        try
         {
-            Description = $"RabbitMQ Connection Status: {status}{pause}"
-        };
+            // The answer isn't cancelled, only ignored, since the channel is also used to consume.
+            await current.QueueDeclarePassiveAsync(QConfig.Name!, CancellationToken.None).WaitAsync(HealthTimeout, stopping);
+        }
+        catch (TimeoutException e)
+        {
+            logger.LogWarning(e, "The broker didn't answer whether queue '{Queue}' exists.", QConfig.Name);
+            return $"The broker didn't answer in {HealthTimeout.TotalSeconds} seconds.";
+        }
+        catch (Exception e)
+        {
+            logger.LogWarning(e, "Could not check queue '{Queue}'. It may not exist, or the connection was lost.", QConfig.Name);
+            return $"Could not check queue '{QConfig.Name}': {e.GetBaseException().Message}";
+        }
+        // When the queue is deleted the consumer is gone, even if the queue is created again.
+        return IsPaused || waiting != null || isConsuming ? null : "The consumer isn't registered." + error;
     }
 }
-

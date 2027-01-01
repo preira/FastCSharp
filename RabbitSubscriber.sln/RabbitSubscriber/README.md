@@ -200,9 +200,45 @@ This is useful when the ```OnReset``` event is fired. It also ends the wait for 
 Check the FastCSharp.CircuitBreaker package for more information on circuit breakers.  
 
 ## Health
-`ReportHealthStatusAsync` is healthy while the subscriber is consuming, paused with `UnSubscribeAsync`, or waiting for a resource, which is told in the description. It is unhealthy without a connection, without the queue, or if the broker cancelled the consumer, until the subscriber recovers. It waits 5 seconds at most for the broker.  
+`ReportHealthStatusAsync` tells the state and the reason, in a report named after the message and the key of the queue, such as `RabbitSubscriber<Order> [ORDERS_Q]`:  
 
-`IsHealthy` does the same but blocks the thread meanwhile.  
+| Status | When | Description |
+|---|---|---|
+| `Unhealthy` | `RegisterAsync` wasn't called yet, or was cancelled | `The subscriber wasn't started: ...` |
+| `Unhealthy` | `RegisterAsync` is still trying | `Starting since ...`, with what is missing and the last error |
+| `Healthy` | It is consuming | `Consuming.` |
+| `Healthy` | It was paused with `UnSubscribeAsync`, and is able to resume | `The subscriber is paused.` |
+| `Degraded` | It is waiting for a resource, because of a `RetryAfter` or an open circuit | `The subscriber is waiting until ...`, with the message of the exception |
+| `Unhealthy` | It lost the connection, the channel or the queue, or the broker doesn't answer in 5 seconds | `Not consuming. ...`, with the reason |
+
+The description also tells since when the current message is being processed, and how many attempts failed in a row. **They don't change the status**: `Healthy` means that it is consuming, and not that the messages are being processed successfully. How long is too long, or how many are too many, depends on your application.  
+
+If you pause the subscriber with the events of a circuit breaker, it is `Healthy` meanwhile. Notice the problem in the health of the circuit breaker.  
+
+`IsHealthy` is `false` only when the status is `Unhealthy`, and blocks the thread meanwhile.  
+
+### Report the subscriber that is consuming
+**Each injected `ISubscriber<T>` is a new one.** If you inject it in the health endpoint, it is always `Unhealthy`, because no one called its `RegisterAsync`. Ask the worker instead:  
+```csharp
+public class Worker(ISubscriber<string> subscriber) : BackgroundService
+{
+    public Task<IHealthReport> ReportHealthStatusAsync() => subscriber.ReportHealthStatusAsync();
+
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        subscriber.RegisterAsync(message => Task.FromResult(true), stoppingToken);
+}
+```
+```csharp
+builder.Services.AddSingleton<Worker>();
+builder.Services.AddHostedService(services => services.GetRequiredService<Worker>());
+...
+app.MapGet("/health", async (Worker worker) => (await worker.ReportHealthStatusAsync()).Summarize());
+```
+
+### While the application starts
+Call `RegisterAsync` in the `ExecuteAsync` of a `BackgroundService`, as above, and not in the `StartAsync` of an `IHostedService`. `StartAsync` keeps the application from starting until the broker and the queue are available, so a web application doesn't answer any request, including the ones of a monitoring system, which may restart it.  
+
+Don't restart the application because the subscriber is `Unhealthy`. See [Using it in a monitoring system](https://github.com/preira/FastCSharp/blob/main/Observability.sln/Observability/README.md#using-it-in-a-monitoring-system).  
 
 ## Migrating to 4.0
 ### What counts towards the delivery limit
@@ -217,7 +253,9 @@ So, when you update the library and RabbitMQ, the messages that fail with a `Cir
 
 ### Other changes
 * `RegisterAsync` accepts a `CancellationToken`, handlers are now `MessageHandler<T>`, and must be added before `RegisterAsync`. See [Migrating FastCSharp.Subscriber](https://github.com/preira/FastCSharp/blob/main/Subscriber.sln/Subscriber/README.md#migrating-to-40).
-* `IsHealthy` is `false` when the subscriber isn't paused and isn't consuming, such as after the queue was deleted.
+* `IsHealthy` is `false` when the subscriber isn't paused nor waiting for a resource and isn't consuming, such as after the queue was deleted.
+* The health report is named after the message and the queue, instead of ``RabbitSubscriber`1``, and its description tells the reason. Update the alerts that use them.
+* The health is `Degraded` while the subscriber waits for a resource.
 * **`PrefetchCount` is 10 by default, instead of unlimited.** Set it to 0 to keep the previous behaviour.
 * The subscriber also recovers when only the channel is closed, or the queue is deleted and created again.
 * Disposing a subscriber waits up to 5 seconds for the message that is being processed, and acknowledges it. Before, it was delivered again.

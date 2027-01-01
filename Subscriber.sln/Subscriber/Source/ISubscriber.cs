@@ -95,7 +95,8 @@ public interface ISubscriber<T> : IDisposable, IHealthReporter
     public Task UnSubscribeAsync();
 
     /// <summary>
-    /// Returns true if the subscriber is healthy and receiving messages, or paused with UnSubscribeAsync and able to.
+    /// Returns true if the subscriber is receiving messages, or is able to and was paused with UnSubscribeAsync or is waiting for a resource.
+    /// It is false until RegisterAsync finishes. 
     /// It asks the broker, blocking the thread meanwhile. Prefer ReportHealthStatusAsync, which doesn't.
     /// </summary>
     public bool IsHealthy { get; }

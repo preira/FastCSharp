@@ -57,6 +57,7 @@ public static class RabbitSubscriberServiceExtension
             () => connector.ConnectAsync(subscriber, subscriber.ClientName ?? "FastCSharp.RabbitMQSubscriber"),
             subscriber.Queues[queue],
             services.GetRequiredService<ILoggerFactory>(),
-            services.GetServices<MessageHandler<TMessage>>());
+            services.GetServices<MessageHandler<TMessage>>(),
+            queue);
     }
 }
