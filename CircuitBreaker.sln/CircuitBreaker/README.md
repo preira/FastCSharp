@@ -52,7 +52,8 @@ Any exception thrown by the wrapped code counts as a failure and is rethrown, an
 * Returning `false` is a normal completion, so it counts as a success. If the resource is to blame, throw a `CircuitException` instead.
 * A cancelled call, which throws an `OperationCanceledException`, counts neither as a failure nor as a success: whoever made the call gave up, and the resource may be fine.
 * An `InvalidMessageException`, of `FastCSharp.Exceptions`, counts neither as a failure nor as a success: the message is to blame, and not the resource.
-* A timeout of `HttpClient` counts as a failure, since its exception has a `TimeoutException` inside. If you make your own timeout with `CancelAfter`, it looks like any other cancellation: catch it and throw a `CircuitException`.
+* A timeout of `HttpClient` counts as a failure, since its exception has a `TimeoutException` inside. If you make your own timeout with `CancelAfter`, **it looks like any other cancellation and the circuit never opens**: in our test, not even after 50 in a row. Catch it and throw a `CircuitException`, or set `CountCancellations`.
+* To count all the cancelled calls as failures, set `"CountCancellations": true`, next to `Strategy`. Don't do it if the calls are also cancelled by who made them, such as an HTTP request that the client abandons: a few of them would open the circuit to everyone.
 
 Throw a `CircuitException` when the protected resource fails. Like `OpenCircuitException`, it is a `ResourceUnavailableException`, which tells FastCSharp.RabbitSubscriber that the message isn't to blame, so it **doesn't count towards the delivery limit** of the queue. Any other exception also opens the circuit, and does count. See [Choosing the exception](https://github.com/preira/FastCSharp/blob/main/RabbitSubscriber.sln/RabbitSubscriber/README.md#choosing-the-exception).  
 
@@ -393,7 +394,7 @@ sequenceDiagram
 * An unknown `Type` of circuit breaker throws an exception. It used to be replaced by a `CircuitBreaker`.
 * The health report has the name of the configuration section, instead of the name of the class.
 * Negative values in the configuration throw an exception. They used to be accepted, and with a negative duration the circuit didn't stay open.
-* Cancelled calls no longer count as failures. See [Usage](#usage) if you make your own timeouts with `CancelAfter`.
+* Cancelled calls no longer count as failures. If you make your own timeouts with `CancelAfter`, the circuit no longer opens because of them: set `"CountCancellations": true` to keep the previous behaviour. See [Usage](#usage).
 * The listeners of `OnOpen` and `OnReset` return a `Task`, instead of `void`. Asynchronous ones don't change. In the others, add `return Task.CompletedTask`.
 * The argument of `OnOpen` is a `CircuitOpened` instead of the circuit breaker. Listeners that don't use it don't change.
 * **`OnClose` is new, and isn't the one of `CircuitBreakerBuilder`**, which was called at the end of the backoff, without testing the resource. Replace that one with `OnReset`. A subscriber that is resumed with the new `OnClose` stays paused forever.

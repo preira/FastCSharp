@@ -40,6 +40,8 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     protected internal string Name { get => name ?? GetType().Name; internal set => name = value; }
     private string? name;
 
+    internal bool CountCancellations { get; set; }
+
     public override bool Open(TimeSpan duration)
     {
         lock (stateLock)
@@ -375,7 +377,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
                 if (call.Probe != null && call.Probe != probe) return;
                 // Whoever made the call gave up, or the input is to blame, which says nothing about the resource. 
                 // If it was the test, the next call is another one.
-                if (IsCancellation(failure) || failure is InvalidMessageException) return;
+                if ((!CountCancellations && IsCancellation(failure)) || failure is InvalidMessageException) return;
 
                 isRegistering = true;
                 try

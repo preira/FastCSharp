@@ -266,6 +266,27 @@ public class Injection_UnitTest
     }
 
     [Theory]
+    [InlineData("", false)]
+    [InlineData("\"CountCancellations\": false,", false)]
+    [InlineData("\"CountCancellations\": true,", true)]
+    public async Task TheApplicationChoosesWhetherCancellationsCount(string setting, bool isOpen)
+    {
+        var services = new ServiceCollection();
+        services.AddCircuitBreaker(Configuration($$"""{ "CircuitBreaker": { {{setting}} "Strategy": { "Threshold": 1 }, "Backoff": {{Fixed}} } }"""));
+        using var provider = services.BuildServiceProvider();
+        var breaker = provider.GetRequiredService<ICircuitBreaker>();
+        var call = breaker.WrapAsync(async () =>
+        {
+            using var timeout = new CancellationTokenSource(1);
+            await Task.Delay(Timeout.Infinite, timeout.Token);
+            return true;
+        });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(call);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(call);
+        Assert.Equal(isOpen, breaker.IsOpen);
+    }
+
+    [Theory]
     [InlineData("CircuitBreaker")]
     [InlineData("BlockingCircuitBreaker")]
     [InlineData("EventDrivenCircuitBreaker")]

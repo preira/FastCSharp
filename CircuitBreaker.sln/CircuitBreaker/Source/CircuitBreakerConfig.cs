@@ -21,6 +21,12 @@ public class CircuitBreakerConfig
     /// Set to false to disable the circuit breaker: the circuit never opens. Strategy and Backoff may then be omitted.
     /// </summary>
     public bool Enabled { get; set; } = true;
+
+    /// <summary>
+    /// Set to true to count as a failure any call that throws an <see cref="OperationCanceledException"/>, such as a timeout made with CancelAfter. 
+    /// By default they don't count, because whoever made the call may have given up, and the resource may be fine.
+    /// </summary>
+    public bool CountCancellations { get; set; }
     public BreakerStrategyConfig? Strategy { get; set; }
     public BackoffStrategyConfig? Backoff { get; set; }
 
@@ -72,6 +78,7 @@ public class CircuitBreakerConfig
         };
         if (breaker is AbstractBreaker known)
         {
+            known.CountCancellations = CountCancellations;
             if (name != null) known.Name = name;
             if (services?.GetService<ILoggerFactory>() is { } loggers) known.Logger = loggers.CreateLogger(breaker.GetType());
         }
