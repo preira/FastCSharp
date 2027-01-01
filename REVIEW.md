@@ -13,7 +13,7 @@ As alterações ficam por commitar até serem revistas.
 - [x] 3. Pool: 3.1 contrato, 3.2 empréstimo, 3.3 devolução e fecho, 3.4 redução, 3.5 estatísticas
 - [x] 4. RabbitCommon: 4.1 configuração, 4.2 ligação, 4.3 erros
 - [x] 5. Publicação: 5.1 interface, 5.2 ligações, 5.3 canal, 5.4 publisher, 5.5 injeção
-- [ ] 6. Subscrição: 6.1 interface, 6.2 arranque e pausa, 6.3 ack e nack, 6.4 saúde, **6.5 injeção (em curso)**
+- [x] 6. Subscrição: 6.1 interface, 6.2 arranque e pausa, 6.3 ack e nack, 6.4 saúde, 6.5 injeção
 - [ ] 7. Testes de integração e balanço
 
 ## Decisões
@@ -94,6 +94,11 @@ As alterações ficam por commitar até serem revistas.
 | Saúde do subscriber | O nome é a mensagem e a chave da fila, e a descrição diz a causa. `Degraded` enquanto espera por um recurso, e `Healthy` na pausa feita pela aplicação. O tempo da mensagem em curso e as falhas seguidas só são informados: um limite nosso seria um palpite. `IsHealthy` só é falso com `Unhealthy`, para que um vigia que chame o `ResetAsync` não acabe com a espera. |
 | Saúde no arranque | O que responder a um monitor em cada fase é decisão da aplicação, e não da biblioteca, que só informa. Razões em `docs/adr/0002`. `Unhealthy` até consumir, com "Starting since" ou a indicação de que o `RegisterAsync` não foi chamado. Os README dizem para alertar e não reiniciar, para chamar o `RegisterAsync` no `ExecuteAsync` (no `StartAsync`, uma aplicação web não responde enquanto faltar o broker) e para perguntar à instância que consome, porque a injetada é outra. |
 | `Summarize` | Inclui a descrição do que não está `Healthy`. Pode mostrar nomes de filas e erros, o que está na migração e no `CHANGELOG.md`. |
+| Injeção do subscriber | Um novo por injeção, e não partilhado: dois workers da mesma fila processam em paralelo, e `GetRequiredKeyedService` substitui o `NewSubscriber` um para um. A migração tem o antes e depois de um worker, de vários subscribers e de uma consola. A chave não é verificada no arranque se ninguém a injetar; uma chave vazia é recusada logo, porque bloqueava a aplicação. |
+| Eventos do circuito | Mantêm-se, como parte da interface: servem para a aplicação fazer alarmística, alternativas e o que mais precisar. A pausa automática do subscriber não os substitui. |
+| Distância para os exemplos antigos | Medida com os três programas do `FastCSharp.TestRabbitImpl`, portados para a versão nova e corridos contra o broker. O código muda pouco. Na configuração, as chaves repetidas em dois hosts virtuais têm de mudar. Um `catch` que devolve `false`, sem os eventos do circuito, perdeu 5 mensagens em 3 s: está na migração. |
+| Serviços *scoped* no subscriber | Um âmbito por mensagem, criado pela aplicação no callback. Está no README, com exemplo. |
+| Métodos de registo | Todos devolvem `IServiceCollection`, também no CircuitBreaker e no Pool. |
 | Notas da versão | `CHANGELOG.md`, com o que pode quebrar ou surpreender, e a ligação para ele em todos os pacotes. |
 | Callback cancelado | Só o cancelamento do próprio subscriber, ao fechar, devolve a mensagem sem contar. Os outros, como um timeout do `HttpClient`, contam como qualquer erro: com `basic.nack`, uma mensagem que desse sempre timeout repetia-se para sempre. Substitui o que se tinha decidido na 2.2. |
 | Mensagens rejeitadas de vez | `UnauthorizedAccessException` é definitivo: o subscriber valida a autorização do pedido, e sem ela a mensagem nunca vai ser aceite sem uma correção. `InvalidMessageException`, no Common, é para uma mensagem imprópria por validação semântica ou de contexto. O README avisa que o .NET também lança a primeira ao aceder a ficheiros. |
@@ -113,6 +118,7 @@ As alterações ficam por commitar até serem revistas.
 | Métricas (`System.Diagnostics.Metrics`), para o OpenTelemetry | Num trabalho próprio, só a acrescentar, com nomes coerentes entre o Pool, o publisher e o subscriber, e que sirvam para o Kafka. No Pool: em uso, livres e máximo; pedidos à espera; tempos de espera, de criação e de uso; timeouts, erros de criação e perdidos. As estatísticas atuais mantêm-se. |
 | `content-type` das mensagens | Indicar `application/json`, para os consumidores que não usem esta biblioteca. As versões anteriores também não o indicavam. |
 | Circuito na configuração da fila | Escolher um circuito para um subscriber sem código, sempre de forma explícita. |
+| Evento `OnClose` no circuito | Chamado quando um teste confirma que o recurso voltou, para fechar alertas. O `OnReset` é chamado antes do teste. |
 | `IHealthCheck` do ASP.NET Core | Adiado antes da revisão, na mesma altura que as métricas. |
 
 ## Feito
@@ -166,3 +172,7 @@ As alterações ficam por commitar até serem revistas.
 | `c4f5816` | `CHANGELOG.md` e ligação nas notas da versão dos pacotes |
 | `8d9416d` | Observability: o `Summarize` diz a razão; README sobre a monitorização; S1994 |
 | `f69abb5` | RabbitSubscriber: a saúde diz qual o subscriber, a fase e a causa; `Degraded` enquanto espera por um recurso; README sobre o arranque |
+| `266795a` | ADR 0002: a aplicação decide o que responder a um sistema de monitorização |
+| `bc6e668` | Circuito e Pool: os métodos de registo podem ser encadeados |
+| `f3ffb21` | README do circuito: para que servem os eventos, e quando são chamados |
+| `2513fae` | RabbitSubscriber: chave vazia recusada, erro com as chaves que existem; README com a migração da factory e os serviços *scoped* |
