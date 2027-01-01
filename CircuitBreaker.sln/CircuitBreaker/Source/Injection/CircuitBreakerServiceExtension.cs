@@ -84,8 +84,8 @@ public static class CircuitBreakerServiceExtension
         {
             // Whoever injects it may hide the exception, and the message tells the developer what to correct.
             services.GetService<ILoggerFactory>()?.CreateLogger<CircuitBreakerConfig>()
-                .LogError(e, "The circuit breaker {CircuitBreaker} could not be created. {Reason}", sectionName, e.Message);
-            throw;
+                .LogError(e, "The circuit breaker '{CircuitBreaker}' could not be created. {Reason}", sectionName, e.Message);
+            throw new IncorrectInitializationException($"The circuit breaker '{sectionName}' could not be created. {e.Message}", e);
         }
     }
 

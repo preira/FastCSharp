@@ -121,8 +121,9 @@ public class RabbitConfigTests
     [InlineData("\"ChannelMax\": 7", "\"NetworkRecoveryInterval\": \"00:00:00\"", "NetworkRecoveryInterval")]
     public void InconsistentConfigurationThrows(string valid, string invalid, string message)
     {
-        Assert.Contains(valid, Json);
-        using var services = Services(Json.Replace(valid, invalid));
+        var inconsistent = Json.Replace(valid, invalid);
+        Assert.NotEqual(Json, inconsistent);
+        using var services = Services(inconsistent);
         var error = Assert.Throws<IncorrectInitializationException>(() => services.GetRequiredService<IOptions<RabbitConfig>>().Value);
         Assert.Contains(message, error.Message);
     }
@@ -217,6 +218,7 @@ public class RabbitConfigTests
         using var services = Services(Json, provider.Object);
         _ = services.GetRequiredService<RabbitConnector>().RenewCredentialsAsync(connection.Object, provider.Object, automaticRecovery: false, Stopwatch.GetTimestamp());
         await renewed.Task.WaitAsync(TimeSpan.FromSeconds(5.9));
+        connection.Verify(c => c.UpdateSecretAsync("token-3", It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
         await connection.RaiseAsync(c => c.ConnectionShutdownAsync += null, connection.Object, new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "closed"));
     }
 

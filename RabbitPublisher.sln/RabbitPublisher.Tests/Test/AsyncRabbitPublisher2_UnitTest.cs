@@ -311,7 +311,7 @@ public class AsyncRabbitPublisherTests
         var channel = Channel((i, t) => { sent = i; return publish(i, t); });
         channel.SetupProperty(c => c.IsStalled);
         SetChannel(channel);
-        var result = await new AsyncRabbitPublisher<string>(exchanges, loggerFactory).To("TO_ROUTE").PublishBatchAsync(["a", "b", "c", "d"], mode, token).WaitAsync(TimeSpan.FromSeconds(5));
+        var result = await new AsyncRabbitPublisher<string>(exchanges, loggerFactory).To("TO_ROUTE").PublishBatchAsync(["a", "b", "c", "d"], mode, token).WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
         Assert.Equal(["a", "b", "c", "d"], result.Messages.Select(m => m.Message));
         Assert.Equal([0, 1, 2, 3], result.Messages.Select(m => m.Index));
         return (result, sent, channel.Object.IsStalled);
@@ -387,7 +387,7 @@ public class AsyncRabbitPublisherTests
         }, cancellation.Token);
         Assert.True(isStalled);
         Assert.Equal([PublishStatus.Published, PublishStatus.Unconfirmed, PublishStatus.Unavailable, PublishStatus.Unavailable], result.Messages.Select(m => m.Status));
-        Assert.IsAssignableFrom<OperationCanceledException>(result.Error);
+        Assert.IsType<OperationCanceledException>(result.Error, exactMatch: false);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => PublishBatch(BatchMode.OneByOne, (_, _) => Task.CompletedTask, cancellation.Token));
     }
 
@@ -483,7 +483,7 @@ public class AsyncRabbitPublisherTests
             new() { Destinations = new() { ["B"] = new() { Exchange = "ex" } } } ] }, _ => NewPool());
         var publisher = new AsyncRabbitPublisher<int>(several, loggerFactory);
         var report = await publisher.ReportHealthStatusAsync().WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(("AsyncRabbitPublisher<Int32>", 2), (report.Name, report.Dependencies.Count()));
+        Assert.Equal(("AsyncRabbitPublisher<Int32>", 2), (report.Name, report.Dependencies.Count));
         Assert.Equal("AsyncRabbitPublisher<Int32> [B]", (await publisher.To("B").ReportHealthStatusAsync()).Name);
     }
 
@@ -499,13 +499,13 @@ public class AsyncRabbitPublisherTests
             Assert.Equal(isStalled, channel.Object.IsStalled);
         }
 
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        using var cancellation = new CancellationTokenSource();
         await Verify(false, 2, (_, _) => Task.CompletedTask);
         await Verify(false, 2, (_, _) => Refuse);
         // The first error isn't the only one.
         await Verify(true, 2, (i, _) => i == 1 ? Refuse : Task.FromCanceled(new(true)));
         await Verify(true, 1, (_, _) => Task.FromException(new IOException("connection lost")));
-        await Verify(true, 1, (_, token) => Task.Delay(-1, token), cancellation.Token);
+        await Verify(true, 1, (_, token) => { cancellation.Cancel(); return Task.Delay(-1, token); }, cancellation.Token);
     }
 
     [Fact]

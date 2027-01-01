@@ -1,7 +1,7 @@
 # Changelog
 Only the changes that may break an application or surprise who operates it. Each README has the whole list, in its section about migrating.
 
-## Unreleased
+## 2027-01-01
 CircuitBreaker, Publisher, Subscriber and RabbitSubscriber 4.0.0. Pool, RabbitCommon and RabbitPublisher 3.0.0. Common and Observability 2.0.0.
 
 A circuit breaker may be chosen [in the configuration of a queue](RabbitSubscriber.sln/RabbitSubscriber/README.md#in-the-configuration-of-the-queue), without changing the worker. By default there is none.

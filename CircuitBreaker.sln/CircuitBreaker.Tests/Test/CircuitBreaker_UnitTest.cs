@@ -375,9 +375,17 @@ public class CircuitBreaker_UnitTest
 
 public class BlockingCircuitBreaker_Tests
 {
-    private static (BlockingCircuitBreaker, Func<Task<bool>>) HalfClosed(TimeSpan backoff, Func<Task<bool>> callback)
+    /// <summary>
+    /// The delays end, but a backoff never does. So a slow machine doesn't let another test of the circuit start.
+    /// </summary>
+    private sealed class StoppedClock : TimeProvider
     {
-        var circuit = new BlockingCircuitBreaker(new FailuresThresholdBreakerStrategy(0, new FixedBackoff(backoff)));
+        public override long GetTimestamp() => 0;
+    }
+
+    private static (BlockingCircuitBreaker, Func<Task<bool>>) HalfClosed(TimeSpan backoff, Func<Task<bool>> callback, TimeProvider? clock = null)
+    {
+        var circuit = new BlockingCircuitBreaker(new FailuresThresholdBreakerStrategy(0, new FixedBackoff(backoff))) { Time = clock ?? TimeProvider.System };
         circuit.Open(TimeSpan.FromDays(1));
         circuit.Closing();
         return (circuit, circuit.WrapAsync(callback));
@@ -420,7 +428,7 @@ public class BlockingCircuitBreaker_Tests
     {
         var test = new TaskCompletionSource<bool>();
         var executed = 0;
-        var (_, wrapped) = HalfClosed(TimeSpan.FromSeconds(1), () => { executed++; return test.Task; });
+        var (_, wrapped) = HalfClosed(TimeSpan.FromMilliseconds(100), () => { executed++; return test.Task; }, new StoppedClock());
 
         var first = wrapped();
         var second = wrapped();
@@ -1190,12 +1198,76 @@ public class HalfClosedCircuit_UnitTest
     {
         var circuit = new EventDrivenCircuitBreaker(new FailuresThresholdBreakerStrategy(0, new FixedBackoff(Backoff)));
         var resets = 0;
-        circuit.OnReset += _ => { if (++resets == 1) Fail(circuit); return Task.CompletedTask; };
+        TaskCompletionSource second = new();
+        circuit.OnReset += _ =>
+        {
+            if (++resets == 1) Fail(circuit);
+            else second.TrySetResult();
+            return Task.CompletedTask;
+        };
         Fail(circuit);
 
         circuit.CancelBackoff();
-        await Task.Delay(Backoff * 4);
-        Assert.Equal(2, resets);
+        // It may take long in a slow machine, but it isn't lost.
+        await second.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(circuit.IsHalfclosed);
+    }
+
+    /// <summary>
+    /// Does something right before the second time that the clock is read after a given moment.
+    /// </summary>
+    private sealed class InterruptedClock : TimeProvider
+    {
+        private readonly Lock sync = new();
+        private (TimeSpan After, Action Interrupt)? planned;
+        private int reads;
+
+        public void InterruptSecondRead(TimeSpan after, Action interrupt)
+        {
+            lock (sync) planned = (GetElapsedTime(0, base.GetTimestamp()) + after, interrupt);
+        }
+
+        public override long GetTimestamp()
+        {
+            Action? interrupt = null;
+            lock (sync)
+            {
+                if (planned is { } plan && GetElapsedTime(0, base.GetTimestamp()) >= plan.After && ++reads == 2)
+                {
+                    interrupt = plan.Interrupt;
+                    planned = null;
+                }
+            }
+            interrupt?.Invoke();
+            return base.GetTimestamp();
+        }
+    }
+
+    [Theory]
+    [InlineData("when it ends")]
+    [InlineData("while it is cancelled")]
+    [InlineData("to end sooner")]
+    public async Task ChangingABackoffDoesNotLoseTheReset(string change)
+    {
+        var clock = new InterruptedClock();
+        var circuit = new EventDrivenCircuitBreaker(new FailuresThresholdBreakerStrategy(0, new FixedBackoff(Backoff))) { Time = clock };
+        TaskCompletionSource reset = new();
+        circuit.OnReset += _ => { reset.TrySetResult(); return Task.CompletedTask; };
+        var isChanged = false;
+        void Change() { Assert.False(circuit.Open(Backoff)); isChanged = true; }
+
+        circuit.Open(change == "when it ends" ? Backoff : TimeSpan.FromDays(1));
+        if (change == "when it ends") clock.InterruptSecondRead(Backoff, Change);
+        if (change == "while it is cancelled")
+        {
+            clock.InterruptSecondRead(TimeSpan.Zero, Change);
+            circuit.CancelBackoff();
+        }
+        if (change == "to end sooner") Change();
+
+        // Without calls, which would also notice that the backoff is over.
+        await reset.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(isChanged);
     }
 
     [Theory]

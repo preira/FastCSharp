@@ -215,6 +215,7 @@ public class Injection_UnitTest
         using var services = Services(breaker);
         var error = Assert.Throws<IncorrectInitializationException>(() => services.GetRequiredService<ICircuitBreaker>());
         Assert.Contains(message, error.Message);
+        Assert.StartsWith("The circuit breaker 'CB' could not be created.", error.Message);
     }
 
     [Fact]

@@ -69,13 +69,15 @@ public class EventDrivenCircuitBreaker : AbstractBreaker, IEventDrivenCircuitBre
 
     public override bool Open(TimeSpan duration)
     {
-        if (!base.Open(duration)) return false;
+        var hasChanged = base.Open(duration);
 
-        // Doesn't wait for the listeners, which may take longer than the backoff.
+        // Even if it was already open. The previous wait may be ending right now, or be longer than this one.
         var cancellation = new CancellationTokenSource();
-        currentBackoff = cancellation;
+        var previous = Interlocked.Exchange(ref currentBackoff, cancellation);
+        // Doesn't wait for the listeners, which may take longer than the backoff.
         _ = HalfCloseAfterBackoffAsync(cancellation.Token);
-        return true;
+        previous?.Cancel();
+        return hasChanged;
     }
 
     protected override Task OnOpenedAsync(CircuitOpened opened)

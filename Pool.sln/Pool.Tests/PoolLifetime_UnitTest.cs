@@ -169,7 +169,8 @@ public class PoolLifetime_UnitTest
         Assert.Equal(all.Created, all.Closed);
         Assert.InRange(all.Peak, 1, maxSize);
         // Otherwise this wouldn't be testing what it says.
-        Assert.All(new[] { "returned", "stalled", "lost", "failed", "timeout" }, o => Assert.True(outcomes.ContainsKey(o), $"None {o}: {string.Join(", ", outcomes)}"));
+        string[] expected = ["returned", "stalled", "lost", "failed", "timeout"];
+        Assert.All(expected, o => Assert.True(outcomes.ContainsKey(o), $"None {o}: {string.Join(", ", outcomes)}"));
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         async Task UseAsync(int i)
