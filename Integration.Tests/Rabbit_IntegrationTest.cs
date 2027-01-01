@@ -126,6 +126,35 @@ public class Rabbit_IntegrationTest
         Assert.Contains(message, (await Assert.ThrowsAsync<PermanentFailureException>(() => Publish(services, "SALES", 1))).Message);
     }
 
+    private static IConfiguration TlsConfiguration(string name, string serverName, string acceptable = "RemoteCertificateChainErrors", int port = 45671)
+    {
+        var ssl = $$""" "Ssl": { "Enabled": true, "ServerName": "{{serverName}}", "AcceptablePolicyErrors": "{{acceptable}}" } """;
+        var configuration = Broker.Configuration(name, auth: $"\"UserName\": \"guest\", \"Password\": \"guest\", {ssl}");
+        configuration["RabbitConfig:Connections:MAIN:Hosts:0:Port"] = $"{port}";
+        return configuration;
+    }
+
+    [IntegrationFact]
+    public async Task MessagesArePublishedAndReceivedWithTls()
+    {
+        await Broker.DeclareAsync("tls");
+        await using var services = Services(TlsConfiguration("tls", "localhost"));
+        var received = await Consume(services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q"));
+        Assert.True(await Publish(services, "SALES", 1));
+        await Received(received, 1);
+    }
+
+    [IntegrationTheory]
+    [InlineData("another-name", "RemoteCertificateChainErrors", 45671)]
+    [InlineData("localhost", "None", 45671)]
+    [InlineData("localhost", "RemoteCertificateChainErrors", 45672)]
+    public async Task ATlsErrorIsReported(string serverName, string acceptable, int port)
+    {
+        await using var services = Services(TlsConfiguration("tlserror", serverName, acceptable, port));
+        var error = await Assert.ThrowsAsync<PermanentFailureException>(() => Publish(services, "SALES", 1));
+        Assert.Contains("The TLS connection failed", error.Message);
+    }
+
     [IntegrationFact]
     public async Task ATemporaryFailureIsNotPermanent()
     {
