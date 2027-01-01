@@ -19,4 +19,6 @@ The ones above bring these, which you only reference directly to depend on the i
 | [FastCSharp.RabbitCommon](RabbitCommon.sln/RabbitCommon/README.md) | The configuration of RabbitMQ: connections, credentials, TLS and topology |
 | [FastCSharp.Common](Common.sln/Common/README.md) | Exceptions and utilities |
 
+**RabbitMQ 4.3 or later is required**, with quorum queues. See [why](RabbitCommon.sln/RabbitCommon/README.md#topology).  
+
 See what changes in each version in the [changelog](CHANGELOG.md), and the reasons of the main decisions in [docs/adr](docs/adr).

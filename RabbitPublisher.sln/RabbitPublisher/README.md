@@ -160,9 +160,16 @@ So by default up to 50 messages, or batches, are published at the same time.
 | To share the connections, which is better in most cases | Put the destinations in the same entry |
 | To isolate a destination, so that it doesn't take the channels of the others, nor they take its channels | Give it its own entry, with its own `Pool` and `Timeout` |
 
+**The first messages.** A message waits up to `DefaultWaitTimeout`, 1 second by default, for a channel. If there is no connection yet, that includes opening it. When it takes longer, `PublishAsync` returns `Unavailable` and the connection is still opened, for the next messages. **On Windows, `localhost` takes about 2 seconds** when the broker only listens on IPv4, as in some containers, because IPv6 is tried first: the first messages in our test weren't published. Choose one:  
+* Use `127.0.0.1` instead of `localhost`, which took 0.3 seconds.
+* Open the connections when the application starts, with `"Initialize": true`.
+* Increase `DefaultWaitTimeout`, if it is better to wait than to get `Unavailable`.
+
 **Replacing.** A channel isn't used again after a message that wasn't confirmed, because of the `Timeout`, a cancellation or an error. It is closed, and a new one takes its place. So with many timeouts, the first messages after them are slower.  
 
 **Growing.** A message uses an available channel. If there is none, a channel is created in a connection that has room for it. Another connection is only opened when all of them are full.  
+
+**Losing a connection** affects all the messages that were being published in it, up to `MaxChannels`. With `"MaxChannels": 1` each connection publishes one message at a time, as before version 3. In our test, 100 simultaneous requests with 2 connections published 160 messages per second that way, 836 with 10 channels and 2413 with 50.  
 
 **Balancing.** Both are chosen from the open connection with fewer channels in use, rotating among equals. A connection that is down is the last choice. To balance from the first message, open the connections when the application starts, with `"Initialize": true`. Otherwise they are only opened when the others are full.  
 
@@ -238,7 +245,7 @@ See how to resume a batch, or skip the message that failed, in [FastCSharp.Publi
 When a message is larger than the broker accepts, or the exchange was deleted, RabbitMQ closes the channel and doesn't tell because of which message. So in `Fast` mode all the ones that were waiting for the confirmation are `Unconfirmed`, and `Error`, of the batch, tells why. Publish them with `OneByOne` to find which one it is, knowing that some may be duplicated.  
 
 ### PublishAsync
-Send an IEnumerable of messages and they will be published in a single batch, in order. The publisher doesn't wait for the confirmation of each message before sending the next one, up to 1000 unconfirmed, so it is much faster than publishing one by one.  
+Send an IEnumerable of messages and they will be published in a single batch, in order, which [isn't necessarily the order in which they are processed](https://github.com/preira/FastCSharp/blob/main/RabbitSubscriber.sln/RabbitSubscriber/README.md#concurrency-and-prefetchcount). The publisher doesn't wait for the confirmation of each message before sending the next one, up to 1000 unconfirmed, so it is much faster than publishing one by one.  
 
 * It returns `Published` when the broker has confirmed all the messages, or if there are none.
 * If it returns `Unconfirmed`, or throws, **some may have been published**. Publishing the batch again duplicates them, so consumers must be able to handle duplicates.
@@ -246,6 +253,8 @@ Send an IEnumerable of messages and they will be published in a single batch, in
 * All the messages are serialized before sending the first one, so the whole batch is in memory.
 
 ## Migrating to 3.0
+**RabbitMQ 4.3 or later is required.**  
+
 ### From exchanges to destinations
 `ForExchange`, `ForRouting` and `ForQueue`, and `Exchanges` in the configuration, are obsolete. **They still work**, and may be used together with the new ones, even with the same key, so you can migrate one destination at a time. Give a name to each combination that your code uses:  
 
@@ -271,7 +280,7 @@ Send an IEnumerable of messages and they will be published in a single batch, in
 * Publishing with `ForQueue` throws a `PermanentFailureException` when the message doesn't reach any queue, instead of returning `true`.
 * Connections are shared: `MaxSize` is still the number of connections, but each one now publishes up to `MaxChannels` messages at the same time. See [Connections and channels](#connections-and-channels).
 * `IRabbitConnectionPool` lends channels, with `GetChannelAsync`, instead of connections. `IRabbitConnection` was removed, and so was `NextPublishSeqNoAsync`, since `BasicPublishAsync` waits for the confirmation. The statistics are of the channels.
-* The default `DefaultWaitTimeout` of the connection pool is now 1 second, instead of 100 ms.
+* The default `DefaultWaitTimeout` of the connection pool is now 1 second, instead of 100 ms. See [the first messages](#connections-and-channels).
 * The section `RabbitPublisherConfig` was replaced with `RabbitConfig`. Move the hosts and credentials to `Connections`, and the exchanges (now `Destinations`), `Timeout` and `Pool` to `Publishers`.
 * `AddRabbitPublisher<T>(file)` was removed. Add the file to the configuration of your host: `builder.Configuration.AddJsonFile(file)`.
 * Messages are published as persistent.

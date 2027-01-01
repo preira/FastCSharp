@@ -1,6 +1,8 @@
 # FastCSharp's RabbitMQ Subscriber  
 RabbitSubscriber provides a simple approach for subscribing to a RabbitMQ queue.  
-It is a wrapper around the [RabbitMQ.Client](https://www.nuget.org/packages/RabbitMQ.Client/) library.
+It is a wrapper around the [RabbitMQ.Client](https://www.nuget.org/packages/RabbitMQ.Client/) library.  
+
+**Requires RabbitMQ 4.3 or later**, and [quorum queues](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#topology).  
 
 ## Usage  
 Create a new worker project.
@@ -77,21 +79,30 @@ See [FastCSharp.RabbitCommon](https://github.com/preira/FastCSharp/blob/main/Rab
 | The callback throws a `ResourceUnavailableException`, including `CircuitException` and `OpenCircuitException` | The message returns to the queue **without** counting towards its delivery limit, and the subscriber stops consuming for the time in its `RetryAfter`, if it is set, as in an `OpenCircuitException` |
 | The message can't be read, or the callback throws `InvalidMessageException` or `UnauthorizedAccessException` | The message is rejected for good. **.NET also throws `UnauthorizedAccessException` when a file can't be accessed**: catch it there, or the message is lost |
 | The callback succeeds but the message can't be acknowledged, e.g. because the channel was closed | The message is delivered again. A warning tells it |
-| The connection is lost | It is recovered automatically and the subscriber keeps consuming, unless it was unsubscribed |
+| The connection is lost | It is recovered automatically and the subscriber keeps consuming, unless it was unsubscribed. **With `"AutomaticRecoveryEnabled": false` it stops consuming**, and is `Unhealthy`, until your application calls `ResetAsync`. See [Connection loss](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#connection-loss) |
 | Only the channel is closed, or the queue is deleted | It tries again every 5 seconds, as when starting, unless it was unsubscribed. The health is unhealthy meanwhile |
-| The subscriber is disposed, or the application stops, while the callback is running | It waits for it up to 5 seconds. If the callback is cancelled by its `CancellationToken`, the message returns to the queue **without** counting towards its delivery limit. If it doesn't end in time, the message is delivered again, and counts |
+| The subscriber is disposed, or the application stops, while the callback is running | It waits for it up to 5 seconds. If the callback is cancelled by its `CancellationToken`, the message returns to the queue **without** counting towards its delivery limit. If it doesn't end in time, the message is delivered again, and counts. See [Stopping](#stopping) |
 
 Except when there is a `RetryAfter`, the subscriber doesn't limit the attempts nor waits between them: that is up to the queue. **Set a delivery limit and a dead letter exchange**, as described in [Topology](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#topology).  
 
 **Without a circuit breaker, even a short failure exhausts that limit.** The failed messages are delivered again at once, so 20 attempts take a fraction of a second. In our test, with the database down for half a second, the 5 messages in the queue were all given up on and, without a dead letter exchange, lost. To avoid it, choose one or more:  
-* **Make the broker wait between attempts**, with `delayed-retry-type` in the queue, since RabbitMQ 4.3. In our test, with the resource down for 5 seconds and a wait that grows from 500 ms, the 5 were processed after 25 attempts in all. Only the messages that failed wait.
+* **Make the broker wait between attempts**, with `delayed-retry-type` in the queue. In our test, with the resource down for 5 seconds and a wait that grows from 500 ms, the 5 were processed after 25 attempts in all. Only the messages that failed wait.
 * Use a [circuit breaker](#adding-a-circuit-breaker), which stops all the messages meanwhile.
-* Throw a `ResourceUnavailableException` when the resource is to blame, which doesn't count since RabbitMQ 4.3.
+* Throw a `ResourceUnavailableException` when the resource is to blame, which doesn't count.
 
 A warning is logged every 5 times that a message is delivered again. To change it set `RedeliveriesPerWarning` in the queue to a number lower than its delivery limit, or to 0 to disable it.  
 
+## Stopping
+**Use the `CancellationToken` that the callback receives**, so that the application stops at once. It is cancelled when the subscriber is disposed:  
+```csharp
+await subscriber.RegisterAsync(async (order, token) => { await client.SendAsync(order, token); return true; }, stoppingToken);
+```
+A callback that ignores it is given 5 seconds to end. **The container disposes the subscribers one after another, so those times add up**: 4 busy subscribers took 20 seconds in our test, and less than 1 when the callback used the token. Take it into account in the time that your host gives the application to stop, such as `terminationGracePeriodSeconds` in Kubernetes, 30 seconds by default.  
+
 ## Concurrency and `PrefetchCount`
-**Each subscriber processes one message at a time**, in the order in which they are delivered. To process more at the same time, run more subscribers of the same queue, such as more instances of the application. The order between them isn't guaranteed.  
+**Each subscriber processes one message at a time.** To process more at the same time, run more subscribers of the same queue, such as more instances of the application.  
+
+**The order of the messages isn't guaranteed.** It changes when a message fails and is delivered again, when the subscriber is paused, when the connection is lost, or with several subscribers. If your application needs an order, it has to ensure it, e.g. with a version or a sequence number in the message, to ignore or postpone the ones out of order.  
 
 `PrefetchCount` isn't the number of messages that are processed at the same time. It is how many the broker delivers in advance, so that the next one is already there when the previous one ends. **It is required**, because the right value depends on how long your callback takes and how far the broker is. Without it the application doesn't start.  
 
@@ -199,7 +210,7 @@ var onMessage = circuit.WrapAsync<bool, Order?>(async (order) =>
 * A timeout of your own, or of `HttpClient`, counts towards the limit like any other exception, since the message may be the cause.
 * Don't return `false` when the resource is to blame. It counts towards the limit, and the circuit breaker takes it as a success, so the circuit doesn't open and the message is delivered again at once. When the limit is exceeded, the message goes to the dead letter exchange or, if there is none, is lost.
 * While the circuit is open the messages aren't processed, so they never count.
-* This needs RabbitMQ 4.3 or later. See [What counts towards the delivery limit](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#what-counts-towards-the-delivery-limit).
+* See [What counts towards the delivery limit](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#what-counts-towards-the-delivery-limit).
 
 ### Breaking down subscriber flux control 
 
@@ -264,13 +275,15 @@ Call `RegisterAsync` in the `ExecuteAsync` of a `BackgroundService`, as above, a
 Don't restart the application because the subscriber is `Unhealthy`. See [Using it in a monitoring system](https://github.com/preira/FastCSharp/blob/main/Observability.sln/Observability/README.md#using-it-in-a-monitoring-system).  
 
 ## Migrating to 4.0
-### What counts towards the delivery limit
-**Check this if you count on the dead letter queue to notice problems.** What changes depends on the version of RabbitMQ, which changed `basic.nack` in 4.3:  
+**RabbitMQ 4.3 or later is required.** Update both at about the same time: with the previous versions of this library and RabbitMQ 4.3, a message that always fails never reaches the delivery limit, and is delivered forever.  
 
-| What the callback does | Before, RabbitMQ up to 4.2 | Before, RabbitMQ 4.3 or later | Now, RabbitMQ up to 4.2 | Now, RabbitMQ 4.3 or later |
-|---|---|---|---|---|
-| Throws a `CircuitException` or an `OpenCircuitException` | Counts | Doesn't count | Counts | **Doesn't count** |
-| Fails in any other way | Counts | Doesn't count | Counts | Counts |
+### What counts towards the delivery limit
+**Check this if you count on the dead letter queue to notice problems.** What changes depends on the version of RabbitMQ that you had, since 4.3 changed `basic.nack`:  
+
+| What the callback does | Before, RabbitMQ up to 4.2 | Before, RabbitMQ 4.3 or later | Now |
+|---|---|---|---|
+| Throws a `CircuitException` or an `OpenCircuitException` | Counts | Doesn't count | **Doesn't count** |
+| Fails in any other way | Counts | Doesn't count | Counts |
 
 So, when you update the library and RabbitMQ, the messages that fail with a `CircuitException` **no longer get to the dead letter queue**. To keep it, throw another exception. See [Choosing the exception](#choosing-the-exception).  
 
@@ -352,10 +365,10 @@ await subscriber.RegisterAsync(ProcessAsync);
 * The health is `Degraded` while the subscriber waits for a resource.
 * **`PrefetchCount` is required.** Set it to 0 to keep the previous behaviour when it was missing. See [how to choose it](#concurrency-and-prefetchcount).
 * The subscriber also recovers when only the channel is closed, or the queue is deleted and created again.
-* Disposing a subscriber waits up to 5 seconds for the message that is being processed, and acknowledges it. Before, it was delivered again.
+* Disposing a subscriber waits up to 5 seconds for the message that is being processed, and acknowledges it. Before, it was delivered again. See [Stopping](#stopping).
 * While a circuit is open, the subscriber stops consuming by itself, instead of receiving the same message over and over. **The events of the circuit breaker are still there**, and those that pause the subscriber still work. If you choose to stop pausing it with them, check first that the callback doesn't catch the `OpenCircuitException`, such as in `catch (Exception) { return false; }`: the messages would exceed the delivery limit in seconds, and go to the dead letter exchange or, if there is none, be lost.
 * An `InvalidMessageException` rejects the message for good.
-* Pausing stops at once: the messages that were delivered in advance return to the queue, instead of being processed.
+* Pausing stops at once: the messages that were delivered in advance return to the queue, instead of being processed. They may be delivered in another order.
 * Subscribers are only available through dependency injection and there is no factory. See [From the factory to dependency injection](#from-the-factory-to-dependency-injection).
 * The section `RabbitSubscriberConfig` was replaced with `RabbitConfig`. Move the hosts and credentials to `Connections`, `VirtualHost` to `VHost` in `Subscribers`, and the queues to `Subscribers`.
 * `ChannelMax` was being ignored when set in the configuration and is now applied.

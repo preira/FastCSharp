@@ -6,12 +6,12 @@ CircuitBreaker, Publisher, Subscriber and RabbitSubscriber 4.0.0. Pool, RabbitCo
 
 ### The code still compiles, but the behaviour is different
 **[FastCSharp.RabbitSubscriber](RabbitSubscriber.sln/RabbitSubscriber/README.md#migrating-to-40)**
-* **With RabbitMQ 4.3 or later, a message that fails with a `CircuitException` doesn't count towards the delivery limit, and never gets to the dead letter queue.** If you notice problems there, see [what to do](RabbitSubscriber.sln/RabbitSubscriber/README.md#choosing-the-exception). The other failures count, even with RabbitMQ 4.3, which stopped counting them with the previous versions.
-* **So, with RabbitMQ 4.3 or later, a resource that is down for half a second may be enough to give up on a message**, which is lost if there is no dead letter exchange. See [how to avoid it](RabbitSubscriber.sln/RabbitSubscriber/README.md#failures).
+* **A message that fails with a `CircuitException` doesn't count towards the delivery limit, and never gets to the dead letter queue.** If you notice problems there, see [what to do](RabbitSubscriber.sln/RabbitSubscriber/README.md#choosing-the-exception). The other failures count, which RabbitMQ 4.3 had stopped doing with the previous versions.
+* **So a resource that is down for half a second may be enough to give up on a message**, which is lost if there is no dead letter exchange. See [how to avoid it](RabbitSubscriber.sln/RabbitSubscriber/README.md#failures).
 * While a circuit breaker is open, the subscriber stops consuming by itself, unless the callback catches the `OpenCircuitException`. The events of the circuit breaker are still there, and may still pause it.
 * A closed channel, or a queue that is deleted and created again, no longer stops the subscriber for good.
-* Pausing returns to the queue the messages that were delivered in advance, instead of processing them.
-* Disposing waits up to 5 seconds for the message that is being processed.
+* Pausing returns to the queue the messages that were delivered in advance, instead of processing them. They may be delivered in another order, which [isn't guaranteed](RabbitSubscriber.sln/RabbitSubscriber/README.md#concurrency-and-prefetchcount).
+* Disposing waits up to 5 seconds for the message that is being processed. With several subscribers [the times add up](RabbitSubscriber.sln/RabbitSubscriber/README.md#stopping).
 * The health report has another name, such as `RabbitSubscriber<Order> [ORDERS_Q]`, and is `Degraded` while the subscriber waits for a resource.
 * `NetworkRecoveryInterval` is 5 seconds by default, instead of 10.
 
@@ -39,6 +39,7 @@ CircuitBreaker, Publisher, Subscriber and RabbitSubscriber 4.0.0. Pool, RabbitCo
 * The requests are served by order of arrival.
 
 ### The code must change
+* **RabbitMQ 4.3 or later is required.** Update it and the library [at about the same time](RabbitSubscriber.sln/RabbitSubscriber/README.md#migrating-to-40).
 * .NET 10 is required, and only quorum queues are supported.
 * Publishers, subscribers and circuit breakers are only available through dependency injection. See [how to replace the factory of the subscribers](RabbitSubscriber.sln/RabbitSubscriber/README.md#from-the-factory-to-dependency-injection).
 * `RabbitPublisherConfig` and `RabbitSubscriberConfig` were replaced with `RabbitConfig`. The keys of the queues, and of the destinations, must be unique among all the virtual hosts.
