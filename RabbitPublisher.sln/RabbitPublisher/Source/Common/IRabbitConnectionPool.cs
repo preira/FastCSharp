@@ -16,7 +16,9 @@ public interface IRabbitConnectionPool : IDisposable, IAsyncDisposable, IHealthR
     /// <param name="owner">Who will use the channel, usually <c>this</c>. No other object can, but several tasks of the same owner are not told apart.</param>
     /// <param name="exchangeName">The name of the exchange.</param>
     /// <param name="queue">The name of the queue, which must exist, if the destination is a queue.</param>
-    /// <param name="routingKey">The routing key, if the destination has one.</param>
+    /// <param name="routingKey">
+    /// Only used by the obsolete BasicPublishAsync, without a routing key. Will no longer be supported in the next major version, 4.0: give it when publishing.
+    /// </param>
     /// <param name="cancellationToken">Gives up waiting.</param>
     /// <exception cref="OperationCanceledException">It was cancelled.</exception>
     /// <exception cref="TimeoutException">There was no channel available within the timeout of the pool.</exception>

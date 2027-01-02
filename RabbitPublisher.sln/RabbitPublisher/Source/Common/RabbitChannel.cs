@@ -14,17 +14,24 @@ namespace FastCSharp.RabbitPublisher.Common;
 public interface IRabbitChannel : IAsyncDisposable
 {
     /// <summary>
-    /// Publishes a message to the exchange.
-    /// You need to pass the this reference as the owner of the channel. 
-    /// the remaining parameters are the same as the ones in the RabbitMQ.Client.IChannel.BasicPublish method.
+    /// Publishes a message to the exchange, with this routing key. Ends when the broker confirms it.
     /// </summary>
-    /// <param name="owner"></param>
-    /// <param name="body"></param>
-    /// <param name="cancellationToken"></param>
-    public Task BasicPublishAsync(
-        object owner,
-        byte[] body,
-        CancellationToken cancellationToken = default);
+    /// <param name="owner">Who borrowed the channel.</param>
+    /// <param name="routingKey">The routing key. To publish to a queue, it is the one that the queue is bound with.</param>
+    /// <param name="body">The message.</param>
+    /// <param name="cancellationToken">Stops waiting for the confirmation.</param>
+    /// <exception cref="NotSupportedException">This implementation of the interface was written before this method existed.</exception>
+    public Task BasicPublishAsync(object owner, string routingKey, byte[] body, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException($"{GetType().Name} must implement {nameof(BasicPublishAsync)} with a routing key.");
+
+    /// <summary>
+    /// Publishes a message to the exchange, with the queue or the routing key that were given when the channel was borrowed.
+    /// </summary>
+    /// <param name="owner">Who borrowed the channel.</param>
+    /// <param name="body">The message.</param>
+    /// <param name="cancellationToken">Stops waiting for the confirmation.</param>
+    [Obsolete("Give the routing key: BasicPublishAsync(owner, routingKey, body). This method will no longer be supported in the next major version, 4.0. See the README.")]
+    public Task BasicPublishAsync(object owner, byte[] body, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Set it before returning the channel if a message wasn't confirmed, e.g. because of a timeout, a cancellation or a lost connection. 
@@ -136,10 +143,11 @@ internal sealed class RabbitChannel : Individual<IChannel>, IRabbitChannel
     }
 
     /// <inheritdoc/>
-    public async Task BasicPublishAsync(
-        object owner,
-        byte[] body,
-        CancellationToken cancellationToken = default) 
+    public Task BasicPublishAsync(object owner, byte[] body, CancellationToken cancellationToken = default) => 
+        BasicPublishAsync(owner, routingKey, body, cancellationToken);
+
+    /// <inheritdoc/>
+    public async Task BasicPublishAsync(object owner, string routingKey, byte[] body, CancellationToken cancellationToken = default) 
         => await GetValue(owner).BasicPublishAsync(
             exchangeName, 
             routingKey, 

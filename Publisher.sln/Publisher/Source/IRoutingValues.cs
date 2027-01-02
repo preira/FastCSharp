@@ -24,6 +24,13 @@ public interface IRoutingValues
 }
 
 /// <summary>
+/// A message and the values that decide where it goes, to publish several with PublishWithRoutingAsync.
+/// </summary>
+/// <param name="Routing">The values of this message only.</param>
+/// <param name="Message">The object to publish.</param>
+public sealed record Routed<T>(IRoutingValues Routing, T Message);
+
+/// <summary>
 /// Other ways of using an <see cref="IAsyncPublisher{T}"/>, whatever its implementation is.
 /// </summary>
 public static class AsyncPublisherExtension

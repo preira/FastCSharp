@@ -25,6 +25,8 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     private readonly string? destinationKey;
     // Otherwise the routing key is the one in the configuration, and the key of the destination is enough to find it.
     private readonly bool isRoutingKeyBuilt;
+    // Null if the routing key was already chosen. Otherwise it may have names, whose values come with each message.
+    private readonly RoutingKeyTemplate? template;
     // The one that was injected, which the container disposes.
     private readonly AsyncRabbitPublisher<T>? injected;
     private readonly RabbitExchanges exchanges;
@@ -47,7 +49,7 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         this.handlers = [.. handlers ?? [], .. handlerList ?? []];
     }
 
-    private AsyncRabbitPublisher(AsyncRabbitPublisher<T> source, RabbitExchange exchange, string? queue = null, string? routingKey = null, string? destinationKey = null, bool isRoutingKeyBuilt = false)
+    private AsyncRabbitPublisher(AsyncRabbitPublisher<T> source, RabbitExchange exchange, string? queue = null, string? routingKey = null, string? destinationKey = null, bool isRoutingKeyBuilt = false, RoutingKeyTemplate? template = null)
     {
         injected = source.injected ?? source;
         exchanges = source.exchanges;
@@ -58,10 +60,15 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         this.routingKey = routingKey;
         this.destinationKey = destinationKey;
         this.isRoutingKeyBuilt = isRoutingKeyBuilt;
+        this.template = template;
     }
 
     /// <inheritdoc/>
-    public IAsyncPublisher<T> To(string destination) => To(destination, []);
+    public IAsyncPublisher<T> To(string destination)
+    {
+        var chosen = exchanges.GetDestination(destination);
+        return new AsyncRabbitPublisher<T>(this, chosen.Exchange, chosen.Queue, destinationKey: destination, template: chosen.RoutingKey);
+    }
 
     /// <inheritdoc/>
     /// <remarks>
@@ -104,8 +111,23 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     public async Task<PublishResult> PublishAsync(T? message, CancellationToken cancellationToken = default)
     {
         var destination = Destination();
+        var key = RoutingKey();
         cancellationToken.ThrowIfCancellationRequested();
-        return await SendAsync(destination, [await SerializeAsync(message)], cancellationToken);
+        return await SendAsync(destination, [new(key, await SerializeAsync(message))], cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The values replace the names in braces of the RoutingKey in the configuration, such as order.{country}.
+    /// </remarks>
+    public async Task<PublishResult> PublishWithRoutingAsync(IRoutingValues routing, T? message, CancellationToken cancellationToken = default)
+    {
+        var destination = Destination();
+        var names = Template();
+        ArgumentNullException.ThrowIfNull(routing);
+        var key = RoutingKey(names, routing);
+        cancellationToken.ThrowIfCancellationRequested();
+        return await SendAsync(destination, [new(key, await SerializeAsync(message))], cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -116,24 +138,66 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     public async Task<PublishResult> PublishAsync(IEnumerable<T> messages, CancellationToken cancellationToken = default)
     {
         var destination = Destination();
+        var key = RoutingKey();
         ArgumentNullException.ThrowIfNull(messages);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var bodies = await SerializeAsync(messages);
-        return bodies.Count == 0 ? new(PublishStatus.Published) : await SendAsync(destination, bodies, cancellationToken);
+        var outgoing = await SerializeAsync(messages.Select(message => (key, message)));
+        return outgoing.Count == 0 ? new(PublishStatus.Published) : await SendAsync(destination, outgoing, cancellationToken);
     }
 
     /// <inheritdoc/>
     public async Task<BatchResult<T>> PublishBatchAsync(IEnumerable<T> messages, BatchMode mode = BatchMode.Fast, CancellationToken cancellationToken = default)
     {
         var destination = Destination();
+        var key = RoutingKey();
+        var originals = Check(messages, mode, cancellationToken);
+        return await SendBatchAsync(destination, originals, await SerializeAsync(originals.Select(message => (key, message))), mode, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// All the messages use the same channel, whatever their routing keys are.
+    /// </remarks>
+    public async Task<BatchResult<Routed<T>>> PublishWithRoutingAsync(IEnumerable<Routed<T>> messages, BatchMode mode = BatchMode.Fast, CancellationToken cancellationToken = default)
+    {
+        var destination = Destination();
+        var names = Template();
+        var originals = Check(messages, mode, cancellationToken);
+        var outgoing = await SerializeAsync(originals.Select((routed, i) => (RoutingKey(names, routed, i), routed.Message)).ToList());
+        return await SendBatchAsync(destination, originals, outgoing, mode, cancellationToken);
+    }
+
+    private static List<M> Check<M>(IEnumerable<M> messages, BatchMode mode, CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(messages);
         if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown mode.");
         cancellationToken.ThrowIfCancellationRequested();
+        return [.. messages];
+    }
 
-        var originals = messages.ToList();
-        var bodies = await SerializeAsync(originals);
-        if (bodies.Count == 0) return new([]);
+    private string RoutingKey(RoutingKeyTemplate names, IRoutingValues? routing)
+    {
+        var key = names.Build(routing?.Values ?? throw new ArgumentException("It has no routing values."));
+        return queue ?? key ?? "";
+    }
+
+    private string RoutingKey(RoutingKeyTemplate names, Routed<T>? routed, int index)
+    {
+        try
+        {
+            return RoutingKey(names, routed?.Routing);
+        }
+        catch (ArgumentException e)
+        {
+            throw new ArgumentException($"Nothing was published, because of the message with the index {index}. {e.Message}", e);
+        }
+    }
+
+    private async Task<BatchResult<M>> SendBatchAsync<M>(
+        RabbitExchange destination, List<M> originals, List<Outgoing> outgoing, BatchMode mode, CancellationToken cancellationToken)
+    {
+        if (outgoing.Count == 0) return new([]);
 
         IRabbitChannel channel;
         try
@@ -147,7 +211,7 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         }
 
         PublishResult[] results;
-        await using (channel) results = await SendAsync(channel, destination, bodies, mode == BatchMode.OneByOne ? 1 : MaxUnconfirmed, cancellationToken);
+        await using (channel) results = await SendAsync(channel, destination, outgoing, mode == BatchMode.OneByOne ? 1 : MaxUnconfirmed, cancellationToken);
 
         for (var i = 0; i < results.Length; i++)
         {
@@ -158,7 +222,7 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         return BatchResult(originals, results, results.FirstOrDefault(r => r.Error != null).Error, destination);
     }
 
-    private BatchResult<T> BatchResult(List<T> messages, PublishResult[] results, Exception? error, RabbitExchange destination)
+    private BatchResult<M> BatchResult<M>(List<M> messages, PublishResult[] results, Exception? error, RabbitExchange destination)
     {
         // It isn't thrown, as when publishing without the result of each message, because that information would be lost.
         if (error is not (null or PermanentFailureException)) error = Permanent(error, destination) ?? error;
@@ -167,14 +231,28 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
             logger.LogError(error, "[ERROR PUBLISHING] {Published} of {Count} messages published, {Target}. {Exception}: {Message}", 
                 results.Count(r => r), results.Length, Target(destination), error.GetType().FullName, error.Message);
         }
-        return new([.. messages.Select((message, i) => new MessageResult<T>(i, message, results[i].Status, results[i].Error))], error);
+        return new([.. messages.Select((message, i) => new MessageResult<M>(i, message, results[i].Status, results[i].Error))], error);
     }
+
+    /// <summary>
+    /// A message ready to be sent.
+    /// </summary>
+    private readonly record struct Outgoing(string RoutingKey, byte[] Body);
 
     private RabbitExchange Destination()
     {
         ObjectDisposedException.ThrowIf(disposed || injected?.disposed == true, this);
         return Exchange;
     }
+
+    /// <summary>
+    /// The one of all the messages that have no values of their own. To publish to a queue, it is its name.
+    /// </summary>
+    /// <exception cref="ArgumentException">It has names, and no values were given.</exception>
+    private string RoutingKey() => queue ?? routingKey ?? template?.Build([]) ?? "";
+
+    private RoutingKeyTemplate Template() => template ?? throw new InvalidOperationException(
+        $"The destination already has a routing key. To give values with each message, choose it with {nameof(To)}, without values.");
 
     private async Task<byte[]> SerializeAsync(T? message)
     {
@@ -186,17 +264,17 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     /// <summary>
     /// All are serialized before publishing the first one, so that an invalid message does not leave the batch half way.
     /// </summary>
-    private async Task<List<byte[]>> SerializeAsync(IEnumerable<T> messages)
+    private async Task<List<Outgoing>> SerializeAsync(IEnumerable<(string RoutingKey, T Message)> messages)
     {
-        var bodies = new List<byte[]>();
-        foreach (var message in messages) bodies.Add(await SerializeAsync(message));
-        return bodies;
+        var outgoing = new List<Outgoing>();
+        foreach (var (key, message) in messages) outgoing.Add(new(key, await SerializeAsync(message)));
+        return outgoing;
     }
 
     private Task<IRabbitChannel> GetChannelAsync(RabbitExchange destination, CancellationToken cancellationToken) =>
-        destination.Pool.GetChannelAsync(this, destination.Config.Name!, queue, routingKey, cancellationToken);
+        destination.Pool.GetChannelAsync(this, destination.Config.Name!, queue, cancellationToken: cancellationToken);
 
-    private async Task<PublishResult> SendAsync(RabbitExchange destination, List<byte[]> bodies, CancellationToken cancellationToken)
+    private async Task<PublishResult> SendAsync(RabbitExchange destination, List<Outgoing> outgoing, CancellationToken cancellationToken)
     {
         IRabbitChannel channel;
         try
@@ -210,7 +288,7 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         }
 
         PublishResult[] results;
-        await using (channel) results = await SendAsync(channel, destination, bodies, MaxUnconfirmed, cancellationToken);
+        await using (channel) results = await SendAsync(channel, destination, outgoing, MaxUnconfirmed, cancellationToken);
 
         var error = results.FirstOrDefault(r => r.Error != null).Error;
         if (error == null) return new(PublishStatus.Published);
@@ -224,20 +302,20 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     /// Sends the messages, in order, with up to a maximum waiting for the broker to confirm them. Stops when it notices that one failed.
     /// </summary>
     /// <returns>The result of each one. The ones that weren't sent have no error.</returns>
-    private async Task<PublishResult[]> SendAsync(IRabbitChannel channel, RabbitExchange destination, List<byte[]> bodies, int maxUnconfirmed, CancellationToken cancellationToken)
+    private async Task<PublishResult[]> SendAsync(IRabbitChannel channel, RabbitExchange destination, List<Outgoing> outgoing, int maxUnconfirmed, CancellationToken cancellationToken)
     {
         // By default they weren't sent.
-        var results = new PublishResult[bodies.Count];
+        var results = new PublishResult[outgoing.Count];
         var answered = 0;
         // Each task ends when the broker confirms its message.
         var unconfirmed = new Queue<Task>();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
-        foreach (var body in bodies)
+        foreach (var (key, body) in outgoing)
         {
             if (unconfirmed.Count == maxUnconfirmed && !await IsOldestConfirmedAsync()) break;
             timeout.CancelAfter(destination.Timeout);
-            unconfirmed.Enqueue(channel.BasicPublishAsync(this, body, timeout.Token));
+            unconfirmed.Enqueue(channel.BasicPublishAsync(this, key, body, timeout.Token));
         }
         // Even if one failed, none may still be using the channel when it is returned.
         while (unconfirmed.Count > 0) await IsOldestConfirmedAsync();

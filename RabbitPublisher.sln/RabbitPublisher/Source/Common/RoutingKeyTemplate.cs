@@ -52,7 +52,7 @@ internal sealed partial class RoutingKeyTemplate
         List<string> errors = [];
         foreach (var name in names)
         {
-            if (!values.TryGetValue(name, out var value)) errors.Add($"'{name}' is missing: give its value to {nameof(IAsyncPublisher<object>.To)}.");
+            if (!values.TryGetValue(name, out var value)) errors.Add($"'{name}' is missing: give its value to {nameof(IAsyncPublisher<object>.To)}, or publish with {nameof(IAsyncPublisher<object>.PublishWithRoutingAsync)}.");
             else if (Problem(value) is { } problem) errors.Add($"The value of '{name}'{problem}");
         }
 

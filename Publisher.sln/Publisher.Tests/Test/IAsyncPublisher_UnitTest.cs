@@ -23,11 +23,20 @@ public class IAsyncPublisher_UnitTest
     }
 
     [Fact]
-    public void AnImplementationThatDoesNotSupportValuesSaysSo()
+    public async Task AnImplementationThatDoesNotSupportValuesSaysSo()
     {
         IAsyncPublisher<string> publisher = new Old();
         Assert.Contains("Old doesn't support", Assert.Throws<NotSupportedException>(() => publisher.To("X", new() { ["a"] = "b" })).Message);
         Assert.Throws<NotSupportedException>(() => publisher.To("X", new Route(1)));
+        Assert.Contains("Old doesn't support", (await Assert.ThrowsAsync<NotSupportedException>(() => publisher.PublishWithRoutingAsync(new Route(1), "a"))).Message);
+        Assert.Contains("Old doesn't support", (await Assert.ThrowsAsync<NotSupportedException>(() => publisher.PublishWithRoutingAsync([new(new Route(1), "a")]))).Message);
+    }
+
+    [Fact]
+    public void AResultWithRoutingIsWrittenInJson()
+    {
+        var result = new BatchResult<Routed<string>>([new(0, new(new Route(7), "a"), PublishStatus.Published)]);
+        Assert.Contains("""{"Routing":{"Values":{"store":"7"}},"Message":"a"}""", System.Text.Json.JsonSerializer.Serialize(result));
     }
 
     private sealed class WithValues : Old, IAsyncPublisher<string>

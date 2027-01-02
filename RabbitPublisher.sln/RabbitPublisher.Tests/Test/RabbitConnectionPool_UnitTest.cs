@@ -389,15 +389,19 @@ public class RabbitConnectionPoolTests
 
         foreach (var (queue, key) in new (string?, string?)[] { ("q", null), (null, "k"), (null, null) })
         {
-            await using var channel = await pool.GetChannelAsync(this, "ex", queue, key);
-            await channel.BasicPublishAsync(this, [1]);
+            // Both ways of giving the routing key, until the next major version.
+            await using (var channel = await pool.GetChannelAsync(this, "ex", queue)) await channel.BasicPublishAsync(this, queue ?? key ?? "", [1]);
+            await using var old = await pool.GetChannelAsync(this, "ex", queue, key);
+#pragma warning disable CS0618
+            await old.BasicPublishAsync(this, [1]);
+#pragma warning restore CS0618
         }
 
-        Assert.Equal([("q", true), ("k", false), ("", false)], published.Select(p => (p.Key, p.Mandatory)));
+        Assert.Equal([("q", true), ("q", true), ("k", false), ("k", false), ("", false), ("", false)], published.Select(p => (p.Key, p.Mandatory)));
         Assert.All(published, p => Assert.True(p.Properties.Persistent));
         Assert.All(published, p => Assert.Equal("application/json", p.Properties.ContentType));
         // The client writes in them.
-        Assert.Equal(3, published.Select(p => p.Properties).Distinct(ReferenceEqualityComparer.Instance).Count());
+        Assert.Equal(6, published.Select(p => p.Properties).Distinct(ReferenceEqualityComparer.Instance).Count());
     }
 
     [Fact]

@@ -4,7 +4,10 @@ Only the changes that may break an application or surprise who operates it. Each
 ## 2027-01-02 (3)
 Publisher 4.2.0 and RabbitPublisher 3.2.0.
 
-Nothing changes in the existing code. The values of a routing key may be given with [a type of the application](Publisher.sln/Publisher/README.md#destinations-with-values), which implements `IRoutingValues`, instead of a dictionary.
+* The values of a routing key may be given with [a type of the application](Publisher.sln/Publisher/README.md#destinations-with-values), which implements `IRoutingValues`, instead of a dictionary.
+* `PublishWithRoutingAsync` is new: [each message has its own values](Publisher.sln/Publisher/README.md#values-with-each-message), and so its own routing key, even in the same batch.
+* **`To`, without values, no longer throws when the `RoutingKey` has names in braces**, because they may come with each message. `PublishAsync` does.
+* If you borrow channels yourself, `BasicPublishAsync` without a routing key is obsolete, as the `routingKey` of `GetChannelAsync` is. **They will no longer be supported in RabbitPublisher 4.0.** See [what to change](RabbitPublisher.sln/RabbitPublisher/README.md#migrating-to-32).
 
 ## 2027-01-02 (2)
 Publisher 4.1.0 and RabbitPublisher 3.1.0.
