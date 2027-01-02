@@ -3,7 +3,7 @@
   <PropertyGroup>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <PackageId>FastCSharp.RabbitPublisher</PackageId>
-    <version>3.1.0</version>
+    <version>3.2.0</version>
 
     <AssemblyName>FastCSharp.RabbitPublisher</AssemblyName>
 

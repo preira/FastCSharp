@@ -57,8 +57,40 @@ public interface IAsyncPublisher<T>: IDisposable, IHealthReporter
     Task<BatchResult<T>> PublishBatchAsync(IEnumerable<T> messages, BatchMode mode = BatchMode.Fast, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Publishes a message with its routing values, such as the store of an order. Choose the destination with To, without values.
+    /// To publish several messages with the same values, give them to To instead, and use PublishAsync.
+    /// </summary>
+    /// <param name="routing">The values that decide where this message goes.</param>
+    /// <param name="message">The object to publish.</param>
+    /// <param name="cancellationToken">Stops waiting. If the message was already sent, it may have been published.</param>
+    /// <returns>Whether it was published and, if not, why. It is the same as in PublishAsync.</returns>
+    /// <exception cref="ArgumentException">The values aren't valid. The message tells everything that is wrong.</exception>
+    /// <exception cref="InvalidOperationException">No destination was chosen, or the values were already given to To.</exception>
+    /// <exception cref="FastCSharp.Exceptions.PermanentFailureException">Publishing again is useless, e.g. because the destination does not exist.</exception>
+    /// <exception cref="OperationCanceledException">It was cancelled.</exception>
+    /// <exception cref="NotSupportedException">This implementation of the interface doesn't support it.</exception>
+    Task<PublishResult> PublishWithRoutingAsync(IRoutingValues routing, T? message, CancellationToken cancellationToken = default) => 
+        throw new NotSupportedException($"{GetType().Name} doesn't support messages with routing values.");
+
+    /// <summary>
+    /// Publishes a batch in which each message has its own routing values. Choose the destination with To, without values. 
+    /// Otherwise it is the same as PublishBatchAsync, including the order. All the values are checked before sending the first message.
+    /// </summary>
+    /// <param name="messages">The objects to publish, with their values.</param>
+    /// <param name="mode">Whether to wait for the confirmation of each one before sending the next.</param>
+    /// <param name="cancellationToken">Stops the batch. The ones that were sent, but not confirmed, may have been published.</param>
+    /// <returns>What happened to each one. Publish NotPublished, or NotSent, to resume: they have the values.</returns>
+    /// <exception cref="ArgumentException">Some values aren't valid. Nothing was published.</exception>
+    /// <exception cref="InvalidOperationException">No destination was chosen, or the values were already given to To.</exception>
+    /// <exception cref="OperationCanceledException">It was cancelled before any message was sent.</exception>
+    /// <exception cref="NotSupportedException">This implementation of the interface doesn't support it.</exception>
+    Task<BatchResult<Routed<T>>> PublishWithRoutingAsync(IEnumerable<Routed<T>> messages, BatchMode mode = BatchMode.Fast, CancellationToken cancellationToken = default) => 
+        throw new NotSupportedException($"{GetType().Name} doesn't support messages with routing values.");
+
+    /// <summary>
     /// Chooses the destination. What it is depends on the broker, and is only known by the configuration: 
     /// for example, an exchange and a routing key in RabbitMQ. 
+    /// If it depends on values, give them here, for all the messages, or with each one, in PublishWithRoutingAsync.
     /// This publisher doesn't change: publish with the one that is returned, which may be kept and shared.
     /// </summary>
     /// <param name="destination">The key of the destination in the configuration.</param>

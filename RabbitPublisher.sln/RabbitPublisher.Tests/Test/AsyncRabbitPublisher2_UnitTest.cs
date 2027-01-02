@@ -117,7 +117,7 @@ public class AsyncRabbitPublisherTests
     public async Task PublishAsync_SingleMessage_Success()
     {
         var channelMock = new Mock<IRabbitChannel>();
-        channelMock.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+        channelMock.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
         SetChannel(channelMock);
@@ -132,7 +132,7 @@ public class AsyncRabbitPublisherTests
     {
         var channelMock = new Mock<IRabbitChannel>();
         var shutdownEvent = new ShutdownEventArgs(ShutdownInitiator.Application, 404, "Channel not found", "Channel is closed");
-        channelMock.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+        channelMock.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new AlreadyClosedException(shutdownEvent));
 
         SetChannel(channelMock);
@@ -154,7 +154,7 @@ public class AsyncRabbitPublisherTests
     public async Task PublishAsync_Batch_Success()
     {
         var channelMock = new Mock<IRabbitChannel>();
-        channelMock.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+        channelMock.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
         SetChannel(channelMock);
@@ -167,20 +167,22 @@ public class AsyncRabbitPublisherTests
     [Fact]
     public async Task TheDestinationOfAPublisherNeverChanges()
     {
+        string? queue = null;
+        List<(string? Queue, string Key)> used = new();
         var channel = new Mock<IRabbitChannel>();
-        SetChannel(channel);
+        channel.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .Callback((object _, string key, byte[] _, CancellationToken _) => used.Add((queue, key))).Returns(Task.CompletedTask);
         var publisher = new AsyncRabbitPublisher<string>(exchanges, loggerFactory);
         var exchange = publisher.ForExchange("ex");
         var toQueue = exchange.ForQueue("q");
         var toRoute = toQueue.ForRouting("rk");
-        List<(string? Queue, string? Key)> used = new();
         poolMock.Setup(p => p.GetChannelAsync(It.IsAny<object>(), "ex", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .Callback((object _, string _, string? queue, string? key, CancellationToken _) => used.Add((queue, key))).ReturnsAsync(channel.Object);
+            .Callback((object _, string _, string? chosen, string? _, CancellationToken _) => queue = chosen).ReturnsAsync(channel.Object);
 
         foreach (var chosen in new[] { toRoute, toQueue, exchange, toRoute.ForQueue("q"), 
             publisher.To("TO_ROUTE"), toRoute.To("TO_QUEUE"), publisher.To("TO_QUEUE").To("ex") }) Assert.True(await chosen.PublishAsync("msg"));
 
-        Assert.Equal([(null, "rk"), ("q", null), (null, null), ("q", null), (null, "rk"), ("q", null), (null, null)], used);
+        Assert.Equal([(null, "rk"), ("q", "q"), (null, ""), ("q", "q"), (null, "rk"), ("q", "q"), (null, "")], used);
         // Neither the one that was injected.
         await Assert.ThrowsAsync<InvalidOperationException>(() => publisher.PublishAsync("msg"));
         publisher.Dispose();
@@ -238,8 +240,8 @@ public class AsyncRabbitPublisherTests
         List<string> sent = new();
         var confirmed = new TaskCompletionSource();
         var channel = new Mock<IRabbitChannel>();
-        channel.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
-            .Returns((object _, byte[] body, CancellationToken _) => { sent.Add(System.Text.Encoding.UTF8.GetString(body)); return confirmed.Task; });
+        channel.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .Returns((object _, string _, byte[] body, CancellationToken _) => { sent.Add(System.Text.Encoding.UTF8.GetString(body)); return confirmed.Task; });
 
         var result = NewPublisher(channel).PublishAsync(Enumerable.Range(0, 100));
 
@@ -256,7 +258,7 @@ public class AsyncRabbitPublisherTests
         var sent = 0;
         var others = new TaskCompletionSource();
         var channel = new Mock<IRabbitChannel>();
-        channel.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+        channel.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
             .Returns(() => ++sent == 1 ? Task.FromException(new IOException("refused")) : others.Task);
 
         var result = NewPublisher(channel).PublishAsync(Enumerable.Range(0, 5000));
@@ -273,8 +275,8 @@ public class AsyncRabbitPublisherTests
     {
         var sent = 0;
         var channel = new Mock<IRabbitChannel>();
-        channel.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
-            .Returns((object _, byte[] _, CancellationToken token) => publish(++sent, token));
+        channel.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .Returns((object _, string _, byte[] _, CancellationToken token) => publish(++sent, token));
         return channel;
     }
 
@@ -457,8 +459,8 @@ public class AsyncRabbitPublisherTests
     {
         List<string> sent = new();
         var channel = new Mock<IRabbitChannel>();
-        channel.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
-            .Callback((object _, byte[] body, CancellationToken _) => sent.Add(System.Text.Encoding.UTF8.GetString(body))).Returns(Task.CompletedTask);
+        channel.Setup(c => c.BasicPublishAsync(It.IsAny<object>(), It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .Callback((object _, string _, byte[] body, CancellationToken _) => sent.Add(System.Text.Encoding.UTF8.GetString(body))).Returns(Task.CompletedTask);
         SetChannel(channel);
         await new AsyncRabbitPublisher<Unknown>(exchanges, loggerFactory).To("TO_ROUTE").PublishAsync(new Undeclared(1, "x"));
         await new AsyncRabbitPublisher<Known>(exchanges, loggerFactory).To("TO_ROUTE").PublishAsync(new Declared(1, "x"));

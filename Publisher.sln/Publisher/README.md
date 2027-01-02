@@ -66,6 +66,32 @@ await publisher.To("ORDER_EVENTS", new() { ["what"] = "paid", ["country"] = "pt"
 ```
 The values are checked by `To`, which throws an `ArgumentException` that tells everything that is wrong.  
 
+`To` can't know that a value is wrong if it is valid, such as a country that doesn't exist. For that, give it a type of your application, with `IRoutingValues`:  
+```csharp
+public enum Country { Pt, Es }
+
+public record OrderRoute(Country Country, int Store) : IRoutingValues
+{
+    public Dictionary<string, string> Values => new() { ["country"] = Country.ToString().ToLowerInvariant(), ["store"] = $"{Store}" };
+}
+```
+```csharp
+await publisher.To("STORE_ORDERS", new OrderRoute(Country.Pt, 7)).PublishAsync(order, cancellationToken);
+```
+
+#### Values with each message
+`To` with values is for several messages that go to the same place. When each one has its own, choose the destination without values, and use `PublishWithRoutingAsync`:  
+```csharp
+var storeOrders = publisher.To("STORE_ORDERS");
+await storeOrders.PublishWithRoutingAsync(new OrderRoute(Country.Pt, 7), order, cancellationToken);
+```
+It returns the same as `PublishAsync`. To publish many, see [Batches with values](#batches-with-values).  
+
+| The values are in | Publish with | Otherwise |
+|---|---|---|
+| `To` | `PublishAsync`, `PublishBatchAsync` | `PublishWithRoutingAsync` throws an `InvalidOperationException` |
+| Each message | `PublishWithRoutingAsync` | `PublishAsync` and `PublishBatchAsync` throw an `ArgumentException` that tells the names without value |
+
 ## Batches
 `PublishAsync(messages)` is enough if the whole batch may be published again when it fails. To know what happened to each message, use `PublishBatchAsync`:  
 ```csharp
@@ -96,6 +122,26 @@ if (!result)
 * If it is cancelled after sending the first message, it returns what happened to each one. Before that, it throws an `OperationCanceledException`.
 * It still throws, before sending anything, if a message can't be serialized or a handler fails. The handlers run again for the messages that are published again.
 * `Message` is the object that you gave, and not what the handlers returned.
+
+### Batches with values
+When the messages of a batch go to different places, give `PublishWithRoutingAsync` the values of each one:  
+```csharp
+var result = await publisher.To("STORE_ORDERS").PublishWithRoutingAsync(
+[
+    new(new OrderRoute(Country.Pt, 7), order1),
+    new(new OrderRoute(Country.Es, 3), order2)
+]);
+```
+Or from a list: `PublishWithRoutingAsync(orders.Select(order => new Routed<Order>(new OrderRoute(order.Country, order.Store), order)))`.  
+
+It is the same as `PublishBatchAsync`, with the same modes and the same result, and keeps the order:  
+* `Message`, in the result, has the values and the message. So `NotSent` and `NotPublished` may be published as they are.
+* If some values aren't valid, it throws an `ArgumentException` that tells the index of the message, and nothing is published.
+
+## Migrating to 4.2
+* `IRoutingValues` is new, to give the [values of a destination](#destinations-with-values) with a type of the application.
+* `PublishWithRoutingAsync` is new, to give them [with each message](#values-with-each-message).
+* Nothing has to change. Other implementations of the interface still compile, and throw a `NotSupportedException` in the new methods until they implement them.
 
 ## Migrating to 4.1
 * `To` with values is new. Other implementations of the interface still compile, and throw a `NotSupportedException` until they implement it.

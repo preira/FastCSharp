@@ -93,11 +93,13 @@ await publisher.To("ORDER_EVENTS", new() { ["what"] = "paid", ["country"] = "pt"
 ```
 The code gives the values, and the configuration decides where they go in the routing key, here `order.paid.pt`.  
 
-**What is wrong is noticed before publishing.** A wrong template, such as one with a brace without its pair or a repeated name, keeps the application from starting. `To` throws an `ArgumentException` that tells everything to correct, when:  
+**What is wrong is noticed before publishing.** A wrong template, such as one with a brace without its pair or a repeated name, keeps the application from starting. `To`, or `PublishWithRoutingAsync`, throws an `ArgumentException` that tells everything to correct, when:  
 * A name has no value, or there is a value whose name isn't in the template. The letter case matters.
 * A value is empty or has a dot, which would add a word and change who receives the message.
 * A value is `*` or `#`, which are only wildcards in the binding of a queue.
 * The routing key would have more than 255 bytes, the limit of the protocol.
+
+`To("ORDER_EVENTS")`, without values, is for `PublishWithRoutingAsync`, or to report the health. `PublishAsync` throws the same exception, before publishing.  
 
 If the values come from a user, check them before, as any other input.  
 
@@ -107,7 +109,7 @@ If the values come from a user, check them before, as any other input.
 public enum What { Paid, Cancelled }
 public enum Country { Pt, Es }
 
-public record OrderEventKey(What What, Country Country)
+public record OrderRoute(What What, Country Country) : IRoutingValues
 {
     public Dictionary<string, string> Values => new() 
     { 
@@ -116,9 +118,24 @@ public record OrderEventKey(What What, Country Country)
     };
 }
 ```
+```csharp
+await publisher.To("ORDER_EVENTS", new OrderRoute(What.Paid, Country.Pt)).PublishAsync(order);
+```
 * Set an [alternate exchange](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#topology) in the broker, to keep the messages that no queue receives.
 
-All the messages of a batch have the same routing key, so publish a batch for each one. The values aren't sent in the message: if who receives it needs them, make them part of it.  
+When each message has its own values, give them when publishing:  
+```csharp
+var events = publisher.To("ORDER_EVENTS");
+await events.PublishWithRoutingAsync(new OrderRoute(What.Paid, Country.Pt), order);
+await events.PublishWithRoutingAsync(
+[
+    new(new OrderRoute(What.Paid, Country.Pt), order1),
+    new(new OrderRoute(What.Paid, Country.Es), order2)
+]);
+```
+A batch uses a single channel, so many routing keys are about as fast as a single one, and there is no need to group the messages. In a test with 10000 messages and 100 routing keys, publishing a batch for each one was about 2.5 times slower. See [Batches with values](https://github.com/preira/FastCSharp/blob/main/Publisher.sln/Publisher/README.md#batches-with-values).  
+
+The values aren't sent in the message: if who receives it needs them, make them part of it.  
 
 ## Messages
 A message is published as JSON, written by `System.Text.Json` with its default options. **What counts is the type of the publisher, and not the one of the object.** With `IAsyncPublisher<Order>`, publishing an `Express`, which extends `Order`, only sends the properties of `Order`, and nothing tells that the others are missing. To send them, and to get an `Express` back in the subscriber, declare it in the base type:  
@@ -169,7 +186,7 @@ await publisher.PublishAsync(orders);
 ```
 With many simultaneous calls, some may wait longer than the `DefaultWaitTimeout` of the pool, and return `Unavailable`. Use a batch, limit how many run at the same time, or increase the pool.  
 
-You only have to care about channels if you borrow them yourself, with `IRabbitConnectionPool.GetChannelAsync`:  
+You only have to care about channels if you borrow them yourself, with `IRabbitConnectionPool.GetChannelAsync`. Give the routing key when publishing: `await channel.BasicPublishAsync(this, "order.new", body)`.  
 
 | Do | Avoid |
 |---|---|
@@ -294,6 +311,11 @@ Send an IEnumerable of messages and they will be published in a single batch, in
 * If it returns `Unconfirmed`, or throws, **some may have been published**. Publishing the batch again duplicates them, so consumers must be able to handle duplicates.
 * `Timeout` isn't for the whole batch: it is how long to wait without getting any confirmation. So a large batch may take longer, as long as it advances. A single message that takes longer than that to send needs a longer `Timeout`.
 * All the messages are serialized before sending the first one, so the whole batch is in memory.
+
+## Migrating to 3.2
+* The [values of a routing key](#routing-keys-with-values) may be given with a type of the application, which implements `IRoutingValues`, and [each message may have its own](#routing-keys-with-values), with `PublishWithRoutingAsync`.
+* `To`, without values, no longer throws when the `RoutingKey` has names in braces. `PublishAsync` does.
+* If you borrow channels yourself, give the routing key to `BasicPublishAsync(owner, routingKey, body)`. To publish to a queue, give its name. `BasicPublishAsync(owner, body)` is obsolete, as the `routingKey` of `GetChannelAsync` is. **They still work, but will no longer be supported in the next major version, 4.0.** Only the first one gives a warning when compiling.
 
 ## Migrating to 3.1
 * A `RoutingKey` may have [names in braces](#routing-keys-with-values). If yours already had braces, which used to be sent as they are, the application doesn't start, or `To` asks for the value. To keep it, give a value that has the braces.

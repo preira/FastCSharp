@@ -370,6 +370,19 @@ public class Rabbit_IntegrationTest
         }
         await Received(received, 1, 3, 5);
         Assert.Equal(3, received.Count);
+
+        // In the same batch, and so in the same channel.
+        Assert.True(await publisher.To("SALES").PublishWithRoutingAsync(
+            Enumerable.Range(10, 6).Select(id => new Routed<Order>(new What(id % 2 == 0 ? "new" : "old"), new(id)))));
+        Assert.True(await publisher.To("SALES").PublishWithRoutingAsync(new What("old"), new(20)));
+        Assert.True(await publisher.To("SALES").PublishWithRoutingAsync(new What("new"), new(21)));
+        await Received(received, 10, 12, 14, 21);
+        Assert.Equal(7, received.Count);
+    }
+
+    private sealed record What(string Value) : IRoutingValues
+    {
+        public Dictionary<string, string> Values => new() { ["what"] = Value };
     }
 
     [IntegrationFact]
@@ -650,10 +663,10 @@ public class Rabbit_IntegrationTest
         configuration["RabbitConfig:Publishers:0:Pool:MaxChannels"] = "1";
         await using var services = Services(configuration);
         var pool = services.GetRequiredKeyedService<IRabbitConnectionPool>("SALES");
-        await using (var channel = await pool.GetChannelAsync(this, "others.ex", routingKey: "new"))
+        await using (var channel = await pool.GetChannelAsync(this, "others.ex"))
         {
             // Larger than the broker accepts, so it closes the channel. Returned without setting IsStalled.
-            await Assert.ThrowsAnyAsync<OperationInterruptedException>(() => channel.BasicPublishAsync(this, new byte[20_000_000]));
+            await Assert.ThrowsAnyAsync<OperationInterruptedException>(() => channel.BasicPublishAsync(this, "new", new byte[20_000_000]));
         }
         Assert.True(await Publish(services, "SALES", 1));
     }
@@ -1066,7 +1079,8 @@ public class Rabbit_IntegrationTest
         await Broker.Eventually(async () => (await subscriber.ReportHealthStatusAsync()).Status == FastHealthStatus.Degraded, "the subscriber waits for the circuit");
         Assert.Equal(2, Volatile.Read(ref attempts));
         Volatile.Write(ref isWorking, 1);
-        await Broker.Eventually(async () => !circuit.IsOpen && await Broker.MessagesAsync(name) == 0, "the message is processed");
+        // The statistics of the broker are late, and may not have the message yet.
+        await Broker.Eventually(async () => Volatile.Read(ref attempts) >= 3 && !circuit.IsOpen && await Broker.MessagesAsync(name) == 0, "the message is processed");
         Assert.Equal(3, attempts);
     }
 

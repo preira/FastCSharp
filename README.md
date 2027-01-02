@@ -79,7 +79,7 @@ public class OrdersWorker(ISubscriber<Order> subscriber, ILogger<OrdersWorker> l
 ```
 Run it with `dotnet run --urls http://localhost:5000` and visit http://localhost:5000/order/1. The browser shows `Published`, and the console `Received Order { Id = 1 }`. To remove RabbitMQ, run `docker rm -f -v rabbitmq`.  
 
-**Next, see [FastCSharp by example](https://github.com/preira/FastCSharp.TestRabbitImpl)**: 15 small applications that answer one question each, such as how to use several servers, a topic exchange or a circuit breaker, and what happens when something fails.  
+**Next, see [FastCSharp by example](https://github.com/preira/FastCSharp.TestRabbitImpl)**: small applications that answer one question each, such as how to use several servers, a topic exchange or a circuit breaker, and what happens when something fails.  
 
 ## Packages
 ### Messaging
