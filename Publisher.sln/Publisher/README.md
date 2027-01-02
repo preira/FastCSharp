@@ -66,6 +66,19 @@ await publisher.To("ORDER_EVENTS", new() { ["what"] = "paid", ["country"] = "pt"
 ```
 The values are checked by `To`, which throws an `ArgumentException` that tells everything that is wrong.  
 
+`To` can't know that a value is wrong if it is valid, such as a country that doesn't exist. For that, give it a type of your application, with `IRoutingValues`:  
+```csharp
+public enum Country { Pt, Es }
+
+public record OrderRoute(Country Country, int Store) : IRoutingValues
+{
+    public Dictionary<string, string> Values => new() { ["country"] = Country.ToString().ToLowerInvariant(), ["store"] = $"{Store}" };
+}
+```
+```csharp
+await publisher.To("STORE_ORDERS", new OrderRoute(Country.Pt, 7)).PublishAsync(order, cancellationToken);
+```
+
 ## Batches
 `PublishAsync(messages)` is enough if the whole batch may be published again when it fails. To know what happened to each message, use `PublishBatchAsync`:  
 ```csharp
@@ -96,6 +109,9 @@ if (!result)
 * If it is cancelled after sending the first message, it returns what happened to each one. Before that, it throws an `OperationCanceledException`.
 * It still throws, before sending anything, if a message can't be serialized or a handler fails. The handlers run again for the messages that are published again.
 * `Message` is the object that you gave, and not what the handlers returned.
+
+## Migrating to 4.2
+* `IRoutingValues` is new. Nothing has to change.
 
 ## Migrating to 4.1
 * `To` with values is new. Other implementations of the interface still compile, and throw a `NotSupportedException` until they implement it.

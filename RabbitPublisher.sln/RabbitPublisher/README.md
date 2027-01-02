@@ -107,7 +107,7 @@ If the values come from a user, check them before, as any other input.
 public enum What { Paid, Cancelled }
 public enum Country { Pt, Es }
 
-public record OrderEventKey(What What, Country Country)
+public record OrderRoute(What What, Country Country) : IRoutingValues
 {
     public Dictionary<string, string> Values => new() 
     { 
@@ -115,6 +115,9 @@ public record OrderEventKey(What What, Country Country)
         ["country"] = Country.ToString().ToLowerInvariant() 
     };
 }
+```
+```csharp
+await publisher.To("ORDER_EVENTS", new OrderRoute(What.Paid, Country.Pt)).PublishAsync(order);
 ```
 * Set an [alternate exchange](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#topology) in the broker, to keep the messages that no queue receives.
 
@@ -294,6 +297,9 @@ Send an IEnumerable of messages and they will be published in a single batch, in
 * If it returns `Unconfirmed`, or throws, **some may have been published**. Publishing the batch again duplicates them, so consumers must be able to handle duplicates.
 * `Timeout` isn't for the whole batch: it is how long to wait without getting any confirmation. So a large batch may take longer, as long as it advances. A single message that takes longer than that to send needs a longer `Timeout`.
 * All the messages are serialized before sending the first one, so the whole batch is in memory.
+
+## Migrating to 3.2
+* The [values of a routing key](#routing-keys-with-values) may be given with a type of the application, which implements `IRoutingValues`. Nothing has to change.
 
 ## Migrating to 3.1
 * A `RoutingKey` may have [names in braces](#routing-keys-with-values). If yours already had braces, which used to be sent as they are, the application doesn't start, or `To` asks for the value. To keep it, give a value that has the braces.

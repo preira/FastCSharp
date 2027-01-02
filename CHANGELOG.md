@@ -1,6 +1,11 @@
 # Changelog
 Only the changes that may break an application or surprise who operates it. Each README has the whole list, in its section about migrating.
 
+## 2027-01-02 (3)
+Publisher 4.2.0 and RabbitPublisher 3.2.0.
+
+Nothing changes in the existing code. The values of a routing key may be given with [a type of the application](Publisher.sln/Publisher/README.md#destinations-with-values), which implements `IRoutingValues`, instead of a dictionary.
+
 ## 2027-01-02 (2)
 Publisher 4.1.0 and RabbitPublisher 3.1.0.
 

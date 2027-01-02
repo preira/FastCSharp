@@ -94,6 +94,11 @@ public class RoutingKeyTemplateTests
         Assert.Contains("256 bytes", Error("{x}", new() { ["x"] = new('é', 128) }));
     }
 
+    private sealed record Route(string What, string Country) : IRoutingValues
+    {
+        public Dictionary<string, string> Values => new() { ["what"] = What, ["country"] = Country };
+    }
+
     [Fact]
     public async Task EachPublisherKeepsItsValues()
     {
@@ -110,9 +115,11 @@ public class RoutingKeyTemplateTests
         // Changing the dictionary later doesn't change a publisher that may be shared.
         values["country"] = "es";
         var spain = publisher.To("EVENTS", values);
-        foreach (var chosen in new[] { portugal, spain, portugal }) Assert.True(await chosen.PublishAsync(1));
+        var france = publisher.To("EVENTS", new Route("paid", "fr"));
+        foreach (var chosen in new[] { portugal, spain, portugal, france }) Assert.True(await chosen.PublishAsync(1));
 
-        Assert.Equal(["order.paid.pt", "order.paid.es", "order.paid.pt"], keys);
+        Assert.Equal(["order.paid.pt", "order.paid.es", "order.paid.pt", "order.paid.fr"], keys);
+        Assert.Contains("has a dot", Assert.Throws<ArgumentException>(() => publisher.To("EVENTS", new Route("paid.late", "fr"))).Message);
         Assert.Contains("'what' is missing", Assert.Throws<ArgumentException>(() => publisher.To("EVENTS")).Message);
         Assert.Contains("'NOPE'", Assert.Throws<ArgumentException>(() => publisher.To("NOPE", values)).Message);
         Assert.Throws<ArgumentNullException>(() => publisher.To("EVENTS", null!));
