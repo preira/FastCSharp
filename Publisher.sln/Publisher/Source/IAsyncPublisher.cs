@@ -67,6 +67,20 @@ public interface IAsyncPublisher<T>: IDisposable, IHealthReporter
     public IAsyncPublisher<T> To(string destination);
 
     /// <summary>
+    /// Chooses a destination that depends on values that are only known when publishing, such as the country of an order.
+    /// The configuration has their names, and decides what to do with them: for example, a routing key such as order.{country} in RabbitMQ.
+    /// The values are checked now, and not when publishing.
+    /// This publisher doesn't change: publish with the one that is returned, which may be kept and shared.
+    /// </summary>
+    /// <param name="destination">The key of the destination in the configuration.</param>
+    /// <param name="values">The value of each name. It must have all the names, and no others.</param>
+    /// <returns>A publisher for that destination, with those values.</returns>
+    /// <exception cref="ArgumentException">The destination isn't in the configuration, or the values aren't valid. The message tells everything that is wrong.</exception>
+    /// <exception cref="NotSupportedException">This implementation of the interface doesn't support it.</exception>
+    public IAsyncPublisher<T> To(string destination, Dictionary<string, string> values) => 
+        throw new NotSupportedException($"{GetType().Name} doesn't support destinations with values.");
+
+    /// <summary>
     /// Chooses the exchange. This publisher doesn't change: publish with the one that is returned, which may be kept and shared.
     /// </summary>
     /// <param name="exchange">The key of the exchange in the configuration.</param>

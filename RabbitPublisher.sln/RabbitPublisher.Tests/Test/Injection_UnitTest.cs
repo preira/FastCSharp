@@ -83,6 +83,7 @@ public class InjectionTests
     [Theory]
     [InlineData("RabbitConfig:Publishers:0:Connection", "NOPE", "'NOPE'")]
     [InlineData("RabbitConfig:Publishers:1:Pool:StatsLog:Schedule", "0 25 * * *", "'0 25 * * *'")]
+    [InlineData("RabbitConfig:Publishers:1:Destinations:EX_2:RoutingKey", "order.{country", "'EX_2'")]
     public async Task AWrongConfigurationIsNoticedWhenTheHostStarts(string key, string value, string message)
     {
         async Task Start(Dictionary<string, string?> settings)
