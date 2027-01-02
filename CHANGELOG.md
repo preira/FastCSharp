@@ -1,7 +1,7 @@
 # Changelog
 Only the changes that may break an application or surprise who operates it. Each README has the whole list, in its section about migrating.
 
-## Unreleased
+## 2027-01-02 (2)
 Publisher 4.1.0 and RabbitPublisher 3.1.0.
 
 * The `RoutingKey` of a destination may have names in braces, such as `order.{country}`, whose values are given by the code. See [Routing keys with values](RabbitPublisher.sln/RabbitPublisher/README.md#routing-keys-with-values).
