@@ -10,6 +10,7 @@ namespace FastCSharp.Circuit.Breaker;
 /// </summary>
 public class CircuitBreakerConfig
 {
+    /// <summary>The section to read when AddCircuitBreaker isn't given another one.</summary>
     public const string SectionName = "CircuitBreaker";
 
     /// <summary>
@@ -27,7 +28,9 @@ public class CircuitBreakerConfig
     /// By default they don't count, because whoever made the call may have given up, and the resource may be fine.
     /// </summary>
     public bool CountCancellations { get; set; }
+    /// <summary>When to open the circuit.</summary>
     public BreakerStrategyConfig? Strategy { get; set; }
+    /// <summary>How long to wait before testing the resource.</summary>
     public BackoffStrategyConfig? Backoff { get; set; }
 
     /// <summary>
@@ -120,6 +123,7 @@ public class CircuitBreakerConfig
 /// </summary>
 public class BreakerStrategyConfig
 {
+    /// <summary>The Type of the strategy that opens the circuit after a number of consecutive failures.</summary>
     public const string FailureThreshold = "FailureThresholdStrategy";
 
     /// <summary>

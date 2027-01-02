@@ -23,6 +23,7 @@ public enum PublishStatus
 /// <summary>
 /// The result of publishing, which may be used as a <c>bool</c>: <c>if (await publisher.PublishAsync(message))</c>.
 /// </summary>
+/// <param name="Status">What happened.</param>
 /// <param name="Error">What went wrong. Its type depends on the broker that is used.</param>
 public readonly record struct PublishResult(PublishStatus Status, [property: JsonIgnore] Exception? Error = null)
 {
@@ -31,5 +32,6 @@ public readonly record struct PublishResult(PublishStatus Status, [property: Jso
     /// </summary>
     public bool MayHaveBeenPublished => Status == PublishStatus.Unconfirmed;
 
+    /// <summary>Whether it was published.</summary>
     public static implicit operator bool(PublishResult result) => result.Status == PublishStatus.Published;
 }

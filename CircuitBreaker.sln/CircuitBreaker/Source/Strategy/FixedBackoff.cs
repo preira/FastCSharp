@@ -6,6 +6,7 @@ namespace FastCSharp.Circuit.Breaker;
 public class FixedBackoff : IBackoffStrategy
 {
     TimeSpan backoff;
+    /// <inheritdoc/>
     public TimeSpan Duration { get => backoff; private set => backoff = value; }
     
     /// <summary>
@@ -16,5 +17,6 @@ public class FixedBackoff : IBackoffStrategy
     {
         Duration = duration;
     }
+    /// <inheritdoc/>
     public void Reset() { /* no action to perform for fixed backoff */ }
 }

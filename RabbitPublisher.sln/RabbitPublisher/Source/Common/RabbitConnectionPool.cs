@@ -10,6 +10,7 @@ namespace FastCSharp.RabbitPublisher.Common;
 /// <summary>
 /// How to open the connections, and what they are capable of.
 /// </summary>
+/// <param name="ConnectAsync">Opens a connection.</param>
 /// <param name="IsRecoverable">Whether they recover by themselves when they are lost.</param>
 /// <param name="ChannelMax">How many channels each one may have, according to its configuration. Null if there is no limit.</param>
 internal sealed record RabbitConnectionSource(Func<Task<IConnection>> ConnectAsync, bool IsRecoverable, int? ChannelMax = null);

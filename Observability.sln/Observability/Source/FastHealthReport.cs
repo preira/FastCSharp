@@ -5,19 +5,30 @@ using System.Text.Json;
 
 namespace FastCSharp.Observability;
 
+/// <summary>
+/// The health of a component, and of what it depends on.
+/// </summary>
 public class FastHealthReport : IHealthReport
 {
     // For logs: without it, names such as RabbitSubscriber<Order> and accented letters would be hard to read.
     private static readonly JsonWriterOptions jsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private readonly Dictionary<string, IHealthReport> dependencies = new();
+    /// <inheritdoc/>
     public ImmutableDictionary<string, IHealthReport> Dependencies => dependencies.ToImmutableDictionary(x => x.Key, x => x.Value);
 
+    /// <inheritdoc/>
     public string Name { get; set; }
 
+    /// <inheritdoc/>
     public FastHealthStatus Status { get; set; }
 
+    /// <inheritdoc/>
     public string? Description { get; set; }
 
+    /// <summary>Creates a report without dependencies. Add them with AddDependency.</summary>
+    /// <param name="name">What the report is about.</param>
+    /// <param name="status">The status of the component itself, whatever the ones of its dependencies.</param>
+    /// <param name="description">The reason for the status.</param>
     public FastHealthReport(string name, FastHealthStatus status, string? description = null)
     {
         Name = name;

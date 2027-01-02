@@ -28,8 +28,10 @@ public interface IPoolShrinkStrategy
 /// Returns to the minimum size once the need for individuals settles below it: 
 /// during the whole period, the individuals in use were less than a fraction of the minimum size, or none.
 /// </summary>
+/// <param name="loadThreshold">The fraction of the minimum size below which the load is low.</param>
 public class LowLoadShrinkStrategy(double loadThreshold) : IPoolShrinkStrategy
 {
+    /// <inheritdoc/>
     public int GetExcess(PoolUsage usage)
     {
         var isLow = usage.PeakInUse == 0 || usage.PeakInUse < usage.MinSize * loadThreshold;
@@ -42,6 +44,7 @@ public class LowLoadShrinkStrategy(double loadThreshold) : IPoolShrinkStrategy
 /// </summary>
 public class UnusedShrinkStrategy : IPoolShrinkStrategy
 {
+    /// <inheritdoc/>
     public int GetExcess(PoolUsage usage) => usage.Size - usage.PeakInUse;
 }
 
@@ -49,12 +52,14 @@ public class UnusedShrinkStrategy : IPoolShrinkStrategy
 /// Combines the other two: returns to the minimum size as soon as the load is low during one period, as LowLoad does. 
 /// While it isn't, closes the individuals that weren't needed at any moment of the last periods, as Unused does.
 /// </summary>
+/// <param name="loadThreshold">The fraction of the minimum size below which the load is low.</param>
 /// <param name="unusedPeriods">How many periods in a row an individual must be unnecessary, when the load isn't low.</param>
 public class CombinedShrinkStrategy(double loadThreshold, int unusedPeriods) : IPoolShrinkStrategy
 {
     private readonly LowLoadShrinkStrategy lowLoad = new(loadThreshold);
     private readonly Queue<int> peaks = new();
 
+    /// <inheritdoc/>
     public int GetExcess(PoolUsage usage)
     {
         peaks.Enqueue(usage.PeakInUse);

@@ -23,6 +23,7 @@ where T : class, IDisposable
     private WeakReference? owner;
     private int isValueDisposed = 0;
     private readonly TaskCompletionSource closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    /// <summary>Whether the value was closed, or is being closed.</summary>
     public bool IsDisposed { get; private set; }
 
     /// <summary>
@@ -60,8 +61,11 @@ where T : class, IDisposable
 
     internal int Id { get; set; }
     internal IReturnable<T>? ReturnAddress { get; set; }
+    /// <summary>The value. To give access to it use GetValue, which checks the owner.</summary>
     protected T value;
 
+    /// <summary>Creates an individual with its value.</summary>
+    /// <param name="value">The value, which the individual closes at the end.</param>
     public Individual(T value)
     {
         this.value = value;

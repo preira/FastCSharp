@@ -8,20 +8,35 @@ using Microsoft.Extensions.Logging;
 
 namespace FastCSharp.Pool;
 
+/// <summary>
+/// Creates an individual for a pool. It should have its own time limit, since the next requests wait for it.
+/// </summary>
+/// <typeparam name="T">The type of the individual.</typeparam>
 public delegate Task<T> CreateAsync<T>();
 
+/// <summary>
+/// Lends individuals, each one to a single owner at a time, and creates them when needed up to a maximum.
+/// </summary>
+/// <typeparam name="T">The type of the individuals, which gives access to the value.</typeparam>
+/// <typeparam name="K">The type of the value that is expensive to create.</typeparam>
 public sealed class AsyncPool<T, K>  : IReturnable<K>, IAsyncPool<T>, IDisposable, IAsyncDisposable
 where T : Individual<K>, IAsyncDisposable
 where K : class, IDisposable
 {
+    /// <summary>How long a request waits for an individual, when it doesn't tell.</summary>
     public TimeSpan DefaultTimeout { get; private set;}
+    /// <summary>The statistics since the pool was created. Null if they aren't being gathered.</summary>
     public IPoolStats? Stats { get => stats?.Total; }
+    /// <summary>The statistics in total and by period. Null if they aren't being gathered.</summary>
     public JsonDocument? FullStatsReport => stats?.ToJson();
      
+    /// <summary>How many individuals to keep when reducing the pool. There may be fewer.</summary>
     public int MinSize { get; private set; }
+    /// <summary>How many individuals there may be at most.</summary>
     public int MaxSize { get; private set;}
 
     private int count;
+    /// <summary>How many individuals there are, including the ones that are being created or closed.</summary>
     public int Count { get => Volatile.Read(ref count); }
 
     private CreateAsync<T> IndividualFactoryAsync { get; set; }
@@ -71,6 +86,13 @@ where K : class, IDisposable
         }
     }
     
+    /// <summary>Creates a pool, which is empty unless Initialize is set in its configuration.</summary>
+    /// <param name="createIndividualAsync">Creates an individual.</param>
+    /// <param name="loggerFactory">Creates the log.</param>
+    /// <param name="poolConfig">The settings. The ones that are missing have default values.</param>
+    /// <param name="timeProvider">The clock, which the tests may replace. By default, the one of the system.</param>
+    /// <param name="shrinkStrategy">When to reduce the pool. By default, the one in the settings.</param>
+    /// <exception cref="ArgumentException">A setting is out of range.</exception>
     public AsyncPool(
         CreateAsync<T> createIndividualAsync,
         ILoggerFactory loggerFactory,
@@ -707,6 +729,7 @@ where K : class, IDisposable
         Task.Run(async () => await DisposeAsync()).GetAwaiter().GetResult();
     }
 
+    /// <inheritdoc/>
     public async Task<IHealthReport> ReportHealthStatusAsync()
     {
         await _lock.WaitAsync().ConfigureAwait(false);

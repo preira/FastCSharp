@@ -30,6 +30,8 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     private readonly ILogger logger;
     private bool disposed = false;
 
+    /// <param name="exchanges">The destinations in the configuration, and their connections.</param>
+    /// <param name="loggerFactory">Creates the log.</param>
     /// <param name="handlerList">The ones registered as a list, which was the only way. They run after the others.</param>
     /// <param name="handlers">The ones registered one by one, in the order in which they were registered.</param>
     public AsyncRabbitPublisher(

@@ -12,6 +12,7 @@ public static class HealthChecksBuilderExtension
     /// <summary>
     /// Adds a health check with the report of a publisher, subscriber, circuit breaker, pool or any other <see cref="IHealthReporter"/>.
     /// </summary>
+    /// <param name="builder">The one returned by AddHealthChecks.</param>
     /// <param name="name">The name of the health check.</param>
     /// <param name="reporter">Returns the component to check, each time it is checked. Each injected ISubscriber is a new one, 
     /// which isn't consuming: return the one of your worker.</param>

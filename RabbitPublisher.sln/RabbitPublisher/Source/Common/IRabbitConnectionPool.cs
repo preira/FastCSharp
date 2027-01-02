@@ -14,6 +14,10 @@ public interface IRabbitConnectionPool : IDisposable, IAsyncDisposable, IHealthR
     /// Borrow one for each task, since a channel must not be used by several at the same time.
     /// </summary>
     /// <param name="owner">Who will use the channel, usually <c>this</c>. No other object can, but several tasks of the same owner are not told apart.</param>
+    /// <param name="exchangeName">The name of the exchange.</param>
+    /// <param name="queue">The name of the queue, which must exist, if the destination is a queue.</param>
+    /// <param name="routingKey">The routing key, if the destination has one.</param>
+    /// <param name="cancellationToken">Gives up waiting.</param>
     /// <exception cref="OperationCanceledException">It was cancelled.</exception>
     /// <exception cref="TimeoutException">There was no channel available within the timeout of the pool.</exception>
     Task<IRabbitChannel> GetChannelAsync(object owner, string exchangeName, string? queue = null, string? routingKey = null, CancellationToken cancellationToken = default);
@@ -27,5 +31,6 @@ public interface IRabbitConnectionPool : IDisposable, IAsyncDisposable, IHealthR
     /// The statistics of the channels.
     /// </summary>
     IPoolStats? Stats { get; }
+    /// <summary>The statistics of the channels, in total and by period. Null if they aren't being gathered.</summary>
     JsonDocument? FullStatsReport { get; }
 }

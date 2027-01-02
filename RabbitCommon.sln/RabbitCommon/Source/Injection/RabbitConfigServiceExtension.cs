@@ -7,6 +7,9 @@ using Microsoft.Extensions.Options;
 
 namespace Microsoft.Extensions.DependencyInjection;
 
+/// <summary>
+/// Extension methods for adding the RabbitMQ configuration to the service collection.
+/// </summary>
 public static class RabbitConfigServiceExtension
 {
     /// <summary>

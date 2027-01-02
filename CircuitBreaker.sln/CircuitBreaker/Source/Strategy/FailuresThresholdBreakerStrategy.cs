@@ -33,6 +33,7 @@ public class FailuresThresholdBreakerStrategy : BreakerStrategy
         ResetCounter();
     }
 
+    /// <inheritdoc/>
     public override void RegisterSucess()
     {
         if (Breaker == null)
@@ -42,6 +43,7 @@ public class FailuresThresholdBreakerStrategy : BreakerStrategy
         Breaker.Close();
     }
 
+    /// <inheritdoc/>
     public override void RegisterFailure()
     {
         if (Breaker == null)
@@ -53,6 +55,7 @@ public class FailuresThresholdBreakerStrategy : BreakerStrategy
         }
     }
 
+    /// <inheritdoc/>
     public override void RegisterUncontrolledFailure()
     {
         if (isOpenImmediately)

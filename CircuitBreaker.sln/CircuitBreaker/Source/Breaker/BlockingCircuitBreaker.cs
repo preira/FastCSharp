@@ -9,16 +9,21 @@ namespace FastCSharp.Circuit.Breaker;
 /// </remarks>
 public class BlockingCircuitBreaker : AbstractBreaker
 {
+    /// <summary>The Type to use in the configuration.</summary>
     public const string TypeName = "BlockingCircuitBreaker";
+    /// <summary>Creates a closed circuit.</summary>
+    /// <param name="strategy">Decides when to open and close the circuit. Each circuit breaker must have its own.</param>
     protected internal BlockingCircuitBreaker(BreakerStrategy strategy) : base(strategy)
     {
     }
 
+    /// <inheritdoc/>
     protected override void OnRejected()
     {
         Delay(RemainingBackoff).Wait();
     }
 
+    /// <inheritdoc/>
     protected override Task OnRejectedAsync() => Delay(RemainingBackoff);
 
     /// <summary>

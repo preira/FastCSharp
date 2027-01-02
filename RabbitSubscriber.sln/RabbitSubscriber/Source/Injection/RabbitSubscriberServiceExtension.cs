@@ -22,7 +22,11 @@ public static class RabbitSubscriberServiceExtension
     /// The circuit breaker that the queue names in the configuration, if any, wraps the callback.
     /// The registered <see cref="MessageHandler{TMessage}"/> run before the callback, for all the queues with that message type.
     /// </summary>
+    /// <typeparam name="TMessage">The type of the messages of the queue.</typeparam>
+    /// <param name="services">Where to register it.</param>
+    /// <param name="configuration">The configuration of the application.</param>
     /// <param name="queue">The key of the queue in the Subscribers of the configuration.</param>
+    /// <param name="sectionName">The section with the RabbitMQ configuration, which is the same for the whole application.</param>
     /// <exception cref="ArgumentException">The key is null or empty.</exception>
     public static IServiceCollection AddRabbitSubscriber<TMessage>(
         this IServiceCollection services, 

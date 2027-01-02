@@ -17,13 +17,23 @@
 
     <PackageLicenseExpression>CC0-1.0</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
     <PackageReleaseNotes>https://github.com/preira/FastCSharp/blob/main/CHANGELOG.md</PackageReleaseNotes>
+  </PropertyGroup>
+
+  <!--
+    The comments of the code go in the packages, and the editors show them to whoever uses the library. A public member without one is a warning.
+    It can't depend on GeneratePackageOnBuild, which the projects only set after this file is read.
+  -->
+  <PropertyGroup Condition="!$(MSBuildProjectName.EndsWith('Tests'))">
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
 
   <!-- Only the projects that generate packages, and not the tests. -->
   <ItemGroup Condition="'$(GeneratePackageOnBuild)' == 'true'">
     <None Include="LICENSE" Pack="true" PackagePath="" />
     <None Include="README.md" Pack="true" PackagePath="" />
+    <None Include="$(MSBuildThisFileDirectory)docs/images/icon.png" Pack="true" PackagePath="" />
   </ItemGroup>
 
 </Project>

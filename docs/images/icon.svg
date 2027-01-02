@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- The letters are shapes, so that no font is needed. icon.png, which goes in the packages, is this drawing in 256x256. -->
+  <defs>
+    <!-- Alternating light and dark bands look like polished metal. -->
+    <linearGradient id="red" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#5e060d"/>
+      <stop offset="0.2" stop-color="#b3121d"/>
+      <stop offset="0.36" stop-color="#f0525a"/>
+      <stop offset="0.48" stop-color="#b5121e"/>
+      <stop offset="0.68" stop-color="#6e0810"/>
+      <stop offset="0.84" stop-color="#c41f2b"/>
+      <stop offset="1" stop-color="#4f040a"/>
+    </linearGradient>
+    <radialGradient id="shade">
+      <stop offset="0.7" stop-color="#2a0004" stop-opacity="0"/>
+      <stop offset="1" stop-color="#2a0004" stop-opacity="0.6"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8a5a12"/>
+      <stop offset="0.2" stop-color="#fff0b0"/>
+      <stop offset="0.4" stop-color="#c8922a"/>
+      <stop offset="0.58" stop-color="#7d4f0e"/>
+      <stop offset="0.78" stop-color="#f7d774"/>
+      <stop offset="1" stop-color="#8a5a12"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#b47a1c"/>
+      <stop offset="0.2" stop-color="#ffeeaa"/>
+      <stop offset="0.38" stop-color="#d9a233"/>
+      <stop offset="0.55" stop-color="#fff3bf"/>
+      <stop offset="0.72" stop-color="#c98f27"/>
+      <stop offset="0.88" stop-color="#f3cf68"/>
+      <stop offset="1" stop-color="#94610f"/>
+    </linearGradient>
+  </defs>
+  <circle cx="256" cy="256" r="238" fill="url(#red)"/>
+  <circle cx="256" cy="256" r="238" fill="url(#shade)"/>
+  <circle cx="256" cy="256" r="238" fill="none" stroke="url(#rim)" stroke-width="22"/>
+  <polygon transform="translate(256 256) scale(1.1) translate(-257 -256)" points="362,30 112,296 230,296 150,482 402,208 284,208" fill="url(#gold)" stroke="#4f040a" stroke-width="9" stroke-linejoin="round"/>
+  <g transform="translate(256 256) scale(0.7) translate(-256 -256) translate(108 182) skewX(-12) scale(1.6 1.48)" fill="#fff" stroke="#4f040a" stroke-width="15" stroke-linejoin="round" paint-order="stroke">
+    <path d="M0,0H62V22H24V40H54V61H24V100H0Z"/>
+    <path transform="translate(72)" d="M0,0H62V22H24V78H62V100H0Z"/>
+    <path transform="translate(144)" d="M0,0H62V22H24V39H62V100H0V78H38V61H0Z"/>
+  </g>
+</svg>

@@ -27,6 +27,7 @@ public class RandomIncrementalBackoff : IBackoffStrategy
         backoff = initialBackoff;
         counter = 0;
     }
+    /// <inheritdoc/>
     public TimeSpan Duration
     {
         get
@@ -50,6 +51,7 @@ public class RandomIncrementalBackoff : IBackoffStrategy
             }
         }
     }
+    /// <inheritdoc/>
     public void Reset()
     {
         backoff = initialBackoff;

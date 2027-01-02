@@ -2,6 +2,10 @@ using FastCSharp.Observability;
 
 namespace FastCSharp.Pool;
 
+/// <summary>
+/// Lends objects that are expensive to create, instead of creating one each time.
+/// </summary>
+/// <typeparam name="T">The type of the individuals.</typeparam>
 public interface IAsyncPool<T> : IHealthReporter
 {
     /// <summary>

@@ -23,9 +23,11 @@ public class RandomBackoff : IBackoffStrategy
         backoff = duration;
         increment = maxIncrement;
     }
+    /// <inheritdoc/>
     public TimeSpan Duration
     {
         get => backoff + Rnd.GetRandomDouble(precision) * increment;
     }
+    /// <inheritdoc/>
     public void Reset() { /* intentionally empty. Nothing to do here. */ }
 }

@@ -14,8 +14,11 @@ public class RabbitConfig
     internal const string DurationFormat = "Write the durations as hh:mm:ss, e.g. 00:00:05 for 5 seconds.";
     private static readonly TimeSpan MaxInterval = TimeSpan.FromHours(1);
 
+    /// <summary>How to reach each cluster. The key is what the publishers and the subscribers have in their Connection.</summary>
     public Dictionary<string, RabbitConnectionConfig> Connections { get; set; } = new();
+    /// <summary>The publishers. The ones of the same entry share connections, and the ones of different entries never do.</summary>
     public List<RabbitPublisherConfig> Publishers { get; set; } = new();
+    /// <summary>The subscribers, with their queues.</summary>
     public List<RabbitSubscriberConfig> Subscribers { get; set; } = new();
 
     /// <summary>
@@ -106,7 +109,9 @@ public class RabbitConnectionConfig
     /// <seealso href="https://www.rabbitmq.com/docs/ssl"/>
     public SslOption? Ssl { get; set; }
 
+    /// <summary>The user. It goes together with the Password.</summary>
     public string? UserName { get; set; }
+    /// <summary>The password of the user. Keep it out of the source code, for example in an environment variable.</summary>
     public string? Password { get; set; }
     /// <summary>
     /// The key of an <see cref="ICredentialsProvider"/> registered as a keyed service, to be used instead of 
@@ -135,6 +140,9 @@ public class RabbitConnectionConfig
     public ushort? ChannelMax { get; set; }
 }
 
+/// <summary>
+/// What the publishers and the subscribers have in common: how they connect.
+/// </summary>
 public abstract class RabbitClientConfig
 {
     /// <summary>
@@ -152,17 +160,22 @@ public abstract class RabbitClientConfig
     public string? ClientName { get; set; }
 }
 
+/// <summary>
+/// Where to publish to, and through which connections.
+/// </summary>
 public class RabbitPublisherConfig : RabbitClientConfig
 {
     /// <summary>
     /// How long to wait for the broker to confirm a message, or a batch of messages.
     /// </summary>
     public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(10);
+    /// <summary>How many connections and channels to use.</summary>
     public RabbitPoolConfig? Pool { get; set; }
     /// <summary>
     /// Where to publish to. The application chooses one by its key, without knowing what it is.
     /// </summary>
     public Dictionary<string, DestinationConfig> Destinations { get; set; } = new();
+    /// <summary>The exchanges, by the key that is given to ForExchange.</summary>
     [Obsolete("Use Destinations. See the README of FastCSharp.RabbitPublisher.")]
     public Dictionary<string, ExchangeConfig> Exchanges { get; set; } = new();
 
@@ -198,6 +211,7 @@ public class DestinationConfig
 /// </summary>
 public class RabbitPoolConfig : PoolConfig
 {
+    /// <summary>The MaxChannels when it isn't in the configuration.</summary>
     public const int DefaultMaxChannels = 10;
 
     /// <summary>
@@ -207,25 +221,39 @@ public class RabbitPoolConfig : PoolConfig
     public int? MaxChannels { get; set; }
 }
 
+/// <summary>
+/// An exchange, with the queues and the routing keys that may be chosen. Prefer a <see cref="DestinationConfig"/>.
+/// </summary>
 public class ExchangeConfig
 {
+    /// <summary>The name of the exchange.</summary>
     public string? Name { get; set; }
     /// <summary>
     /// It isn't used: the type of an exchange is up to the topology. Accepted so that the existing configurations remain valid.
     /// </summary>
     [Obsolete("It isn't used. The type of an exchange is up to the topology.")]
     public string? Type { get; set; }
+    /// <summary>The names of the queues, by the key that is given to ForQueue.</summary>
     public IDictionary<string, string?>? Queues { get; set; }
+    /// <summary>The routing keys that may be given to ForRouting.</summary>
     public IList<string>? RoutingKeys { get; set; }
 }
 
+/// <summary>
+/// The queues to consume, and through which connection.
+/// </summary>
 public class RabbitSubscriberConfig : RabbitClientConfig
 {
+    /// <summary>The queues, by the key that is given to AddRabbitSubscriber. Each key must be unique in the whole configuration.</summary>
     public Dictionary<string, QueueConfig> Queues { get; set; } = new();
 }
 
+/// <summary>
+/// A queue, and how to consume it.
+/// </summary>
 public class QueueConfig
 {
+    /// <summary>The name of the queue.</summary>
     public string? Name { get; set; }
 
     /// <summary>
@@ -247,5 +275,6 @@ public class QueueConfig
     /// </summary>
     public string? CircuitBreaker { get; set; }
 
+    /// <summary>The settings of the application for this queue, available in the Options of the subscriber. The library doesn't use them.</summary>
     public IConfigurationSection? Options { get; set; }
 }
