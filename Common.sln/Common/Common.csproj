@@ -2,34 +2,18 @@
 
   <PropertyGroup>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
-    <Company>FastCSharp</Company>
-    <Product>FastCSharp</Product>
     <PackageId>FastCSharp.Common</PackageId>
-    <version>2.0.0</version>
+    <version>2.0.1</version>
 
-    <Authors>João Pereira</Authors>
     <AssemblyName>FastCSharp.Common</AssemblyName>
 
-    <Description>Package containing functions common to FastCSharp libraries.</Description>
-    <PackageTags>FastCSharp Common Functions</PackageTags>
-
-   <Copyright>
-      <![CDATA[Copyright © FastCSharp 2023]]>
-    </Copyright>
-
-    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/Common.sln/Common</ProjectUrl>
-
-    <PackageLicenseFile>LICENSE</PackageLicenseFile>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageReleaseNotes>https://github.com/preira/FastCSharp/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <Title>FastCSharp.Common - Common exceptions for FastCSharp</Title>
+    <Description>Tell the subscribers and circuit breakers of FastCSharp what to do about a failure: try again later, wait for a resource, or reject the message for good. Has the exceptions shared by the FastCSharp packages, and a cryptographic random number helper. Most of them install it. Has no dependencies.</Description>
+    <PackageTags>fastcsharp;exceptions;error-handling;messaging;random</PackageTags>
 
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
-  <ItemGroup>
-    <None Include="LICENSE" Pack="true" PackagePath="" />
-    <None Include="README.md" Pack="true" PackagePath="" />
-  </ItemGroup>
 </Project>

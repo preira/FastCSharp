@@ -1,203 +1,205 @@
-# Revisão do FastCSharp
+# Review of FastCSharp
 
-Registo da revisão componente a componente, no branch `review`, a partir do `main` em `e94a5ca`.
-Atualizado no fim de cada inspeção. Comparações com o NuGet (`e4a9e5b`) e com o `main` anterior ao PR 12 (`e94a5ca^1`).
+**English** | [Português](REVIEW.pt.md)
 
-As alterações ficam por commitar até serem revistas.
+Record of the review, component by component, in the branch `review`, starting from `main` at `e94a5ca`.
+Updated at the end of each inspection. Comparisons are with NuGet (`e4a9e5b`) and with `main` before PR 12 (`e94a5ca^1`).
 
-## Progresso
-- [x] Parte 1: issues do SonarCloud sem impacto na lógica
-- [x] 0. Visão geral
+The changes aren't committed until they are reviewed.
+
+## Progress
+- [x] Part 1: SonarCloud issues without impact on the logic
+- [x] 0. Overview
 - [x] 1. Base: 1.1 Common, 1.2 Observability
-- [x] 2. CircuitBreaker: 2.1 estados, 2.2 variantes, 2.3 estratégias, 2.4 configuração
-- [x] 3. Pool: 3.1 contrato, 3.2 empréstimo, 3.3 devolução e fecho, 3.4 redução, 3.5 estatísticas
-- [x] 4. RabbitCommon: 4.1 configuração, 4.2 ligação, 4.3 erros
-- [x] 5. Publicação: 5.1 interface, 5.2 ligações, 5.3 canal, 5.4 publisher, 5.5 injeção
-- [x] 6. Subscrição: 6.1 interface, 6.2 arranque e pausa, 6.3 ack e nack, 6.4 saúde, 6.5 injeção
-- [x] 7. Testes de integração e balanço
+- [x] 2. CircuitBreaker: 2.1 states, 2.2 variants, 2.3 strategies, 2.4 configuration
+- [x] 3. Pool: 3.1 contract, 3.2 borrowing, 3.3 returning and closing, 3.4 shrinking, 3.5 statistics
+- [x] 4. RabbitCommon: 4.1 configuration, 4.2 connection, 4.3 errors
+- [x] 5. Publishing: 5.1 interface, 5.2 connections, 5.3 channel, 5.4 publisher, 5.5 injection
+- [x] 6. Subscribing: 6.1 interface, 6.2 starting and pausing, 6.3 ack and nack, 6.4 health, 6.5 injection
+- [x] 7. Integration tests and wrap-up
 
-## Decisões
-| Tema | Decisão |
+## Decisions
+| Topic | Decision |
 |---|---|
-| Id da mensagem | Vive no envelope da aplicação, não nas propriedades AMQP. Os clientes não devem depender do broker: o objetivo é poder passar para Kafka, ou outro, mudando só a configuração. Está no README do publisher. |
-| Destinos do publisher | `To("NEW_ORDERS")`: o código só sabe o nome, e `Destinations`, na configuração, diz o exchange e, se for preciso, a routing key ou a fila, mas não ambas. `ForExchange`, `ForQueue`, `ForRouting` e `Exchanges` ficam obsoletos, mas funcionam, e podem ter as mesmas chaves durante a migração. Os erros dizem o destino, o exchange e a fila. |
-| S3925 | Tirar `[Serializable]` das cinco exceções, incluindo as duas do CircuitBreaker (fecha também o tema na 2.1). |
-| `LogUtils` | Removido: medido, custava o mesmo que chamar o log, e escondia avisos do Sonar. Nunca foi publicado no NuGet. |
-| Teste depois do backoff | Se falha, o circuito reabre sempre, mesmo abaixo do limiar. Fica no `AbstractBreaker`, para valer também nas estratégias da aplicação. |
-| Saúde do circuito | Semiaberto passa a `Degraded`, "Circuit is half closed". |
-| Cancelamentos no circuito | Não contam como falha nem como sucesso, exceto o timeout do `HttpClient`. Um timeout feito com `CancelAfter` tem de ser convertido em `CircuitException` pela aplicação. |
-| `BlockingCircuitBreaker` | No `WrapAsync` espera sem prender a thread, e espera também pelo resultado do teste. O `Wrap` síncrono continua a bloquear. |
-| Callback que devolve `false` | Continua a contar como sucesso para o circuito; fica documentado. No RabbitMQ é um `basic.reject` com requeue: conta para o limite de entregas e, esgotado o limite, vai para a dead letter ou perde-se. |
-| Backoff incremental com `OpenImmediately` | As reaberturas abaixo do limiar repetem a duração. Aceite: no limite é mais uma tentativa de entrega. |
-| Valores da configuração do circuito | Os negativos são rejeitados; zero é aceite. `"5"` são 5 dias: só se avisa no README. |
-| `OpenImmediately` num subscriber | Uma mensagem defeituosa abre o circuito para todos, a cada entrega. Só se avisa no README, porque está desligado por omissão. |
-| Erros na configuração do circuito | Definições desconhecidas, valores inválidos e tipos da aplicação com o nome de um da biblioteca lançam exceção, com uma mensagem que diz o que corrigir e que também vai para o log. Só se veem quando o circuito é pedido: o README mostra como o pedir no arranque. |
-| Nome do circuito | A saúde e os logs dizem o nome da secção. |
-| Exemplos do README do circuito | O das estratégias próprias está também em `Readme_UnitTest.cs`, que o compila, testa e compara com o README. |
-| `DateTimeExtensions` | Removido: nenhum pacote o usa. |
-| Posse no Pool | O dono é o objeto dado ao `BorrowAsync`, não a thread, e deixa de o ser ao devolver. Devolver outra vez mais tarde continua a tirar o objeto ao novo dono: só se avisa no README, porque resolvê-lo exigia um objeto novo por empréstimo. |
-| Ordem dos pedidos no Pool | Por ordem de chegada. Antes, quem devolvia e voltava a pedir passava à frente: com 50 tarefas e 5 objetos, 5 a 28 pedidos em cerca de 1350 esgotavam 1 s, e agora nenhum, com 160 ms de espera máxima. |
-| Criação presa no Pool | Os pedidos seguintes esperam por ela, em vez de começarem outra, para não sobrecarregar um recurso lento. A criação deve ter o seu próprio limite. Está no README. |
-| Contexto no Pool | A criação e o temporizador da redução correm sem o contexto do pedido que os iniciou. |
-| Fecho no Pool | Quem devolve um objeto avariado não espera que feche: fecha em segundo plano e só depois dá o lugar. O `DisposeAsync` espera por tudo o que está a fechar ou a ser criado, cada fase até ao `CloseTimeout`, e uma segunda chamada também espera. Os objetos em uso fecham quando forem devolvidos. |
-| Destinos verificados no publisher | São esquecidos quando o canal é marcado como avariado, e não ao fechar, que agora é em segundo plano: o pedido seguinte volta a verificar se o exchange existe. |
-| Objetos perdidos no Pool | O lugar de um objeto recolhido pelo GC só é dado depois de ele fechar. Antes, um timeout podia dá-lo mais cedo, e havia 6 abertos com máximo de 5. O mesmo para um objeto que se feche a si próprio e seja devolvido antes de acabar. |
-| Redução do Pool | Fecha primeiro os que seriam emprestados em último, e para se a carga subir entretanto. Os avariados disponíveis só são procurados acima do `MinSize`, que é o limite da redução e não uma garantia: se todos avariarem, o pool pode ficar vazio até aos pedidos seguintes. Está no README. |
-| Estatísticas do Pool | Com o nível do log desligado não se escreve nem se limpa: a linha seguinte traz tudo, o que também resolve o CA1873. Os perdidos contam-se um a um, e uma criação falhada acerta o tamanho. A saúde diz quantos estão em uso, livres, a ser criados e a fechar. |
-| Parte pública do Pool | `ReturnAsync` e `PurgeInUse` deixam de ser públicos: com o primeiro, devolvia-se a um pool um objeto de outro. `AsyncPool` é `sealed`, o que resolve o S3881. |
-| Memória e contexto no Pool | O temporizador das estatísticas também corre sem o contexto de quem criou o pool. `PoolLifetime_UnitTest.cs` verifica que tudo o que é criado é fechado, que o máximo nunca é passado e que não fica nada dos pedidos que terminaram. Um pool esquecido sem `Dispose` só é recolhido, e os seus objetos fechados, depois de reduzido ao mínimo; o temporizador das estatísticas dele fica em memória. Está no README. |
-| S3776 e S2139 em `AsyncPool.cs` | `BorrowAsync` dividido em partes. O erro de criação é registado uma só vez, por quem o trata. |
-| Pool de terceiros | Mantém-se o nosso. O da Microsoft não limita o número de objetos, e os outros com espera e limite são projetos pequenos. Nenhum junta o equilíbrio entre ligações e a redução que temos. |
-| Partilha de canais | O RabbitMQ exige que só uma tarefa de cada vez publique num canal. O publisher garante-o, com um canal por chamada. O Pool não impede que um dono partilhe o seu: os padrões a seguir e a evitar estão nos README do Pool e do RabbitPublisher. |
-| CA1816 em `Individual.cs` | Suprimido no código: `DisposeAsync` devolve o objeto ao pool, e sem finalizador não se dava por ele perdido. O S3971 resolveu-se tirando a chamada, que era só uma otimização. |
-| S3415 em `RabbitConfig_UnitTest.cs` | Era um falso positivo. O teste passou a comparar a configuração antes e depois da alteração, e o aviso desaparece. |
-| Configuração do RabbitMQ | Definições desconhecidas, valores inválidos e dados em falta lançam uma exceção que diz o que corrigir. Antes, um valor inválido apagava a entrada inteira, sem aviso. O conteúdo de `Options` é livre. |
-| TLS | `Ssl` na ligação, com a porta 5671 e o nome do servidor por omissão. Antes, com `HostName`, era ignorado e a ligação não era cifrada. |
-| `Type` do exchange | Obsoleto, mas aceite. Desde outubro de 2023 (`4d0dc2a`) que nenhum código o usa: o tipo é da topologia. |
-| `PrefetchSize` | Removido. Existe no protocolo AMQP 0-9-1, e por isso no cliente, mas, que se saiba, o RabbitMQ nunca o suportou: recusa qualquer valor diferente de 0 com `NOT_IMPLEMENTED - prefetch_size!=0`. [Já era assim em 2010](https://lists.rabbitmq.com/pipermail/rabbitmq-discuss/2010-March/006757.html) e [continua a ser](https://www.rabbitmq.com/docs/specification). Estava na biblioteca desde abril de 2023 (`86e7188`) e só funcionava com 0. |
-| `ChannelMax` e `MaxChannels` | Vale o menor dos dois, com um aviso no log, em vez de um erro: só se perde capacidade. O mesmo com o limite do broker, que só se sabe ao abrir a ligação: o que não couber vai para outra ligação e, com todas cheias, espera. |
-| Renovação de tokens | O prazo conta desde que se começa a abrir a ligação. Antes contava depois de aberta: se demorasse mais de um terço da validade, o token expirava e a ligação caía. Era a causa do teste `TokensAreRenewedWhileTheConnectionIsOpen` falhar às vezes. Se falhar, repete várias vezes antes de o token expirar, e nunca espera mais de um dia. A ligação não guarda o contexto de quem a abriu. |
-| `Heartbeat` e `NetworkRecoveryInterval` | Até 1 hora. O segundo tem de ser positivo. |
-| Ligação que não consegue recuperar | Cada tentativa falhada fica no log, com a causa. No publisher, se o erro for permanente, a ligação é dada por perdida e a mensagem seguinte abre outra, que lança o erro certo. Antes, com a password mudada, devolvia `false` sem nunca dizer porquê. |
-| Erros de TLS | Permanentes, se todos os hosts falharem por isso. Um erro igual vindo do fornecedor de credenciais é temporário. |
-| Token recusado | Continua permanente, porque o broker responde o mesmo a uma password errada. O README diz que a mensagem seguinte volta a tentar. |
-| Resultado do `PublishAsync` | `PublishResult`, que se usa como `bool` e tem quatro estados: `Published`, `Unavailable` (não foi enviada), `Refused` (o broker recusou-a) e `Unconfirmed` (o único em que repetir pode duplicar). Um lote só é `Refused` se todas forem recusadas. O objeto JSON que um endpoint passa a devolver sem avisar está na migração. |
-| Cancelar a publicação | `CancellationToken` opcional no `PublishAsync`, no `GetChannelAsync` e no `BorrowAsync`. Lança `OperationCanceledException`; se a mensagem já tinha sido enviada, pode ter sido publicada. Uma criação já começada no Pool continua, para os pedidos seguintes. A espera pelo lock também é cancelável, exceto em `WaitForPulseAsync`, onde sair sem o lock dava `SemaphoreFullException`: o `CancellationToken.None` explícito resolve aí o S8949. |
-| Pacote Publisher | Depende do Common em vez do Pool. O README explica a interface sem depender do broker. Os testes, que só testavam uma classe falsa, foram substituídos. |
-| Partilha de ligações | Os destinos da mesma entrada de `Publishers` partilham ligações e canais; entradas diferentes nunca. Serve para escolher entre partilhar e isolar, por isso não há mais nenhuma opção. Está no README. |
-| Saúde do publisher | Depende só da ligação, e não de haver canais livres: antes, um pico de carga dava `Unhealthy`. |
-| Canal com mensagens por confirmar | Não volta a ser usado depois de um timeout ou de um cancelamento, e um que o broker tenha fechado é trocado. Antes, uma mensagem válida podia receber o erro permanente de outra. Custa um canal novo por cada timeout. |
-| Verificação do destino | Uma vez por ligação, e outra quando ela recupera. Não é configurável: um exchange apagado é detetado ao publicar, e uma fila também, exceto se outra receber a mensagem. |
-| `NextPublishSeqNoAsync` | Removido: ninguém o usa, e o `BasicPublishAsync` já espera pela confirmação. |
-| `Timeout` num lote | É o tempo sem nenhuma confirmação, e não desde a última mensagem. Antes, um lote grande numa ligação lenta falhava sempre, mesmo a avançar. |
-| Tipo da mensagem | Conta o tipo do publisher, como é normal no `System.Text.Json`: uma classe derivada perde as suas propriedades, exceto com `[JsonDerivedType]`. Está no README. |
-| Lotes | `PublishBatchAsync` diz o que aconteceu a cada mensagem, para retomar (`NotPublished`) ou saltar a que falhou (`NotSent`). `Fast` envia até 1000 sem esperar; `OneByOne` confirma cada uma e para na primeira que falhar. Medido: cerca de 9000 e 120 mensagens por segundo. O modo escolhe-se no código, porque muda o que ele faz a seguir. Ao contrário do `PublishAsync`, o erro permanente e o cancelamento a meio vêm no resultado, para não se perder o que já foi publicado. |
-| `Handler` do publisher | Registam-se como `Handler<T>`, e correm pela ordem de registo. `IList<Handler<T>>` continua a funcionar, depois desses. Antes, qualquer outra forma era ignorada sem aviso. |
-| Registo do publisher | `Transient` em vez de `Scoped`: pode ser injetado num `BackgroundService`, e os `Handler` podem depender do âmbito. |
-| Verificação no arranque | A aplicação não arranca com a configuração errada, em vez de falhar no primeiro uso. O broker não é verificado. Com `Initialize`, as ligações abrem no arranque. |
-| Secção da configuração | Uma por aplicação. Registar com outra lança, porque era ignorada. |
-| Broker sem memória ou disco | O aviso do broker passa a ser ouvido: dá logo `Unavailable`, sem enviar, e a saúde fica `Degraded`. A primeira mensagem de cada ligação dá `Unconfirmed`, porque o aviso só chega depois dela. |
-| Logs de uma falha de ligação | Dois em vez de três: o do pool, com o nome dele, e o da mensagem. Resolve o S2139. |
-| Handlers do subscriber | `MessageHandler<T>`, assíncrono, que se regista na injeção ou com `AddMsgHandler`. O `Handler<T>` síncrono fica obsoleto, mas funciona. São diferentes dos do publisher, porque um cifra e o outro decifra. Acrescentar um depois do `RegisterAsync` lança: antes, as mensagens já na fila chegavam ao callback sem passar por ele. |
-| Cancelar o `RegisterAsync` | `CancellationToken` opcional, que desiste mesmo. Com `WaitAsync`, o subscriber continuava a tentar e recebia mensagens depois do cancelamento. O callback e os handlers também podem receber um token, cancelado no `Dispose` mas não na pausa. |
-| Canal fechado ou consumidor cancelado | O subscriber volta a registar-se sozinho, a cada 5 s, como no arranque, exceto em pausa. Antes parava de vez: bastava uma mensagem passar do tempo de confirmação do broker, 30 minutos por omissão, ou a fila ser apagada e criada outra vez. Se for só a ligação a cair, continua a ser o cliente a recuperá-la. |
-| Fechar o subscriber | Espera até 5 s pelo callback em curso e faz o ack; antes perdia-o, e a mensagem repetia-se. Se não acabar, a ligação fecha em segundo plano, sem esperar outra vez. As que não começaram voltam à fila com `basic.nack`. Tem `DisposeAsync`. Um callback cancelado pelo fecho também devolve com `basic.nack`. |
-| Pausa do subscriber | As mensagens já entregues, mas por começar, voltam à fila com `basic.nack`. Antes ainda eram processadas: 49 com `PrefetchCount` 50. |
-| `PrefetchCount` | Obrigatório. Os 10 por omissão da 6.2 abrandavam em silêncio os callbacks rápidos (565 em vez de 18959 mensagens por segundo), e sem limite o broker entrega 2000 a um só subscriber. |
-| Comportamentos por omissão | Revistos na 7, com medições: o que prejudica em silêncio passa a escolha explícita, ou fica documentado com números e uma saída. Está em `docs/adr/0003`. |
-| Nomes da saúde | `FastHealthReport` e `FastHealthStatus`, para não chocarem com os do ASP.NET Core. As interfaces mantêm o nome. |
-| *Health checks* do .NET | Pacote novo e opcional, `FastCSharp.HealthChecks`. Os nossos relatórios mantêm-se, porque têm a árvore de dependências e o `Saturated`. A aplicação escolhe o que verificar e como responder. |
-| `content-type` | O publisher indica `application/json`: quem serializa é a biblioteca. O subscriber assume JSON se não vier, ou se vier `text/plain`, que há bibliotecas que põem em qualquer texto, e rejeita de vez o que não for JSON, porque uma fila não controla quem publica. No Kafka será um cabeçalho com o mesmo nome. |
-| Relógio do circuito | Os prazos usam um contador que só avança, e não a hora do dia: se o relógio da máquina recuasse uma hora, o circuito ficava aberto mais uma hora. |
-| Circuito na configuração da fila | A fila diz o nome de um `ICircuitBreaker` registado, nosso ou de outra biblioteca; sem nome, não há. Também se pode continuar a embrulhar no código. O mesmo circuito aplicado duas vezes conta uma só vez, pela chamada interior; antes, o `CircuitBreaker` não voltava a fechar. |
-| Ordem das mensagens | Não é garantida, nem faz parte do que a biblioteca oferece. Quem precisar dela tem de a assegurar na aplicação. |
-| Versão do RabbitMQ | 4.3 ou posterior. Antes, cada pausa contava para o limite de entregas. Só está documentado: a biblioteca não verifica a versão. |
-| Cancelamentos no circuito, opção | `CountCancellations`, desligada por omissão, para quem faz timeouts com `CancelAfter`. |
-| Uma mensagem de cada vez | Cada subscriber processa uma de cada vez. Para mais, usam-se mais subscribers. Está no README. |
-| Canal partilhado no subscriber | Medido: cerca de 150 pausas, retomas e verificações de saúde enquanto o callback fazia o ack, sem erros. O intervalo de 5 s entre tentativas continua fixo. |
-| Falha do ack | Distingue-se da falha do callback: um aviso diz o resultado e que a mensagem vai ser entregue outra vez, sem tentar o `basic.reject`. |
-| Pausa automática do subscriber | Só com `RetryAfter`, que vem do circuito (o que falta do backoff) ou da aplicação: para de consumir, devolve a mensagem com `basic.nack` e retoma sozinho. `UnSubscribeAsync` ganha sempre, `ResetAsync` retoma logo, e a saúde diz a razão. Sem ele não há pausa: a de 1 s que se experimentou era um circuito escondido, e com 10% de falhas intermitentes baixava de 981 para 8 mensagens por segundo. |
-| Circuito no subscriber | Nenhum por omissão. Quem usa a biblioteca escolhe, com os seus dados. Razões em `docs/adr/0001`; os riscos de ter e de não ter estão no README do circuito e do subscriber. |
-| Contagem para a dead letter | Uma `CircuitException` não conta, e por isso esconde o problema de quem o deteta na dead letter. Mantém-se, mas explícito no README, na migração e no `CHANGELOG.md`, com a alternativa: lançar outra exceção, que também abre o circuito. |
-| Mensagem inválida no circuito | `InvalidMessageException` não conta como falha nem como sucesso. |
-| Saúde do subscriber | O nome é a mensagem e a chave da fila, e a descrição diz a causa. `Degraded` enquanto espera por um recurso, e `Healthy` na pausa feita pela aplicação. O tempo da mensagem em curso e as falhas seguidas só são informados: um limite nosso seria um palpite. `IsHealthy` só é falso com `Unhealthy`, para que um vigia que chame o `ResetAsync` não acabe com a espera. |
-| Saúde no arranque | O que responder a um monitor em cada fase é decisão da aplicação, e não da biblioteca, que só informa. Razões em `docs/adr/0002`. `Unhealthy` até consumir, com "Starting since" ou a indicação de que o `RegisterAsync` não foi chamado. Os README dizem para alertar e não reiniciar, para chamar o `RegisterAsync` no `ExecuteAsync` (no `StartAsync`, uma aplicação web não responde enquanto faltar o broker) e para perguntar à instância que consome, porque a injetada é outra. |
-| `Summarize` | Inclui a descrição do que não está `Healthy`. Pode mostrar nomes de filas e erros, o que está na migração e no `CHANGELOG.md`. |
-| Injeção do subscriber | Um novo por injeção, e não partilhado: dois workers da mesma fila processam em paralelo, e `GetRequiredKeyedService` substitui o `NewSubscriber` um para um. A migração tem o antes e depois de um worker, de vários subscribers e de uma consola. A chave não é verificada no arranque se ninguém a injetar; uma chave vazia é recusada logo, porque bloqueava a aplicação. |
-| Eventos do circuito | Mantêm-se, como parte da interface: servem para a aplicação fazer alarmística, alternativas e o que mais precisar. A pausa automática do subscriber não os substitui. |
-| Repetição do `OnOpen` | Continua a ser chamado em cada reabertura, porque quem pausa com ele precisa disso, mas o argumento diz se é um problema novo (`IsReopening`), desde quando, e o backoff. |
-| `OnClose` | Chamado só depois de um teste com sucesso. O do `CircuitBreakerBuilder` antigo estava ligado ao `OnReset`, sem nada verificado: está na migração. |
-| Log do circuito | Aviso ao abrir e em cada reabertura, e informação ao fechar, em todos os tipos. Antes não havia nada, embora o README dissesse que sim. |
-| Distância para os exemplos antigos | Medida com os três programas do `FastCSharp.TestRabbitImpl`, portados para a versão nova e corridos contra o broker. O código muda pouco. Na configuração, as chaves repetidas em dois hosts virtuais têm de mudar. Um `catch` que devolve `false`, sem os eventos do circuito, perdeu 5 mensagens em 3 s: está na migração. |
-| Serviços *scoped* no subscriber | Um âmbito por mensagem, criado pela aplicação no callback. Está no README, com exemplo. |
-| Métodos de registo | Todos devolvem `IServiceCollection`, também no CircuitBreaker e no Pool. |
-| Notas da versão | `CHANGELOG.md`, com o que pode quebrar ou surpreender, e a ligação para ele em todos os pacotes. |
-| Callback cancelado | Só o cancelamento do próprio subscriber, ao fechar, devolve a mensagem sem contar. Os outros, como um timeout do `HttpClient`, contam como qualquer erro: com `basic.nack`, uma mensagem que desse sempre timeout repetia-se para sempre. Substitui o que se tinha decidido na 2.2. |
-| Mensagens rejeitadas de vez | `UnauthorizedAccessException` é definitivo: o subscriber valida a autorização do pedido, e sem ela a mensagem nunca vai ser aceite sem uma correção. `InvalidMessageException`, no Common, é para uma mensagem imprópria por validação semântica ou de contexto. O README avisa que o .NET também lança a primeira ao aceder a ficheiros. |
-| Logs do subscriber | Dizem sempre a fila, e avisam quando o callback devolve `false`. Sem o id da mensagem, que vive no envelope da aplicação e vinha sempre vazio. |
-| Publicação no NuGet | Um workflow do GitHub, `publish.yml`, começado à mão no `main` e com aprovação. Só publica as versões que ainda não existem, e só de um commit que passou nos testes. Sem chave guardada: o NuGet confia no workflow (*Trusted Publishing*). As DLL deixam de levar o caminho da máquina onde foram compiladas. |
-| Código novo no SonarCloud | No `main`, conta desde a versão anterior. A versão atual é o título no topo do `CHANGELOG.md`: a seguir a publicar, as alterações novas vão para um título novo, como "Unreleased". Antes não se indicava a versão, e contava tudo desde maio de 2025, pelo que o `main` podia reprovar com um PR aprovado. Num PR contam só as linhas alteradas. |
+| Message id | It lives in the envelope of the application, not in the AMQP properties. Clients must not depend on the broker: the goal is to be able to move to Kafka, or another one, by changing only the configuration. It is in the README of the publisher. |
+| Publisher destinations | `To("NEW_ORDERS")`: the code only knows the name, and `Destinations`, in the configuration, tells the exchange and, if needed, the routing key or the queue, but not both. `ForExchange`, `ForQueue`, `ForRouting` and `Exchanges` become obsolete, but work, and may have the same keys during the migration. The errors tell the destination, the exchange and the queue. |
+| S3925 | Remove `[Serializable]` from the five exceptions, including the two of CircuitBreaker (which also closes the topic in 2.1). |
+| `LogUtils` | Removed: when measured, it cost the same as calling the log, and it hid Sonar warnings. It was never published to NuGet. |
+| Test after the backoff | If it fails, the circuit always opens again, even below the threshold. It is in `AbstractBreaker`, so that it also applies to the strategies of the application. |
+| Health of the circuit | Half closed becomes `Degraded`, "Circuit is half closed". |
+| Cancellations in the circuit | They count neither as a failure nor as a success, except for the timeout of `HttpClient`. A timeout made with `CancelAfter` must be converted into a `CircuitException` by the application. |
+| `BlockingCircuitBreaker` | In `WrapAsync` it waits without holding the thread, and also waits for the result of the test. The synchronous `Wrap` still blocks. |
+| Callback that returns `false` | It still counts as a success for the circuit; this is documented. In RabbitMQ it is a `basic.reject` with requeue: it counts towards the delivery limit and, once the limit is reached, the message goes to the dead letter exchange or is lost. |
+| Incremental backoff with `OpenImmediately` | Openings below the threshold repeat the duration. Accepted: at most, it is one more delivery attempt. |
+| Values in the configuration of the circuit | Negative ones are rejected; zero is accepted. `"5"` is 5 days: there is only a warning in the README. |
+| `OpenImmediately` in a subscriber | A faulty message opens the circuit for all, on each delivery. There is only a warning in the README, because it is disabled by default. |
+| Errors in the configuration of the circuit | Unknown settings, invalid values and types of the application with the name of a built-in one throw an exception, with a message that tells what to correct and that also goes to the log. They are only noticed when the circuit is requested: the README shows how to request it at startup. |
+| Name of the circuit | The health report and the logs tell the name of the section. |
+| Examples in the README of the circuit | The one about custom strategies is also in `Readme_UnitTest.cs`, which compiles it, tests it and compares it with the README. |
+| `DateTimeExtensions` | Removed: no package uses it. |
+| Ownership in the Pool | The owner is the object given to `BorrowAsync`, not the thread, and it stops being so when it returns the individual. Returning it again later still takes the object from its new owner: there is only a warning in the README, because solving it would require a new object for each loan. |
+| Order of the requests in the Pool | By order of arrival. Before, whoever returned an object and requested another one jumped the queue: with 50 tasks and 5 objects, 5 to 28 requests in about 1350 ran out of 1 s, and now none does, with a maximum wait of 160 ms. |
+| Stuck creation in the Pool | The next requests wait for it, instead of starting another one, so as not to overload a slow resource. The creation should have its own limit. It is in the README. |
+| Context in the Pool | The creation and the shrink timer run without the context of the request that started them. |
+| Closing in the Pool | Whoever returns a broken object doesn't wait for it to close: it closes in the background and only then gives up its place. `DisposeAsync` waits for everything that is being closed or created, each phase up to `CloseTimeout`, and a second call also waits. The objects in use are closed when they are returned. |
+| Destinations checked in the publisher | They are forgotten when the channel is marked as broken, and not when it closes, which now happens in the background: the next request checks again whether the exchange exists. |
+| Objects lost in the Pool | The place of an object collected by the GC is only given away after it closes. Before, a timeout could give it away earlier, and there were 6 open with a maximum of 5. The same applies to an object that closes itself and is returned before it finishes. |
+| Shrinking the Pool | It first closes the ones that would be lent last, and stops if the load increases meanwhile. Broken ones among the available are only looked for above `MinSize`, which is the limit of the reduction and not a guarantee: if all break, the pool may be empty until the next requests. It is in the README. |
+| Pool statistics | With the log level disabled nothing is written nor cleared: the next line has everything, which also solves CA1873. The lost ones are counted one by one, and a failed creation corrects the size. The health report tells how many are in use, free, being created and being closed. |
+| Public part of the Pool | `ReturnAsync` and `PurgeInUse` are no longer public: with the first one, an object could be returned to a pool it didn't belong to. `AsyncPool` is `sealed`, which solves S3881. |
+| Memory and context in the Pool | The statistics timer also runs without the context of whoever created the pool. `PoolLifetime_UnitTest.cs` checks that everything that is created is closed, that the maximum is never exceeded and that nothing is left of the requests that ended. A pool that is forgotten without `Dispose` is only collected, and its objects closed, after being reduced to the minimum; its statistics timer stays in memory. It is in the README. |
+| S3776 and S2139 in `AsyncPool.cs` | `BorrowAsync` split into parts. The creation error is logged only once, by whoever handles it. |
+| Third-party pool | We keep ours. The one from Microsoft doesn't limit the number of objects, and the others with waiting and a limit are small projects. None combines the balancing between connections and the shrinking that we have. |
+| Sharing channels | RabbitMQ requires that only one task at a time publishes in a channel. The publisher ensures it, with one channel per call. The Pool doesn't prevent an owner from sharing its own: the patterns to follow and to avoid are in the READMEs of Pool and RabbitPublisher. |
+| CA1816 in `Individual.cs` | Suppressed in the code: `DisposeAsync` returns the object to the pool, and without a finalizer nobody would notice that it was lost. S3971 was solved by removing the call, which was only an optimisation. |
+| S3415 in `RabbitConfig_UnitTest.cs` | It was a false positive. The test now compares the configuration before and after the change, and the warning is gone. |
+| RabbitMQ configuration | Unknown settings, invalid values and missing data throw an exception that tells what to correct. Before, an invalid value deleted the whole entry, without a warning. The content of `Options` is free. |
+| TLS | `Ssl` in the connection, with port 5671 and the name of the server by default. Before, with `HostName`, it was ignored and the connection wasn't encrypted. |
+| `Type` of the exchange | Obsolete, but accepted. No code has used it since October 2023 (`4d0dc2a`): the type belongs to the topology. |
+| `PrefetchSize` | Removed. It exists in the AMQP 0-9-1 protocol, and therefore in the client, but, as far as is known, RabbitMQ never supported it: it refuses any value other than 0 with `NOT_IMPLEMENTED - prefetch_size!=0`. [It was already so in 2010](https://lists.rabbitmq.com/pipermail/rabbitmq-discuss/2010-March/006757.html) and [it still is](https://www.rabbitmq.com/docs/specification). It had been in the library since April 2023 (`86e7188`) and only worked with 0. |
+| `ChannelMax` and `MaxChannels` | The lowest of the two applies, with a warning in the log, instead of an error: only capacity is lost. The same goes for the limit of the broker, which is only known when the connection opens: what doesn't fit goes to another connection and, with all of them full, waits. |
+| Renewing tokens | The time counts from when the connection starts to open. Before, it counted after it was open: if it took more than a third of the validity, the token expired and the connection dropped. This was why the test `TokensAreRenewedWhileTheConnectionIsOpen` sometimes failed. If it fails, it tries several times before the token expires, and it never waits more than a day. The connection doesn't keep the context of whoever opened it. |
+| `Heartbeat` and `NetworkRecoveryInterval` | Up to 1 hour. The second must be positive. |
+| Connection that can't recover | Each failed attempt is logged, with the cause. In the publisher, if the error is permanent, the connection is considered lost and the next message opens another one, which throws the right error. Before, with a changed password, it returned `false` without ever telling why. |
+| TLS errors | Permanent, if all the hosts fail because of it. The same error coming from the credentials provider is temporary. |
+| Refused token | Still permanent, because the broker answers the same to a wrong password. The README says that the next message tries again. |
+| Result of `PublishAsync` | `PublishResult`, which is used as a `bool` and has four states: `Published`, `Unavailable` (it wasn't sent), `Refused` (the broker refused it) and `Unconfirmed` (the only one where repeating may duplicate). A batch is only `Refused` if all are refused. The JSON object that an endpoint starts to return without warning is in the migration. |
+| Cancelling a publication | Optional `CancellationToken` in `PublishAsync`, `GetChannelAsync` and `BorrowAsync`. It throws `OperationCanceledException`; if the message was already sent, it may have been published. A creation already started in the Pool goes on, for the next requests. Waiting for the lock can also be cancelled, except in `WaitForPulseAsync`, where leaving without the lock caused a `SemaphoreFullException`: the explicit `CancellationToken.None` solves S8949 there. |
+| Publisher package | It depends on Common instead of Pool. The README explains the interface without depending on the broker. The tests, which only tested a fake class, were replaced. |
+| Sharing connections | The destinations of the same entry of `Publishers` share connections and channels; different entries never do. This is how to choose between sharing and isolating, so there is no other option. It is in the README. |
+| Health of the publisher | It only depends on the connection, and not on having free channels: before, a load peak caused `Unhealthy`. |
+| Channel with unconfirmed messages | It isn't used again after a timeout or a cancellation, and one that the broker closed is replaced. Before, a valid message could get the permanent error of another one. It costs a new channel for each timeout. |
+| Checking the destination | Once per connection, and again when it recovers. It isn't configurable: a deleted exchange is detected when publishing, and so is a queue, unless another one receives the message. |
+| `NextPublishSeqNoAsync` | Removed: nobody uses it, and `BasicPublishAsync` already waits for the confirmation. |
+| `Timeout` in a batch | It is the time without any confirmation, and not since the last message. Before, a large batch in a slow connection always failed, even while progressing. |
+| Type of the message | The type of the publisher is what counts, as usual in `System.Text.Json`: a derived class loses its properties, except with `[JsonDerivedType]`. It is in the README. |
+| Batches | `PublishBatchAsync` tells what happened to each message, to resume (`NotPublished`) or to skip the one that failed (`NotSent`). `Fast` sends up to 1000 without waiting; `OneByOne` confirms each one and stops at the first that fails. Measured: about 9000 and 120 messages per second. The mode is chosen in the code, because it changes what the code does next. Unlike `PublishAsync`, the permanent error and a cancellation halfway come in the result, so as not to lose track of what was already published. |
+| `Handler` of the publisher | They are registered as `Handler<T>`, and run in the order of registration. `IList<Handler<T>>` still works, after those. Before, any other way was ignored without a warning. |
+| Registration of the publisher | `Transient` instead of `Scoped`: it can be injected into a `BackgroundService`, and the `Handler`s may depend on the scope. |
+| Check at startup | The application doesn't start with the wrong configuration, instead of failing on the first use. The broker isn't checked. With `Initialize`, the connections open at startup. |
+| Configuration section | One per application. Registering with another one throws, because it was ignored. |
+| Broker without memory or disk | The warning of the broker is now heard: it gives `Unavailable` at once, without sending, and the health becomes `Degraded`. The first message of each connection gives `Unconfirmed`, because the warning only arrives after it. |
+| Logs of a connection failure | Two instead of three: the one of the pool, with its name, and the one of the message. Solves S2139. |
+| Handlers of the subscriber | `MessageHandler<T>`, asynchronous, registered in the injection or with `AddMsgHandler`. The synchronous `Handler<T>` becomes obsolete, but works. They are different from the ones of the publisher, because one encrypts and the other decrypts. Adding one after `RegisterAsync` throws: before, the messages already in the queue got to the callback without going through it. |
+| Cancelling `RegisterAsync` | Optional `CancellationToken`, which really gives up. With `WaitAsync`, the subscriber went on trying and received messages after the cancellation. The callback and the handlers may also receive a token, cancelled by `Dispose` but not by a pause. |
+| Closed channel or cancelled consumer | The subscriber registers again by itself, every 5 s, as at startup, except when paused. Before, it stopped for good: it was enough for a message to exceed the confirmation time of the broker, 30 minutes by default, or for the queue to be deleted and created again. If only the connection drops, it is still the client that recovers it. |
+| Closing the subscriber | It waits up to 5 s for the callback in progress and does the ack; before, the ack was lost and the message was repeated. If it doesn't end, the connection closes in the background, without waiting again. The messages that didn't start go back to the queue with `basic.nack`. It has `DisposeAsync`. A callback cancelled by the closing also returns its message with `basic.nack`. |
+| Pausing the subscriber | The messages that were delivered but not started go back to the queue with `basic.nack`. Before, they were still processed: 49 with a `PrefetchCount` of 50. |
+| `PrefetchCount` | Required. The default of 10 from 6.2 silently slowed down the fast callbacks (565 instead of 18959 messages per second), and without a limit the broker delivers 2000 to a single subscriber. |
+| Default behaviours | Reviewed in 7, with measurements: what silently harms someone becomes an explicit choice, or is documented with numbers and a way out. It is in `docs/adr/0003`. |
+| Names of the health types | `FastHealthReport` and `FastHealthStatus`, so as not to clash with the ones of ASP.NET Core. The interfaces keep their names. |
+| .NET health checks | New and optional package, `FastCSharp.HealthChecks`. Our reports remain, because they have the tree of dependencies and `Saturated`. The application chooses what to check and how to answer. |
+| `content-type` | The publisher sets `application/json`: it is the library that serializes. The subscriber assumes JSON if it is missing, or if it is `text/plain`, which some libraries set in any text, and rejects for good what isn't JSON, because a queue doesn't control who publishes. In Kafka it will be a header with the same name. |
+| Clock of the circuit | The deadlines use a counter that only moves forward, and not the time of day: if the clock of the machine went back one hour, the circuit stayed open for one more hour. |
+| Circuit in the configuration of the queue | The queue has the name of a registered `ICircuitBreaker`, ours or from another library; without a name, there is none. It can still be wrapped in the code. The same circuit applied twice counts only once, by the inner call; before, the `CircuitBreaker` didn't close again. |
+| Order of the messages | It isn't guaranteed, nor part of what the library offers. Whoever needs it has to ensure it in the application. |
+| RabbitMQ version | 4.3 or later. Before that, each pause counted towards the delivery limit. It is only documented: the library doesn't check the version. |
+| Cancellations in the circuit, option | `CountCancellations`, disabled by default, for those who make timeouts with `CancelAfter`. |
+| One message at a time | Each subscriber processes one at a time. For more, use more subscribers. It is in the README. |
+| Shared channel in the subscriber | Measured: about 150 pauses, resumes and health checks while the callback did the ack, without errors. The interval of 5 s between attempts remains fixed. |
+| Ack failure | It is told apart from a failure of the callback: a warning tells the result and that the message will be delivered again, without trying `basic.reject`. |
+| Automatic pause of the subscriber | Only with `RetryAfter`, which comes from the circuit (what is left of the backoff) or from the application: it stops consuming, returns the message with `basic.nack` and resumes by itself. `UnSubscribeAsync` always wins, `ResetAsync` resumes at once, and the health report tells the reason. Without it there is no pause: the one of 1 s that was tried was a hidden circuit, and with 10% of intermittent failures it went from 981 down to 8 messages per second. |
+| Circuit in the subscriber | None by default. Whoever uses the library chooses, with their own data. The reasons are in `docs/adr/0001`; the risks of having and of not having one are in the READMEs of the circuit and of the subscriber. |
+| Counting towards the dead letter | A `CircuitException` doesn't count, and so it hides the problem from those who detect it in the dead letter queue. It stays, but explicit in the README, in the migration and in `CHANGELOG.md`, with the alternative: throwing another exception, which also opens the circuit. |
+| Invalid message in the circuit | `InvalidMessageException` counts neither as a failure nor as a success. |
+| Health of the subscriber | The name is the message and the key of the queue, and the description tells the cause. `Degraded` while it waits for a resource, and `Healthy` in a pause made by the application. The time of the message in progress and the consecutive failures are only informed: a limit of ours would be a guess. `IsHealthy` is only false with `Unhealthy`, so that a watchdog that calls `ResetAsync` doesn't end the wait. |
+| Health at startup | What to answer to a monitor in each phase is up to the application, and not to the library, which only informs. The reasons are in `docs/adr/0002`. `Unhealthy` until it consumes, with "Starting since" or the indication that `RegisterAsync` wasn't called. The READMEs say to alert and not to restart, to call `RegisterAsync` in `ExecuteAsync` (in `StartAsync`, a web application doesn't answer while the broker is missing) and to ask the instance that consumes, because the injected one is another. |
+| `Summarize` | It includes the description of what isn't `Healthy`. It may show names of queues and errors, which is in the migration and in `CHANGELOG.md`. |
+| Injection of the subscriber | A new one for each injection, and not shared: two workers of the same queue process in parallel, and `GetRequiredKeyedService` replaces `NewSubscriber` one to one. The migration has the before and after of a worker, of several subscribers and of a console. The key isn't checked at startup if nobody injects it; an empty key is refused at once, because it blocked the application. |
+| Events of the circuit | They remain, as part of the interface: they let the application do alerting, alternatives and whatever else it needs. The automatic pause of the subscriber doesn't replace them. |
+| Repetition of `OnOpen` | It is still called on each reopening, because whoever pauses with it needs that, but the argument tells whether it is a new problem (`IsReopening`), since when, and the backoff. |
+| `OnClose` | Only called after a successful test. The one of the old `CircuitBreakerBuilder` was connected to `OnReset`, without anything being checked: it is in the migration. |
+| Log of the circuit | A warning when it opens and on each reopening, and information when it closes, in all the types. Before there was nothing, although the README said otherwise. |
+| Distance to the old examples | Measured with the three programs of `FastCSharp.TestRabbitImpl`, ported to the new version and run against the broker. The code changes little. In the configuration, keys repeated in two virtual hosts have to change. A `catch` that returns `false`, without the events of the circuit, lost 5 messages in 3 s: it is in the migration. |
+| Scoped services in the subscriber | One scope per message, created by the application in the callback. It is in the README, with an example. |
+| Registration methods | All return `IServiceCollection`, also in CircuitBreaker and Pool. |
+| Release notes | `CHANGELOG.md`, with what may break or surprise, and a link to it in all the packages. |
+| Cancelled callback | Only the cancellation by the subscriber itself, when closing, returns the message without counting. The others, such as a timeout of `HttpClient`, count as any error: with `basic.nack`, a message that always timed out would repeat forever. Replaces what had been decided in 2.2. |
+| Messages rejected for good | `UnauthorizedAccessException` is final: the subscriber validates the authorization of the request, and without it the message will never be accepted without a correction. `InvalidMessageException`, in Common, is for a message that fails a semantic or contextual validation. The README warns that .NET also throws the first one when accessing files. |
+| Logs of the subscriber | They always tell the queue, and warn when the callback returns `false`. Without the message id, which lives in the envelope of the application and was always empty. |
+| Publishing to NuGet | A GitHub workflow, `publish.yml`, started by hand in `main` and with approval. It only publishes the versions that don't exist yet, and only from a commit that passed the tests. No key is kept: NuGet trusts the workflow (*Trusted Publishing*). The DLLs no longer have the path of the machine where they were compiled. |
+| New code in SonarCloud | In `main`, it counts since the previous version. The current version is the heading at the top of `CHANGELOG.md`: after publishing, new changes go under a new heading, such as "Unreleased". Before, the version wasn't given, and everything since May 2025 counted, so `main` could fail with an approved PR. In a PR only the changed lines count. |
 
-## Por discutir
-Nada, de momento.
+## To discuss
+Nothing, for now.
 
-## Depois da revisão
-| Tema | O quê |
+## After the review
+| Topic | What |
 |---|---|
-| Métricas (`System.Diagnostics.Metrics`), para o OpenTelemetry | Num trabalho próprio, só a acrescentar, com nomes coerentes entre o Pool, o publisher e o subscriber, e que sirvam para o Kafka. No Pool: em uso, livres e máximo; pedidos à espera; tempos de espera, de criação e de uso; timeouts, erros de criação e perdidos. As estatísticas atuais mantêm-se. |
-| Distribuir a carga pelas ligações do publisher | Hoje as mensagens só usam mais ligações quando as abertas estão cheias. A explorar: abrir e usar primeiro o mínimo (`MinSize`) e repartir por elas, para que perder uma afete menos mensagens. É complexo: tem de ser visto com as estratégias *eager* e *lazy* (`Initialize`) e com a redução (`Shrink`). |
+| Metrics (`System.Diagnostics.Metrics`), for OpenTelemetry | In a work of its own, only adding, with consistent names across the Pool, the publisher and the subscriber, and that also suit Kafka. In the Pool: in use, free and maximum; waiting requests; times of waiting, creation and use; timeouts, creation errors and lost ones. The current statistics remain. |
+| Distributing the load over the connections of the publisher | Today the messages only use more connections when the open ones are full. To explore: open and use the minimum first (`MinSize`) and spread over them, so that losing one affects fewer messages. It is complex: it has to be considered together with the eager and lazy strategies (`Initialize`) and with the reduction (`Shrink`). |
 
-## Feito
-| Commit | O quê |
+## Done
+| Commit | What |
 |---|---|
-| `8e7cd62`, `e609221`, `d72af83` | 14 issues do SonarCloud |
-| `52d0476` | O fecho de um canal que substituiu outro passa a ser registado |
-| `f32bb9c` | O relatório de saúde do circuito lê o estado uma só vez |
-| `a677b4e` | README: porque o publisher não preenche o `message-id` |
-| `68eef00` | Exceções sem `[Serializable]` |
-| `984fbba` | `GetRandomDouble` com a precisão pedida |
-| `8b2eebf` | `LogUtils` removido; o Common deixa de ter dependências |
-| `b781bd5` | `ProjectUrl` dos nove pacotes e README do Common |
-| `890a55a` | Observability: JSON válido, `Summarize` vê a árvore toda, nomes repetidos aceites, nome do assembly corrigido |
-| `561a0dc` | O circuito reabre quando o teste falha; semiaberto aparece como `Degraded` |
-| `348658d` | O circuito ignora as chamadas canceladas; README sobre devolver `false` |
-| `5792e1b` | `DateTimeExtensions` removido |
-| `5db9a85` | O `WrapAsync` do `BlockingCircuitBreaker` não prende threads e espera pelo teste; diagramas do README corrigidos |
-| `aa7d95f` | Configuração do circuito: negativos rejeitados; `RandomIncrementalBackoff` respeita o máximo; avisos e exemplo do README |
-| `52b4483` | Teste de integração dos canais perdidos espera pela API de gestão |
-| `00c56e5` | Configuração do circuito: erros com mensagens que dizem o que corrigir, também no log; nome da secção na saúde e nos logs; README das estratégias próprias testado |
-| `aa57ed9` | Pool: quem devolve deixa de ser dono; nome na saúde; README com exemplo testado e com os padrões de partilha, também no do RabbitPublisher |
-| `1925e95` | Autor dos pacotes |
-| `a680237` | Pool: pedidos por ordem de chegada; arranque sem passar do máximo; criação sem o contexto do pedido; mensagem do timeout |
-| `deff23e` | Pool: avariados fecham em segundo plano; `DisposeAsync` espera por tudo; lugares só dados depois de fechar; contexto das estatísticas. Publisher: destino verificado logo após uma avaria |
-| `c944764` | Teste do circuito com mais tempo para máquinas carregadas |
-| `fe355d8` | Pool: a redução fecha primeiro os que seriam emprestados em último e para se a carga subir; erros da estratégia dizem o que corrigir |
-| `7ce4ddd` | Circuito: o erro de um tipo desconhecido diz os nomes válidos |
-| `6c18633` | Pool: estatísticas guardadas com o log desligado, perdidos contados um a um, tamanho certo após uma criação falhada; saúde com o que está em uso, livre, a ser criado e a fechar |
-| `db34c66` | RabbitMQ: TLS; a configuração errada é rejeitada com o que corrigir; `PrefetchSize` removido e `Type` obsoleto |
-| `f152df9` | RabbitMQ: a renovação de tokens repete antes de expirarem; a ligação não guarda o contexto de quem a abriu; `Heartbeat` e `NetworkRecoveryInterval` validados; vale o menor entre `MaxChannels` e `ChannelMax`; S107 no `RabbitConnectionPool` |
-| `cfaa51d` | Testes de integração: contexto da ligação, e log quando a renovação de tokens falha |
-| `b2607c2` | RabbitMQ: o publisher diz porque uma ligação não recupera; erros de TLS e falta de permissão com nomes compridos passam a permanentes |
-| `a1b7e27` | Pool: os pedidos podem ser cancelados |
-| `4b2ecf2` | Publisher: `PublishResult` com a razão, `CancellationToken`, erros mais claros, sem depender do Pool; README e testes novos |
-| `12277d5` | Testes de integração do resultado e do cancelamento |
-| `873d4e5` | Publisher: `To` e `Destinations`; os métodos antigos e `Exchanges` ficam obsoletos; os erros dizem o destino, o exchange e a fila |
-| `55bddc2` | Testes de integração com destinos |
-| `5ac4873` | Publisher: respeita o limite de canais do broker e do `MaxSize`; broker bloqueado dá logo `Unavailable` e saúde `Degraded`; a saúde não precisa de um canal livre. Pool: espera pelo lock cancelável |
-| `9d11879` | Teste de integração do limite de canais do broker |
-| `fe4b100` | Publisher: uma mensagem nunca recebe o erro de outra; destinos verificados outra vez quando a ligação recupera; `NextPublishSeqNoAsync` removido; `IsStalled` documentado |
-| `d306730` | Testes de integração do canal fechado pelo broker e da verificação depois da recuperação |
-| `fb1e9d6` | Publisher: o `Timeout` de um lote recomeça a cada confirmação; saúde de todas as ligações ao mesmo tempo, com o tipo e o destino; nada é feito se já estiver cancelado; README sobre o JSON e os tipos derivados |
-| `5ed8e43` | Publisher: `PublishBatchAsync`, com o resultado de cada mensagem e os modos `Fast` e `OneByOne` |
-| `01ec3ef` | Teste de integração de um lote que continua depois da mensagem que falhou |
-| `08541d1` | RabbitMQ: a renovação de tokens conta o prazo desde que a ligação começa a abrir |
-| `6764517` | Publisher: configuração verificada no arranque; `Handler<T>` registados um a um; `Transient`; uma só secção; erros do pool de um destino |
-| `b6e9d8a` | Subscriber: `MessageHandler<T>` assíncrono e injetável; `RegisterAsync` cancelável; token no callback; handlers só antes do `RegisterAsync`; README |
-| `9603856` | RabbitSubscriber: recupera de um canal fechado; fecho e pausa por ordem; `PrefetchCount` 10 por omissão; código sem uso removido |
-| `6695582` | RabbitSubscriber: espera enquanto o circuito está aberto; `InvalidMessageException`; falha do ack distinta; logs com a fila. ADR 0001 |
-| `c4f5816` | `CHANGELOG.md` e ligação nas notas da versão dos pacotes |
-| `8d9416d` | Observability: o `Summarize` diz a razão; README sobre a monitorização; S1994 |
-| `f69abb5` | RabbitSubscriber: a saúde diz qual o subscriber, a fase e a causa; `Degraded` enquanto espera por um recurso; README sobre o arranque |
-| `266795a` | ADR 0002: a aplicação decide o que responder a um sistema de monitorização |
-| `bc6e668` | Circuito e Pool: os métodos de registo podem ser encadeados |
-| `f3ffb21` | README do circuito: para que servem os eventos, e quando são chamados |
-| `2513fae` | RabbitSubscriber: chave vazia recusada, erro com as chaves que existem; README com a migração da factory e os serviços *scoped* |
-| `f9e2917` | Circuito: `OnOpen` com contexto, `OnClose` verificado, e as mudanças no log |
-| `8ad454d` | Circuito: `CountCancellations`, para quem faz timeouts com `CancelAfter` |
-| `1e266b3` | RabbitSubscriber: `PrefetchCount` obrigatório |
-| `e0aa875` | Testes de integração com TLS |
-| `b1a9dd9` | ADR 0003: os comportamentos por omissão, revistos por quem prejudicam; README principal com todos os pacotes |
-| `8102a43` | RabbitSubscriber: `DefaultPrefetchCount` com nome, a 0 |
-| `32356b9` | RabbitSubscriber: ao fechar, não espera duas vezes pelo mesmo callback |
-| `09894b8` | RabbitMQ 4.3 obrigatório; documentadas a ordem, o fecho, a recuperação e as primeiras mensagens |
-| `3ab9d10` | RabbitSubscriber: `PrefetchCount` lido uma só vez, sem `DefaultPrefetchCount` |
-| `e247fc7`, `0cfbe49` | Observability: `FastHealthReport` e `FastHealthStatus` |
-| `a9dee75` | Pacote novo `FastCSharp.HealthChecks`: os relatórios nos *health checks* do .NET |
-| `7a4c96d` | Circuito: a espera não depende do relógio da máquina |
-| `4bdae37` | Pool: `TODO` sem efeito removido |
-| `967ac53` | `content-type`: o publisher indica `application/json`, e o subscriber rejeita outros formatos; testes de integração sem filas repetidas |
-| `98c939e` | Circuito: o mesmo circuito aplicado duas vezes conta uma só; exemplo com o Polly |
-| `6368b39` | Circuito escolhido na configuração da fila |
-| `85a4314` | Circuito: mudar a duração de um backoff em curso já não perde o `OnReset`; dois testes que falhavam às vezes numa máquina lenta |
-| `16b70d0` | Issues do SonarCloud, exceto as do código obsoleto (S1133); um teste do publisher que falhava às vezes numa máquina lenta |
-| Depois do PR 13 | Data no `CHANGELOG.md` |
+| `8e7cd62`, `e609221`, `d72af83` | 14 SonarCloud issues |
+| `52d0476` | Closing a channel that replaced another one is now logged |
+| `f32bb9c` | The health report of the circuit reads the state only once |
+| `a677b4e` | README: why the publisher doesn't set the `message-id` |
+| `68eef00` | Exceptions without `[Serializable]` |
+| `984fbba` | `GetRandomDouble` with the requested precision |
+| `8b2eebf` | `LogUtils` removed; Common no longer has dependencies |
+| `b781bd5` | `ProjectUrl` of the nine packages and README of Common |
+| `890a55a` | Observability: valid JSON, `Summarize` sees the whole tree, repeated names accepted, assembly name corrected |
+| `561a0dc` | The circuit opens again when the test fails; half closed is shown as `Degraded` |
+| `348658d` | The circuit ignores the cancelled calls; README about returning `false` |
+| `5792e1b` | `DateTimeExtensions` removed |
+| `5db9a85` | `WrapAsync` of `BlockingCircuitBreaker` doesn't hold threads and waits for the test; diagrams of the README corrected |
+| `aa7d95f` | Configuration of the circuit: negative values rejected; `RandomIncrementalBackoff` respects the maximum; warnings and example in the README |
+| `52b4483` | Integration test of the lost channels waits for the management API |
+| `00c56e5` | Configuration of the circuit: errors with messages that tell what to correct, also in the log; name of the section in the health report and in the logs; README of the custom strategies tested |
+| `aa57ed9` | Pool: whoever returns is no longer the owner; name in the health report; README with a tested example and with the sharing patterns, also in the one of RabbitPublisher |
+| `1925e95` | Author of the packages |
+| `a680237` | Pool: requests by order of arrival; starting without exceeding the maximum; creation without the context of the request; message of the timeout |
+| `deff23e` | Pool: broken ones close in the background; `DisposeAsync` waits for everything; places only given after closing; context of the statistics. Publisher: destination checked right after a failure |
+| `c944764` | Test of the circuit with more time for busy machines |
+| `fe355d8` | Pool: shrinking first closes the ones that would be lent last and stops if the load increases; errors of the strategy tell what to correct |
+| `7ce4ddd` | Circuit: the error of an unknown type tells the valid names |
+| `6c18633` | Pool: statistics kept with the log disabled, lost ones counted one by one, right size after a failed creation; health report with what is in use, free, being created and being closed |
+| `db34c66` | RabbitMQ: TLS; the wrong configuration is rejected with what to correct; `PrefetchSize` removed and `Type` obsolete |
+| `f152df9` | RabbitMQ: the renewal of tokens tries again before they expire; the connection doesn't keep the context of whoever opened it; `Heartbeat` and `NetworkRecoveryInterval` validated; the lowest of `MaxChannels` and `ChannelMax` applies; S107 in `RabbitConnectionPool` |
+| `cfaa51d` | Integration tests: context of the connection, and log when the renewal of tokens fails |
+| `b2607c2` | RabbitMQ: the publisher tells why a connection doesn't recover; TLS errors and lack of permission with long names become permanent |
+| `a1b7e27` | Pool: the requests can be cancelled |
+| `4b2ecf2` | Publisher: `PublishResult` with the reason, `CancellationToken`, clearer errors, without depending on Pool; new README and tests |
+| `12277d5` | Integration tests of the result and of the cancellation |
+| `873d4e5` | Publisher: `To` and `Destinations`; the old methods and `Exchanges` become obsolete; the errors tell the destination, the exchange and the queue |
+| `55bddc2` | Integration tests with destinations |
+| `5ac4873` | Publisher: respects the channel limit of the broker and of `MaxSize`; a blocked broker gives `Unavailable` at once and `Degraded` health; the health doesn't need a free channel. Pool: waiting for the lock can be cancelled |
+| `9d11879` | Integration test of the channel limit of the broker |
+| `fe4b100` | Publisher: a message never gets the error of another one; destinations checked again when the connection recovers; `NextPublishSeqNoAsync` removed; `IsStalled` documented |
+| `d306730` | Integration tests of the channel closed by the broker and of the check after recovering |
+| `fb1e9d6` | Publisher: the `Timeout` of a batch restarts on each confirmation; health of all the connections at the same time, with the type and the destination; nothing is done if already cancelled; README about JSON and derived types |
+| `5ed8e43` | Publisher: `PublishBatchAsync`, with the result of each message and the modes `Fast` and `OneByOne` |
+| `01ec3ef` | Integration test of a batch that goes on after the message that failed |
+| `08541d1` | RabbitMQ: the renewal of tokens counts the time from when the connection starts to open |
+| `6764517` | Publisher: configuration checked at startup; `Handler<T>` registered one by one; `Transient`; a single section; errors of the pool of a destination |
+| `b6e9d8a` | Subscriber: asynchronous and injectable `MessageHandler<T>`; cancellable `RegisterAsync`; token in the callback; handlers only before `RegisterAsync`; README |
+| `9603856` | RabbitSubscriber: recovers from a closed channel; closing and pausing in order; `PrefetchCount` 10 by default; unused code removed |
+| `6695582` | RabbitSubscriber: waits while the circuit is open; `InvalidMessageException`; ack failure told apart; logs with the queue. ADR 0001 |
+| `c4f5816` | `CHANGELOG.md` and a link in the release notes of the packages |
+| `8d9416d` | Observability: `Summarize` tells the reason; README about monitoring; S1994 |
+| `f69abb5` | RabbitSubscriber: the health report tells which subscriber, the phase and the cause; `Degraded` while it waits for a resource; README about starting |
+| `266795a` | ADR 0002: the application decides how to answer a monitoring system |
+| `bc6e668` | Circuit and Pool: the registration methods can be chained |
+| `f3ffb21` | README of the circuit: what the events are for, and when they are called |
+| `2513fae` | RabbitSubscriber: empty key refused, error with the existing keys; README with the migration of the factory and the scoped services |
+| `f9e2917` | Circuit: `OnOpen` with context, verified `OnClose`, and the changes in the log |
+| `8ad454d` | Circuit: `CountCancellations`, for those who make timeouts with `CancelAfter` |
+| `1e266b3` | RabbitSubscriber: `PrefetchCount` required |
+| `e0aa875` | Integration tests with TLS |
+| `b1a9dd9` | ADR 0003: the default behaviours, reviewed by who they harm; main README with all the packages |
+| `8102a43` | RabbitSubscriber: `DefaultPrefetchCount` with a name, at 0 |
+| `32356b9` | RabbitSubscriber: when closing, it doesn't wait twice for the same callback |
+| `09894b8` | RabbitMQ 4.3 required; the order, the closing, the recovery and the first messages documented |
+| `3ab9d10` | RabbitSubscriber: `PrefetchCount` read only once, without `DefaultPrefetchCount` |
+| `e247fc7`, `0cfbe49` | Observability: `FastHealthReport` and `FastHealthStatus` |
+| `a9dee75` | New package `FastCSharp.HealthChecks`: the reports in the health checks of .NET |
+| `7a4c96d` | Circuit: the wait doesn't depend on the clock of the machine |
+| `4bdae37` | Pool: `TODO` without effect removed |
+| `967ac53` | `content-type`: the publisher sets `application/json`, and the subscriber rejects other formats; integration tests without repeated queues |
+| `98c939e` | Circuit: the same circuit applied twice counts only once; example with Polly |
+| `6368b39` | Circuit chosen in the configuration of the queue |
+| `85a4314` | Circuit: changing the duration of a backoff in progress no longer loses `OnReset`; two tests that sometimes failed on a slow machine |
+| `16b70d0` | SonarCloud issues, except the ones of the obsolete code (S1133); a test of the publisher that sometimes failed on a slow machine |
+| After PR 13 | Date in `CHANGELOG.md` |

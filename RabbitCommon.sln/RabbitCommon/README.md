@@ -1,5 +1,24 @@
-# FastCSharp's RabbitMQ Common
-Configuration and connection management shared by FastCSharp.RabbitPublisher and FastCSharp.RabbitSubscriber.  
+# FastCSharp.RabbitCommon
+Describe the RabbitMQ connections of an application once, in its configuration: clusters, virtual hosts, credentials, OAuth 2 tokens and TLS. The configuration is checked when the application starts.  
+
+It is shared by [FastCSharp.RabbitPublisher](https://github.com/preira/FastCSharp/blob/main/RabbitPublisher.sln/RabbitPublisher/README.md) and [FastCSharp.RabbitSubscriber](https://github.com/preira/FastCSharp/blob/main/RabbitSubscriber.sln/RabbitSubscriber/README.md), which install it. There is usually no need to reference it directly. Requires .NET 10 and [RabbitMQ 4.3 or later](#topology).  
+
+## Usage
+Install what you need, and it comes along:  
+```Console
+dotnet add package FastCSharp.RabbitPublisher
+dotnet add package FastCSharp.RabbitSubscriber
+```
+All the publishers and subscribers use the same [configuration](#configuration). If it is wrong, the application doesn't start and the exception tells what to correct:  
+```csharp
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddRabbitPublisher<Order>(builder.Configuration);
+builder.Services.AddRabbitSubscriber<Shipping>(builder.Configuration, "SHIPPING_QUEUE");
+builder.Build().Run();
+
+public record Order(int Id);
+public record Shipping(int OrderId);
+```
 
 ## Configuration
 `RabbitConfig` is shared by publishers and subscribers and has three parts:  

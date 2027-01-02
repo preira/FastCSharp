@@ -69,5 +69,6 @@ public sealed class BatchResult<T>(IReadOnlyList<MessageResult<T>> messages, Exc
     /// <summary>Whether all were published. An empty batch is.</summary>
     public bool IsPublished { get; } = messages.All(m => m.Status == PublishStatus.Published);
 
+    /// <summary>Whether all were published.</summary>
     public static implicit operator bool(BatchResult<T> result) => result.IsPublished;
 }

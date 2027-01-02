@@ -16,6 +16,8 @@ public static class CircuitBreakerServiceExtension
     /// if configured with that type. Call it once per protected resource: each circuit breaker is a singleton, 
     /// shared by everyone using that resource. If there are several, inject each one with [FromKeyedServices("SECTION_NAME")].
     /// </summary>
+    /// <param name="services">Where to register it.</param>
+    /// <param name="configuration">The configuration of the application.</param>
     /// <param name="sectionName">The configuration section of this circuit breaker.</param>
     public static IServiceCollection AddCircuitBreaker(
         this IServiceCollection services, 
@@ -50,6 +52,7 @@ public static class CircuitBreakerServiceExtension
     /// <summary>
     /// Adds a backoff strategy, to be chosen with the setting Backoff:Type.
     /// </summary>
+    /// <param name="services">Where to register it.</param>
     /// <param name="type">The name to use in the configuration. Can't be the name of a built-in one.</param>
     /// <param name="create">Called once per circuit breaker. Must return a new instance each time.</param>
     public static IServiceCollection AddBackoffStrategy(
@@ -59,6 +62,7 @@ public static class CircuitBreakerServiceExtension
     /// <summary>
     /// Adds a breaker strategy, to be chosen with the setting Strategy:Type.
     /// </summary>
+    /// <param name="services">Where to register it.</param>
     /// <param name="type">The name to use in the configuration. Can't be the name of a built-in one.</param>
     /// <param name="create">Called once per circuit breaker, with its backoff. Must return a new instance each time.</param>
     public static IServiceCollection AddBreakerStrategy(
@@ -68,6 +72,7 @@ public static class CircuitBreakerServiceExtension
     /// <summary>
     /// Adds a type of circuit breaker, to be chosen with the setting Type. It must use the given strategy.
     /// </summary>
+    /// <param name="services">Where to register it.</param>
     /// <param name="type">The name to use in the configuration. Can't be the name of a built-in one.</param>
     /// <param name="create">Called once per circuit breaker. Must return a new instance each time.</param>
     public static IServiceCollection AddCircuitBreakerType(

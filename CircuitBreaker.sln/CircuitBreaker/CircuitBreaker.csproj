@@ -2,36 +2,19 @@
 
   <PropertyGroup>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
-    <Company>FastCSharp</Company>
-    <Product>FastCSharp</Product>
     <PackageId>FastCSharp.CircuitBreaker</PackageId>
-    <version>4.0.0</version>
+    <version>4.0.1</version>
 
-    <Authors>João Pereira</Authors>
     <AssemblyName>FastCSharp.CircuitBreaker</AssemblyName>
 
-    <Description>Flexible Circuit Breaker implementation that can be configured with a Breaker Strategy and a Backoff Strategy.</Description>
-    <PackageTags>FastCSharp CircuitBreaker BreakerStrategy BackoffStrategy</PackageTags>
-
-   <Copyright>
-      <![CDATA[Copyright © FastCSharp 2023]]>
-    </Copyright>
-
-    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/CircuitBreaker.sln/CircuitBreaker</ProjectUrl>
-
-    <PackageLicenseFile>LICENSE</PackageLicenseFile>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageReleaseNotes>https://github.com/preira/FastCSharp/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <Title>FastCSharp.CircuitBreaker - Circuit breaker for .NET</Title>
+    <Description>Stop calling a resource that is down, such as an HTTP API or a database, and give it time to recover. A circuit breaker configured in appsettings.json and used through dependency injection, with a threshold of consecutive failures, fixed, incremental and random backoffs, events and a health report. Accepts your own strategies.</Description>
+    <PackageTags>fastcsharp;circuit-breaker;circuitbreaker;resilience;fault-tolerance;transient-fault;backoff;dependency-injection</PackageTags>
 
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
-
-  <ItemGroup>
-    <None Include="LICENSE" Pack="true" PackagePath="" />
-    <None Include="README.md" Pack="true" PackagePath="" />
-  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="11.0.1" />

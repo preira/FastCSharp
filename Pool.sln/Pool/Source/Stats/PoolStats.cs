@@ -104,6 +104,7 @@ internal sealed class PoolStats
 /// <summary>
 /// The last periods with the same length, such as the last 60 minutes.
 /// </summary>
+/// <param name="name">What the periods are, such as "minutes".</param>
 /// <param name="length">How many periods to keep, or null to keep them all.</param>
 /// <param name="startOf">The start of the period a date belongs to.</param>
 /// <param name="add">Adds a number of periods to a date.</param>

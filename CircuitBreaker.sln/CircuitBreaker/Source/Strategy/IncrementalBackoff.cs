@@ -24,6 +24,7 @@ public class IncrementalBackoff : IBackoffStrategy
         increment = increments;
         this.maxIncrements = maxIncrements;
     }
+    /// <inheritdoc/>
     public TimeSpan Duration
     {
         get
@@ -36,5 +37,6 @@ public class IncrementalBackoff : IBackoffStrategy
             return backoff + maxIncrements * increment;
         }
     }
+    /// <inheritdoc/>
     public void Reset() => Interlocked.Exchange(ref counter, 0);
 }

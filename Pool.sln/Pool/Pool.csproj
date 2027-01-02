@@ -2,36 +2,20 @@
 
   <PropertyGroup>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
-    <Company>FastCSharp</Company>
-    <Product>FastCSharp</Product>
     <PackageId>FastCSharp.Pool</PackageId>
-    <version>3.0.0</version>
+    <version>3.0.1</version>
 
-    <Authors>João Pereira</Authors>
     <AssemblyName>FastCSharp.Pool</AssemblyName>
 
-    <Description>Asynchronous object pool that creates, lends, checks and closes expensive objects, such as connections.</Description>
-    <PackageTags>FastCSharp Pool ObjectPool Async</PackageTags>
-
-   <Copyright>
-      <![CDATA[Copyright © FastCSharp 2023]]>
-    </Copyright>
-
-    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/Pool.sln/Pool</ProjectUrl>
-
-    <PackageLicenseFile>LICENSE</PackageLicenseFile>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageReleaseNotes>https://github.com/preira/FastCSharp/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <Title>FastCSharp.Pool - Async object pool for .NET</Title>
+    <Description>Reuse objects that are expensive to create, such as connections, instead of creating one for each request. An asynchronous and thread-safe object pool, with a maximum size, wait timeouts and cancellation, that replaces broken objects, shrinks when the load drops, and has statistics and a health report.</Description>
+    <PackageTags>fastcsharp;object-pool;objectpool;connection-pool;pooling;async;thread-safe</PackageTags>
 
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
-  <ItemGroup>
-    <None Include="LICENSE" Pack="true" PackagePath="" />
-    <None Include="README.md" Pack="true" PackagePath="" />
-  </ItemGroup>
   
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Logging" Version="11.0.1" />

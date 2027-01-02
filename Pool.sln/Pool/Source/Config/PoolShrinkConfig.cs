@@ -9,8 +9,11 @@ namespace FastCSharp.Pool;
 /// </summary>
 public class PoolShrinkConfig
 {
+    /// <summary>The Strategy that is a <see cref="LowLoadShrinkStrategy"/>.</summary>
     public const string LowLoad = "LowLoad";
+    /// <summary>The Strategy that is an <see cref="UnusedShrinkStrategy"/>.</summary>
     public const string Unused = "Unused";
+    /// <summary>The Strategy that is a <see cref="CombinedShrinkStrategy"/>.</summary>
     public const string Combined = "Combined";
 
     /// <summary>

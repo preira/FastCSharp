@@ -2,10 +2,15 @@ using Microsoft.Extensions.Logging;
 
 namespace FastCSharp.Circuit.Breaker;
 
-// create a circuit breaker that is Event driven, based on the AbstractBreaker class. 
-// It should be able to be used as a decorator for any method that returns a value or void.
+/// <summary>
+/// A circuit breaker with events. The end of the backoff is noticed at once, and not only in the next call.
+/// </summary>
+/// <remarks>
+/// While the resource is being tested, the other calls of WrapAsync wait for the result instead of failing.
+/// </remarks>
 public class EventDrivenCircuitBreaker : AbstractBreaker, IEventDrivenCircuitBreaker
 {
+    /// <summary>The Type to use in the configuration.</summary>
     public const string TypeName = "EventDrivenCircuitBreaker";
     private volatile CancellationTokenSource? currentBackoff;
 
@@ -63,10 +68,13 @@ public class EventDrivenCircuitBreaker : AbstractBreaker, IEventDrivenCircuitBre
         }
     }
 
+    /// <summary>Creates a closed circuit.</summary>
+    /// <param name="strategy">Decides when to open and close the circuit. Each circuit breaker must have its own.</param>
     protected internal EventDrivenCircuitBreaker(BreakerStrategy strategy) : base(strategy)
     {
     }
 
+    /// <inheritdoc/>
     public override bool Open(TimeSpan duration)
     {
         var hasChanged = base.Open(duration);
@@ -80,18 +88,21 @@ public class EventDrivenCircuitBreaker : AbstractBreaker, IEventDrivenCircuitBre
         return hasChanged;
     }
 
+    /// <inheritdoc/>
     protected override Task OnOpenedAsync(CircuitOpened opened)
     {
         CallAll(openListeners, opened, nameof(OnOpen));
         return Task.CompletedTask;
     }
 
+    /// <inheritdoc/>
     protected override Task OnHalfClosedAsync()
     {
         CallAll<object>(resetListeners, this, nameof(OnReset));
         return Task.CompletedTask;
     }
 
+    /// <inheritdoc/>
     protected override Task OnClosedAsync(CircuitClosed closed)
     {
         CallAll(closeListeners, closed, nameof(OnClose));

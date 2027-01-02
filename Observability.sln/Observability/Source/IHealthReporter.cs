@@ -1,5 +1,8 @@
 namespace FastCSharp.Observability;
 
+/// <summary>
+/// A component that tells how healthy it is.
+/// </summary>
 public interface IHealthReporter
 {
     /// <summary>

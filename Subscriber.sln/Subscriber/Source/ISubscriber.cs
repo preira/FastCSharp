@@ -26,6 +26,11 @@ public delegate Task<bool> OnCancellableMessageCallback<in T>(T? message, Cancel
 /// <returns>The message for the next handler, or for the callback.</returns>
 public delegate Task<T?> MessageHandler<T>(T? message, CancellationToken cancellationToken);
 
+/// <summary>
+/// Changes or checks a message before it is delivered to the callback.
+/// </summary>
+/// <param name="message">The message, or what the previous handler returned.</param>
+/// <returns>The message for the next handler, or for the callback.</returns>
 [Obsolete("Use MessageHandler, which is asynchronous and may be injected. See the README.")]
 public delegate T? Handler<T>(T? message);
 

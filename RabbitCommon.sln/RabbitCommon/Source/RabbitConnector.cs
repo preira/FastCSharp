@@ -95,6 +95,9 @@ public sealed class RabbitConnector
     /// The broker closes the connection when its token expires. For credentials with an expiration, 
     /// this sends new ones after two thirds of their validity and until the connection is closed for good.
     /// </summary>
+    /// <param name="connection">The connection to keep open.</param>
+    /// <param name="provider">Gives the credentials.</param>
+    /// <param name="automaticRecovery">Whether the connection recovers by itself when it is lost.</param>
     /// <param name="requested">When the connection started to open, which may take long. The ones that it used were issued after it.</param>
     internal async Task RenewCredentialsAsync(IConnection connection, ICredentialsProvider provider, bool automaticRecovery, long requested)
     {

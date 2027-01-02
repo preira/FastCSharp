@@ -2,6 +2,12 @@
 
 namespace FastCSharp.Publisher;
 
+/// <summary>
+/// Changes or checks a message before it is published.
+/// </summary>
+/// <typeparam name="M">The type of the message.</typeparam>
+/// <param name="message">The message, or what the previous handler returned.</param>
+/// <returns>The message for the next handler, or to be published.</returns>
 public delegate  Task<M?> Handler<M>(M? message);
 
 /// <summary>

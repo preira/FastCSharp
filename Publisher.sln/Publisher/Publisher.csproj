@@ -2,36 +2,19 @@
 
   <PropertyGroup>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
-    <Company>FastCSharp</Company>
-    <Product>FastCSharp</Product>
     <PackageId>FastCSharp.Publisher</PackageId>
-    <version>4.0.0</version>
+    <version>4.0.1</version>
 
-    <Authors>João Pereira</Authors>
     <AssemblyName>FastCSharp.Publisher</AssemblyName>
   
-    <Description>Package containing Message Queue Publisher SDK.</Description>
-    <PackageTags>FastCSharp Publisher SDK</PackageTags>
-
-   <Copyright>
-      <![CDATA[Copyright © FastCSharp 2023]]>
-    </Copyright>
-
-    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/Publisher.sln/Publisher</ProjectUrl>
-
-    <PackageLicenseFile>LICENSE</PackageLicenseFile>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageReleaseNotes>https://github.com/preira/FastCSharp/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <Title>FastCSharp.Publisher - Message publisher abstractions for .NET</Title>
+    <Description>Publish messages from code that doesn't depend on a message broker. Has the interface IAsyncPublisher&lt;T&gt;, with results that tell whether publishing again may duplicate a message, and batches. Reference it in your libraries, and add FastCSharp.RabbitPublisher to the application to publish to RabbitMQ.</Description>
+    <PackageTags>fastcsharp;publisher;producer;messaging;message-queue;message-broker;abstractions</PackageTags>
 
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
-
-  <ItemGroup>
-    <None Include="LICENSE" Pack="true" PackagePath="" />
-    <None Include="README.md" Pack="true" PackagePath="" />
-  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\Common.sln\Common\Common.csproj" />

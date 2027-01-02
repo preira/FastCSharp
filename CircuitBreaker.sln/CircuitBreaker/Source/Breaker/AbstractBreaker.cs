@@ -30,10 +30,13 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     // The call in progress where this code is running, if any.
     private readonly AsyncLocal<Call?> callInProgress = new();
 
+    /// <summary>Creates a closed circuit.</summary>
+    /// <param name="strategy">Decides when to open and close the circuit. Each circuit breaker must have its own.</param>
     protected AbstractBreaker(BreakerStrategy strategy) : base(strategy)
     {
     }
 
+    /// <summary>Where the changes of the circuit are written.</summary>
     protected internal ILogger Logger { get; internal set; } = NullLogger.Instance;
 
     /// <summary>
@@ -49,6 +52,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     // Only moves forward, at a constant pace. The time of day doesn't: when the clock is corrected, a backoff could last for hours, or end at once.
     private TimeSpan Elapsed => Time.GetElapsedTime(0);
 
+    /// <inheritdoc/>
     public override bool Open(TimeSpan duration)
     {
         lock (stateLock)
@@ -62,6 +66,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
         return true;
     }
 
+    /// <inheritdoc/>
     public override bool Close()
     {
         var hasChanged = ChangeStatus(CircuitStatus.CLOSED);
@@ -69,6 +74,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
         return hasChanged;
     }
 
+    /// <inheritdoc/>
     public override bool Closing()
     {
         var hasChanged = ChangeStatus(CircuitStatus.HALF_CLOSED);
@@ -198,6 +204,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
         return OnClosedAsync(closed);
     }
 
+    /// <inheritdoc/>
     public bool IsOpen
     {
         get
@@ -206,11 +213,15 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
             return Status == CircuitStatus.OPEN;
         }
     }
+    /// <summary>Whether the calls are being executed normally.</summary>
     public bool IsClosed => !IsOpen && Status == CircuitStatus.CLOSED;
+    /// <summary>Whether the backoff is over and the resource is waiting to be tested, or being tested.</summary>
     public bool IsHalfclosed => Status == CircuitStatus.HALF_CLOSED;
 
+    /// <summary>The current status. Unlike IsOpen, reading it doesn't check whether the backoff is over.</summary>
     protected CircuitStatus Status { get { lock (stateLock) return status; } }
 
+    /// <summary>How long until the resource may be tested. Zero if the circuit isn't open.</summary>
     protected TimeSpan RemainingBackoff
     {
         get
@@ -223,6 +234,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
         }
     }
 
+    /// <summary>Ends the backoff now. The circuit only changes when that is noticed: see HalfCloseIfBackoffIsOver.</summary>
     protected void EndBackoff()
     {
         lock (stateLock) backoffEnd = Elapsed;
@@ -231,6 +243,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     private OpenCircuitException NewOpenCircuitException() =>
         new($"The circuit '{Name}' is open.") { RetryAfter = RemainingBackoff };
 
+    /// <inheritdoc/>
     public Func<TResult> Wrap<TResult>(Func<TResult> callback)
     {
         return () =>
@@ -261,6 +274,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
         };
     }
 
+    /// <inheritdoc/>
     public Func<bool> Wrap(Action callback)
     {
         return Wrap(() =>
@@ -270,6 +284,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
         });
     }
 
+    /// <inheritdoc/>
     public Func<TInput, Task<TResult>> WrapAsync<TResult, TInput>(Func<TInput, Task<TResult>> callback)
     {
         return async (input) =>
@@ -296,6 +311,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
         };
     }
 
+    /// <inheritdoc/>
     public Func<Task<TResult>> WrapAsync<TResult>(Func<Task<TResult>> callback)
     {
         var wrapped = WrapAsync<TResult, object?>(_ => callback());
@@ -438,6 +454,7 @@ public abstract class AbstractBreaker : Breaker, ICircuitBreaker
     private static bool IsCancellation(Exception? failure) => 
         failure is OperationCanceledException && failure.InnerException is not TimeoutException;
 
+    /// <inheritdoc/>
     public async Task<IHealthReport> ReportHealthStatusAsync()
     {
         return await Task.Run(() => 

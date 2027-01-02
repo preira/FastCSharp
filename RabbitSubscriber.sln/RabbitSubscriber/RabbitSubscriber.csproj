@@ -2,26 +2,14 @@
 
   <PropertyGroup>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
-    <Company>FastCSharp</Company>
-    <Product>FastCSharp</Product>
     <PackageId>FastCSharp.RabbitSubscriber</PackageId>
-    <version>4.0.0</version>
+    <version>4.0.1</version>
 
-    <Authors>João Pereira</Authors>
     <AssemblyName>FastCSharp.RabbitSubscriber</AssemblyName>
 
-    <Description>Package containing RabbitMQ simplified Subscriber.</Description>
-    <PackageTags>FastCSharp RabbitMQ Subscriber</PackageTags>
-
-   <Copyright>
-      <![CDATA[Copyright © FastCSharp 2023]]>
-    </Copyright>
-
-    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/RabbitSubscriber.sln/RabbitSubscriber</ProjectUrl>
-
-    <PackageLicenseFile>LICENSE</PackageLicenseFile>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageReleaseNotes>https://github.com/preira/FastCSharp/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <Title>FastCSharp.RabbitSubscriber - RabbitMQ consumer for .NET</Title>
+    <Description>Consume RabbitMQ queues in a .NET background service without handling channels, acknowledgements or reconnections yourself. Register a callback for your type of message: each message is acknowledged, returned to the queue or rejected according to its result. Recovers when the connection is lost and, if you choose a circuit breaker, pauses while a resource is down. Requires RabbitMQ 4.3 or later, with quorum queues.</Description>
+    <PackageTags>fastcsharp;rabbitmq;rabbitmq-client;consumer;subscriber;messaging;message-queue;amqp;quorum-queues;backgroundservice</PackageTags>
 
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -32,11 +20,6 @@
     <ProjectReference Include="..\..\Subscriber.sln\Subscriber\Subscriber.csproj" />
     <ProjectReference Include="..\..\Common.sln\Common\Common.csproj" />
     <ProjectReference Include="..\..\RabbitCommon.sln\RabbitCommon\RabbitCommon.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <None Include="LICENSE" Pack="true" PackagePath="" />
-    <None Include="README.md" Pack="true" PackagePath="" />
   </ItemGroup>
 
   <ItemGroup>

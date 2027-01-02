@@ -1,12 +1,22 @@
-# FastCSharp's Publisher
-This package has the interface to publish messages, `IAsyncPublisher<T>`, which doesn't depend on the broker. Your code only needs this package. The application also needs the one that implements it:  
+# FastCSharp.Publisher
+Publish messages from code that doesn't depend on a message broker. This package has the interface, `IAsyncPublisher<T>`, and is all that your libraries need. The application also needs the package that implements it:  
 
 | Broker | Package |
 |---|---|
 | RabbitMQ | [FastCSharp.RabbitPublisher](https://github.com/preira/FastCSharp/blob/main/RabbitPublisher.sln/RabbitPublisher/README.md) |
 
+Requires .NET 10.  
+
 ## Usage
+In the library that publishes:  
+```Console
+dotnet add package FastCSharp.Publisher
+```
 ```csharp
+using FastCSharp.Publisher;
+
+public record Order(int Id);
+
 public class Orders(IAsyncPublisher<Order> publisher)
 {
     public async Task<bool> CreateAsync(Order order, CancellationToken cancellationToken)
@@ -19,6 +29,16 @@ public class Orders(IAsyncPublisher<Order> publisher)
         return result;
     }
 }
+```
+In the application, with `FastCSharp.RabbitPublisher` and [its configuration](https://github.com/preira/FastCSharp/blob/main/RabbitPublisher.sln/RabbitPublisher/README.md#usage):  
+```csharp
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddRabbitPublisher<Order>(builder.Configuration);
+builder.Services.AddScoped<Orders>();
+
+var app = builder.Build();
+app.MapPost("/orders", (Order order, Orders orders, CancellationToken cancellationToken) => orders.CreateAsync(order, cancellationToken));
+app.Run();
 ```
 **`To` chooses a destination of the configuration**, by its key. What it is, such as an exchange and a routing key in RabbitMQ, is only known by the configuration. So your code doesn't change if the topology or the broker does.  
 

@@ -5,6 +5,10 @@ using Microsoft.Extensions.Configuration;
 
 namespace FastCSharp.SDK.Subscriber;
 
+/// <summary>
+/// The base of the subscribers of each broker: it runs the handlers and the circuit breaker before delivering a message to the callback.
+/// </summary>
+/// <typeparam name="T">The type of the messages.</typeparam>
 public abstract class AbstractSubscriber<T>: ISubscriber<T>
 {
     readonly List<MessageHandler<T>> handlers;
@@ -75,6 +79,7 @@ public abstract class AbstractSubscriber<T>: ISubscriber<T>
     /// </summary>
     protected abstract void Dispose(bool disposing);
 
+    /// <summary>Stops receiving messages and releases the resources.</summary>
     public void Dispose()
     {
         // Do not change this code. Put cleanup code in 'Dispose(bool disposing)' method
@@ -94,5 +99,6 @@ public abstract class AbstractSubscriber<T>: ISubscriber<T>
     /// </summary>
     public abstract Task UnSubscribeAsync();
 
+    /// <inheritdoc/>
     public abstract Task<IHealthReport> ReportHealthStatusAsync();
 }    

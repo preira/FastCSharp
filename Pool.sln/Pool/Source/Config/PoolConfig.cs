@@ -1,5 +1,8 @@
 namespace FastCSharp.Pool;
 
+/// <summary>
+/// The settings of a pool.
+/// </summary>
 public class PoolConfig
 {
     /// <summary>
@@ -14,7 +17,9 @@ public class PoolConfig
     /// How many individuals there may be at most. By default 5, or MinSize if it is higher.
     /// </summary>
     public int? MaxSize { get; set; }
+    /// <summary>Whether to create MinSize individuals at once, instead of when they are needed. Disabled by default.</summary>
     public bool? Initialize { get; set; }
+    /// <summary>Whether to gather statistics. By default true, or false for the channels of a publisher.</summary>
     public bool? GatherStats { get; set; }
     /// <summary>
     /// When to write the statistics to the log. Only applies when gathering them.
@@ -35,8 +40,12 @@ public class PoolConfig
     public TimeSpan? CloseTimeout { get; set; }
 }
 
+/// <summary>
+/// When to write the statistics to the log.
+/// </summary>
 public class PoolStatsLogConfig
 {
+    /// <summary>Whether to write them. Enabled by default.</summary>
     public bool Enabled { get; set; } = true;
     /// <summary>
     /// A cron expression with 5 fields, in the local time of the server. By default, every day at 02:00.

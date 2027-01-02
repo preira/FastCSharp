@@ -43,6 +43,15 @@ public class Readme_UnitTest
         }
     }
 
+    // The application around the example, which is compiled in the tests of all the READMEs, in Integration.Tests.
+    private static readonly string[] application =
+    [
+        "using FastCSharp.Pool;",
+        "var builder = Host.CreateApplicationBuilder(args);",
+        "using var host = builder.Build();",
+        "await host.Services.GetRequiredService<Printer>().PrintAsync(\"Hello\"u8.ToArray());"
+    ];
+
     private static string Block(string language)
     {
         var section = File.ReadAllText("README.md").Split("## Usage")[1].Split("\n## ")[0];
@@ -54,7 +63,7 @@ public class Readme_UnitTest
     {
         static IEnumerable<string> Lines(string text) => text.Split('\n').Select(l => l.Trim()).Where(l => l != "");
         var here = Lines(File.ReadAllText("Readme_UnitTest.cs")).ToHashSet();
-        var readme = Lines(Block("csharp")).ToList();
+        var readme = Lines(Block("csharp")).Except(application).ToList();
         Assert.NotEmpty(readme);
         Assert.All(readme, line => Assert.Contains(line, here));
     }

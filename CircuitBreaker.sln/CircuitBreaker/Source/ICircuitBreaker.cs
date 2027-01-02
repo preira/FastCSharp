@@ -12,11 +12,36 @@ namespace FastCSharp.Circuit.Breaker;
 /// </remarks>
 public interface ICircuitBreaker : IHealthReporter
 {
+    /// <summary>Whether the calls are being rejected. It is false when the backoff is over, even if the resource wasn't tested yet.</summary>
     bool IsOpen { get; }
 
+    /// <summary>
+    /// Protects an action. The wrapped function returns true if it ends without an exception.
+    /// The wrapped function throws an <see cref="OpenCircuitException"/>, without calling the callback, while the circuit is open.
+    /// </summary>
+    /// <param name="callback">What uses the resource.</param>
+    /// <returns>The function to call instead of the callback.</returns>
     Func<bool> Wrap(Action callback);
+    /// <summary>
+    /// Protects a function.
+    /// The wrapped function throws an <see cref="OpenCircuitException"/>, without calling the callback, while the circuit is open.
+    /// </summary>
+    /// <param name="callback">What uses the resource.</param>
+    /// <returns>The function to call instead of the callback.</returns>
     Func<TResult> Wrap<TResult>(Func<TResult> callback);
+    /// <summary>
+    /// Protects an asynchronous function.
+    /// The wrapped function throws an <see cref="OpenCircuitException"/>, without calling the callback, while the circuit is open.
+    /// </summary>
+    /// <param name="callback">What uses the resource.</param>
+    /// <returns>The function to call instead of the callback.</returns>
     Func<Task<TResult>> WrapAsync<TResult>(Func<Task<TResult>> callback);
+    /// <summary>
+    /// Protects an asynchronous function with an argument.
+    /// The wrapped function throws an <see cref="OpenCircuitException"/>, without calling the callback, while the circuit is open.
+    /// </summary>
+    /// <param name="callback">What uses the resource.</param>
+    /// <returns>The function to call instead of the callback.</returns>
     Func<TInput, Task<TResult>> WrapAsync<TResult, TInput>(Func<TInput, Task<TResult>> callback);
 }
 

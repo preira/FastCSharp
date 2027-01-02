@@ -2,34 +2,18 @@
 
   <PropertyGroup>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
-    <Company>FastCSharp</Company>
-    <Product>FastCSharp</Product>
     <PackageId>FastCSharp.Observability</PackageId>
-    <version>2.0.0</version>
+    <version>2.0.1</version>
 
-    <Authors>João Pereira</Authors>
     <AssemblyName>FastCSharp.Observability</AssemblyName>
 
-    <Description>Package containing functions to implement observability into FastCSharp libraries.</Description>
-    <PackageTags>FastCSharp Observability Functions</PackageTags>
-
-   <Copyright>
-      <![CDATA[Copyright © FastCSharp 2023]]>
-    </Copyright>
-
-    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/Observability.sln/Observability</ProjectUrl>
-
-    <PackageLicenseFile>LICENSE</PackageLicenseFile>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageReleaseNotes>https://github.com/preira/FastCSharp/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <Title>FastCSharp.Observability - Health reports for .NET components</Title>
+    <Description>Find out which component of an application isn't healthy, and why. Has the interface IHealthReporter and a tree of reports, which can be written as JSON or summarized to what is wrong. Implemented by the publishers, subscribers, circuit breakers and pools of FastCSharp, and by your own components. Has no dependencies.</Description>
+    <PackageTags>fastcsharp;observability;health;health-report;monitoring;diagnostics</PackageTags>
 
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
-  <ItemGroup>
-    <None Include="LICENSE" Pack="true" PackagePath="" />
-    <None Include="README.md" Pack="true" PackagePath="" />
-  </ItemGroup>
 </Project>
