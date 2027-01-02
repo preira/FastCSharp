@@ -3,7 +3,7 @@
   <PropertyGroup>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <PackageId>FastCSharp.Subscriber</PackageId>
-    <version>4.0.0</version>
+    <version>4.0.1</version>
 
     <AssemblyName>FastCSharp.Subscriber</AssemblyName>
 

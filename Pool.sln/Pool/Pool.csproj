@@ -3,7 +3,7 @@
   <PropertyGroup>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <PackageId>FastCSharp.Pool</PackageId>
-    <version>3.0.0</version>
+    <version>3.0.1</version>
 
     <AssemblyName>FastCSharp.Pool</AssemblyName>
 
