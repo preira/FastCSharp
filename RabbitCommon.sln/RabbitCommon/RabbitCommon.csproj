@@ -2,36 +2,19 @@
 
   <PropertyGroup>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
-    <Company>FastCSharp</Company>
-    <Product>FastCSharp</Product>
     <PackageId>FastCSharp.RabbitCommon</PackageId>
     <version>3.0.0</version>
 
-    <Authors>João Pereira</Authors>
     <AssemblyName>FastCSharp.RabbitCommon</AssemblyName>
 
-    <Description>Package shared assets for RabbitPublisher and RabbitSubscriber.</Description>
-    <PackageTags>FastCSharp RabbitMQ Publisher Subscriber</PackageTags>
-
-   <Copyright>
-      <![CDATA[Copyright © FastCSharp 2023]]>
-    </Copyright>
-
-    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/RabbitCommon.sln/RabbitCommon</ProjectUrl>
-
-    <PackageLicenseFile>LICENSE</PackageLicenseFile>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageReleaseNotes>https://github.com/preira/FastCSharp/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <Title>FastCSharp.RabbitCommon - RabbitMQ configuration for FastCSharp</Title>
+    <Description>Describe the RabbitMQ connections of an application once, in appsettings.json: clusters, virtual hosts, credentials, OAuth 2 tokens and TLS. The configuration is checked when the application starts. Shared by FastCSharp.RabbitPublisher and FastCSharp.RabbitSubscriber, which install it: there is usually no need to reference it directly.</Description>
+    <PackageTags>fastcsharp;rabbitmq;rabbitmq-client;configuration;connection;tls;oauth2;amqp</PackageTags>
 
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
-
-  <ItemGroup>
-    <None Include="LICENSE" Pack="true" PackagePath="" />
-    <None Include="README.md" Pack="true" PackagePath="" />
-  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="11.0.1" />

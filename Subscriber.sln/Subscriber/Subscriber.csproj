@@ -2,36 +2,19 @@
 
   <PropertyGroup>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
-    <Company>FastCSharp</Company>
-    <Product>FastCSharp</Product>
     <PackageId>FastCSharp.Subscriber</PackageId>
     <version>4.0.0</version>
 
-    <Authors>João Pereira</Authors>
     <AssemblyName>FastCSharp.Subscriber</AssemblyName>
 
-    <Description>Package containing Message Queue Subscriber SDK.</Description>
-    <PackageTags>FastCSharp SDK Subscriber MessageQueue</PackageTags>
+    <Title>FastCSharp.Subscriber - Message subscriber abstractions for .NET</Title>
+    <Description>Process messages in code that doesn't depend on a message broker. Has the interface ISubscriber&lt;T&gt;, with asynchronous callbacks, message handlers, pause and resume. Reference it in your libraries, and add FastCSharp.RabbitSubscriber to the application to consume from RabbitMQ.</Description>
+    <PackageTags>fastcsharp;subscriber;consumer;messaging;message-queue;message-broker;abstractions</PackageTags>
 
-   <Copyright>
-      <![CDATA[Copyright © FastCSharp 2023]]>
-    </Copyright>
-
-    <ProjectUrl>https://github.com/preira/FastCSharp/tree/main/Subscriber.sln/Subscriber</ProjectUrl>
-
-    <PackageLicenseFile>LICENSE</PackageLicenseFile>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageReleaseNotes>https://github.com/preira/FastCSharp/blob/main/CHANGELOG.md</PackageReleaseNotes>
-    
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
-
-  <ItemGroup>
-    <None Include="LICENSE" Pack="true" PackagePath="" />
-    <None Include="README.md" Pack="true" PackagePath="" />
-  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\Observability.sln\Observability\Observability.csproj" />
