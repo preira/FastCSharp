@@ -1,5 +1,38 @@
-# Observability
-Tells how each component is. Publishers, subscribers, pools and circuit breakers implement `IHealthReporter`:  
+# FastCSharp.Observability
+Find out which component of an application isn't healthy, and why. Each component reports its health, and the reports are joined in a tree that can be written as JSON, or summarized to what is wrong.  
+
+The publishers, subscribers, circuit breakers and pools of FastCSharp already report theirs, and install this package. Reference it directly to report the health of your own components. Requires .NET 10, and has no dependencies.  
+
+## Usage
+```Console
+dotnet add package FastCSharp.Observability
+```
+Implement `IHealthReporter` in your component, and add its report to the one of the application:  
+```csharp
+using FastCSharp.Observability;
+
+var report = new FastHealthReport("orders-api", FastHealthStatus.Healthy);
+report.AddDependency(await new DiskSpace(minimum: long.MaxValue).ReportHealthStatusAsync());
+Console.WriteLine(report.Summarize());
+
+public class DiskSpace(long minimum) : IHealthReporter
+{
+    public Task<IHealthReport> ReportHealthStatusAsync()
+    {
+        var free = new DriveInfo(Path.GetFullPath(".")).AvailableFreeSpace;
+        return Task.FromResult<IHealthReport>(free < minimum
+            ? new FastHealthReport("disk", FastHealthStatus.Unhealthy, $"Only {free} bytes are free")
+            : new FastHealthReport("disk", FastHealthStatus.Healthy));
+    }
+}
+```
+The disk never has that much space, so it writes what is wrong:  
+```json
+{"name":"orders-api","status":"Healthy","dependencies-count":"1","dependencies":[{"name":"disk","status":"Unhealthy","description":"Only 217949691904 bytes are free","dependencies-count":"0","dependencies":[]}]}
+```
+
+## Reports
+Publishers, subscribers, pools and circuit breakers implement `IHealthReporter`:  
 ```csharp
 IHealthReport report = await publisher.ReportHealthStatusAsync();
 ```

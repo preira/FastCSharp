@@ -1,7 +1,12 @@
-# CircuitBreaker
-Circuit breaker implements a circuit breaker that releafs the de developer from implementing complex logic.
+# FastCSharp.CircuitBreaker
+Stop calling a resource that is down, such as an HTTP API or a database, and give it time to recover. This circuit breaker for .NET is described in the configuration and used through dependency injection.  
 
-It is a flexible implementation using BreakerStrategies and BackoffStrategies to provide multiple choices when implementing a breaker for your circuit.
+* Opens after a number of consecutive failures, and tests the resource with a single call before closing.
+* Has fixed, incremental and random backoffs, and accepts [your own strategies](#your-own-strategies).
+* Has [events](#events) to alert someone or to pause something else, and a health report.
+* Pauses a [FastCSharp.RabbitSubscriber](https://github.com/preira/FastCSharp/blob/main/RabbitSubscriber.sln/RabbitSubscriber/README.md) while the circuit is open, [without changing its code](#in-a-subscriber).
+
+Requires .NET 10. It doesn't retry by itself.  
 
 ## Should you use one?
 No FastCSharp package uses a circuit breaker unless you do, because the library can't tell which failures matter in your application, nor how many are normal. See [why](https://github.com/preira/FastCSharp/blob/main/docs/adr/0001-circuit-breakers-are-chosen-by-the-application.md). **Choose the strategy with your own data**: how often the resource fails when it is healthy, how long its failures last, and how much it costs to try.  
@@ -19,6 +24,9 @@ No FastCSharp package uses a circuit breaker unless you do, because the library 
 * To compare, set `"Enabled": false`: the code doesn't change.
 
 ## Usage
+```Console
+dotnet add package FastCSharp.CircuitBreaker
+```
 Describe the circuit breaker in `appsettings.json`:  
 ```json
   "CircuitBreaker": {
@@ -59,6 +67,7 @@ Throw a `CircuitException` when the protected resource fails. Like `OpenCircuitE
 
 The `RetryAfter` of an `OpenCircuitException` is what remains of the backoff. The subscribers of FastCSharp stop receiving messages until then, by themselves. The [events](#events) are for whatever else your application does when the circuit opens.  
 
+### Several resources
 A circuit breaker is a singleton: everyone who injects it shares the same circuit. Register one for each resource you want to protect, giving the name of its configuration section, and choose it with that name:  
 ```csharp
 builder.Services.AddCircuitBreaker(builder.Configuration, "CatalogBreaker");
@@ -343,7 +352,7 @@ flowchart TD
     K -- No --> M[Rethrow the Exception]
     L --> M
     L --> O[Start Backoff Timer]
-    O --> N["´After Backoff, Try to Close 
+    O --> N["`After Backoff, Try to Close 
             (Trigger OnReset Event)`"]
 ```
 

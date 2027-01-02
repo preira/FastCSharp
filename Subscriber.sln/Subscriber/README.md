@@ -1,12 +1,29 @@
-# FastCSharp's Subscriber  
-This package has the interface to receive messages, `ISubscriber<T>`, which doesn't depend on the broker. Your code only needs this package. The application also needs the one that implements it:  
+# FastCSharp.Subscriber  
+Process messages in code that doesn't depend on a message broker. This package has the interface, `ISubscriber<T>`, and is all that your libraries need. The application also needs the package that implements it:  
 
 | Broker | Package |
 |---|---|
 | RabbitMQ | [FastCSharp.RabbitSubscriber](https://github.com/preira/FastCSharp/blob/main/RabbitSubscriber.sln/RabbitSubscriber/README.md) |
 
+Requires .NET 10.  
+
 ## Usage
+In the library that processes the messages:  
+```Console
+dotnet add package FastCSharp.Subscriber
+dotnet add package Microsoft.Extensions.Hosting.Abstractions
+```
 ```csharp
+using FastCSharp.Subscriber;
+using Microsoft.Extensions.Hosting;
+
+public record Order(int Id);
+
+public interface IOrders
+{
+    Task SaveAsync(Order order, CancellationToken cancellationToken);
+}
+
 public class Worker(ISubscriber<Order> subscriber, IOrders orders) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -17,6 +34,23 @@ public class Worker(ISubscriber<Order> subscriber, IOrders orders) : BackgroundS
             await orders.SaveAsync(order, cancellationToken);
             return true;
         }, stoppingToken);
+    }
+}
+```
+In the application, with `FastCSharp.RabbitSubscriber` and [its configuration](https://github.com/preira/FastCSharp/blob/main/RabbitSubscriber.sln/RabbitSubscriber/README.md#usage):  
+```csharp
+var builder = Host.CreateApplicationBuilder(args);
+builder.Services.AddRabbitSubscriber<Order>(builder.Configuration, "ORDERS_Q");
+builder.Services.AddSingleton<IOrders, LoggedOrders>();
+builder.Services.AddHostedService<Worker>();
+builder.Build().Run();
+
+public class LoggedOrders(ILogger<LoggedOrders> logger) : IOrders
+{
+    public Task SaveAsync(Order order, CancellationToken cancellationToken)
+    {
+        logger.LogInformation("Received {Order}", order);
+        return Task.CompletedTask;
     }
 }
 ```

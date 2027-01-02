@@ -1,9 +1,36 @@
-# Pool
-Object Pool composed by individuals that can be used and reused. When disposed, individuals are returned to the pool making this an easy to use, Thread safe object pool.
+# FastCSharp.Pool
+Reuse objects that are expensive to create, such as connections, instead of creating one for each request. An asynchronous and thread-safe object pool for .NET.  
+
+* Waits for an object without using a thread, up to a timeout, and can be cancelled.
+* Never has more than the maximum size, and [shrinks](#reducing-the-pool) when the load drops.
+* [Replaces](#broken-individuals) the objects that break, and the ones that were never returned.
+* Has [statistics](#statistics) and a health report.
+
+Each object of the pool is called an individual. Requires .NET 10.  
 
 ## Usage
-Extend `Individual` with what can be done with the value, and create a pool that knows how to create it:  
+```Console
+dotnet add package FastCSharp.Pool
+```
+Extend `Individual` with what can be done with the value, and create a pool that knows how to create it. This is the `Program.cs` of a project created with `dotnet new worker`:  
 ```csharp
+using System.Net.Sockets;
+using FastCSharp.Pool;
+
+var builder = Host.CreateApplicationBuilder(args);
+builder.Services.AddSingleton<Printer>();
+builder.Services.AddSingleton<IAsyncPool<Connection>>(services => new AsyncPool<Connection, TcpClient>(
+    async () =>
+    {
+        var client = new TcpClient();
+        await client.ConnectAsync(builder.Configuration["Printer:Host"]!, builder.Configuration.GetValue<int>("Printer:Port"));
+        return new Connection(client);
+    },
+    services.GetRequiredService<ILoggerFactory>(),
+    builder.Configuration.GetSection("Printer:Pool").Get<PoolConfig>()));
+using var host = builder.Build();
+await host.Services.GetRequiredService<Printer>().PrintAsync("Hello"u8.ToArray());
+
 // Lends a connection. Never gives the value to the caller, who could use it after returning it.
 public class Connection(TcpClient client) : Individual<TcpClient>(client)
 {
@@ -31,17 +58,6 @@ public class Printer(IAsyncPool<Connection> pool)
         await connection.SendAsync(this, data);
     }
 }
-
-builder.Services.AddSingleton<Printer>();
-builder.Services.AddSingleton<IAsyncPool<Connection>>(services => new AsyncPool<Connection, TcpClient>(
-    async () =>
-    {
-        var client = new TcpClient();
-        await client.ConnectAsync(builder.Configuration["Printer:Host"]!, builder.Configuration.GetValue<int>("Printer:Port"));
-        return new Connection(client);
-    },
-    services.GetRequiredService<ILoggerFactory>(),
-    builder.Configuration.GetSection("Printer:Pool").Get<PoolConfig>()));
 ```
 ```json
 {

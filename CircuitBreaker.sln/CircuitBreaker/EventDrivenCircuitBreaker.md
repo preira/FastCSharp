@@ -1,23 +1,23 @@
-# EventDrivenCircuitBreaker: concorrência
+# EventDrivenCircuitBreaker: concurrency
 
-O circuito pode mudar de estado por três vias: uma chamada protegida, `CancelBackoff()` e a tarefa que espera pelo fim da pausa.
+The state of the circuit may be changed in three ways: by a protected call, by `CancelBackoff()` and by the task that waits for the end of the backoff.
 
 ```mermaid
 stateDiagram-v2
     [*] --> CLOSED
-    CLOSED --> OPEN: demasiadas falhas (OnOpen)
-    OPEN --> HALF_CLOSED: fim da pausa ou CancelBackoff (OnReset)
-    HALF_CLOSED --> CLOSED: a chamada de teste teve sucesso (OnClose)
-    HALF_CLOSED --> OPEN: a chamada de teste falhou (OnOpen, com IsReopening)
+    CLOSED --> OPEN: too many failures (OnOpen)
+    OPEN --> HALF_CLOSED: end of the backoff, or CancelBackoff (OnReset)
+    HALF_CLOSED --> CLOSED: the test call succeeded (OnClose)
+    HALF_CLOSED --> OPEN: the test call failed (OnOpen, with IsReopening)
 ```
 
-Garantias:
+Guarantees:
 
-- **Cada mudança de estado é atómica** e notifica os eventos uma só vez, mesmo com várias vias em simultâneo.
-- **O resultado de uma chamada é avaliado e aplicado com o lock**, por isso o circuito não pode abrir a meio e ser fechado por um sucesso anterior.
-- **Os eventos são chamados fora do lock**, por isso podem usar o circuito, e até voltar a abri-lo.
-- **Os eventos são chamados por ordem, sem esperar que terminem.** Um listener demorado, como um subscriber à espera da sua fila, não atrasa os outros, e o `OnReset` pode ser chamado antes de os do `OnOpen` terminarem. Um listener que falhe é registado no log e não afeta os outros, nem a recuperação.
-- **O `OnClose` só é chamado depois de o circuito ter aberto**, e diz desde quando. O argumento de cada evento é criado com o lock, por isso descreve a mudança que o causou, mesmo que o circuito já tenha mudado outra vez.
-- **Cada abertura tem a sua pausa.** A tarefa de uma abertura anterior não interrompe a pausa da seguinte.
-- **Só uma chamada testa o recurso** em `HALF_CLOSED`. As outras chamadas assíncronas esperam pelo resultado. Se demorar mais do que a pausa, é substituída por outra e o seu resultado é ignorado.
-- **Uma chamada iniciada antes da abertura é ignorada**, porque o seu resultado nada diz sobre o estado atual do recurso.
+- **Each change of state is atomic** and raises its events only once, even when several of these happen at the same time.
+- **The result of a call is evaluated and applied with the lock**, so the circuit can't open halfway and be closed by an earlier success.
+- **The events are raised outside the lock**, so they may use the circuit, and even open it again.
+- **The events are raised in order, without waiting for them to end.** A slow listener, such as a subscriber waiting for its queue, doesn't delay the others, and `OnReset` may be called before the listeners of `OnOpen` end. A listener that fails is logged, and affects neither the others nor the recovery.
+- **`OnClose` is only raised after the circuit has opened**, and tells since when. The argument of each event is created with the lock, so it describes the change that caused it, even if the circuit has changed again meanwhile.
+- **Each opening has its own backoff.** The task of an earlier opening doesn't interrupt the backoff of the next one.
+- **A single call tests the resource** in `HALF_CLOSED`. The other asynchronous calls wait for the result. If the test takes longer than the backoff, it is replaced by another one and its result is ignored.
+- **A call that started before the circuit opened is ignored**, because its result tells nothing about the current state of the resource.

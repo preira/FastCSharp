@@ -1,6 +1,12 @@
-# FastCSharp's RabbitMQ Publisher  
-RabbitPublisher provides a simple approach for publishing messages to a RabbitMQ exchange.  
-It is a wrapper around the [RabbitMQ.Client](https://www.nuget.org/packages/RabbitMQ.Client/) library.
+# FastCSharp.RabbitPublisher  
+Publish messages to RabbitMQ from .NET without managing connections, channels or publisher confirms yourself. It is built on the official [RabbitMQ.Client](https://www.nuget.org/packages/RabbitMQ.Client/) library.  
+
+* [Tells what happened](#when-publishing-fails) to each message: published, refused, unconfirmed or not sent.
+* [Shares connections and channels](#connections-and-channels) safely among threads, and recovers when the connection is lost.
+* Publishes [batches](#batch-publishing) without waiting for each confirmation.
+* Your code chooses a [destination](#destinations) by its key. The exchange and the routing key are in the configuration.
+
+**Requires .NET 10 and RabbitMQ 4.3 or later.** The exchanges and queues must already exist: it doesn't declare them.  
 
 ## Usage
 Create a new minimal API project.

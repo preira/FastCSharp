@@ -1,10 +1,14 @@
-# FastCSharp's RabbitMQ Subscriber  
-RabbitSubscriber provides a simple approach for subscribing to a RabbitMQ queue.  
-It is a wrapper around the [RabbitMQ.Client](https://www.nuget.org/packages/RabbitMQ.Client/) library.  
+# FastCSharp.RabbitSubscriber  
+Consume RabbitMQ queues in a .NET background service without handling channels, acknowledgements or reconnections yourself. It is built on the official [RabbitMQ.Client](https://www.nuget.org/packages/RabbitMQ.Client/) library.  
 
-**Requires RabbitMQ 4.3 or later**, and [quorum queues](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#topology).  
+* Acknowledges, returns to the queue or rejects each message, [according to what your callback does](#failures).
+* Waits for the broker and the queue when the application starts, and recovers when the connection is lost.
+* Pauses while a resource is down, if you choose a [circuit breaker](#adding-a-circuit-breaker).
+* Reports its [health](#health), with the reason.
 
-## Usage  
+**Requires .NET 10, RabbitMQ 4.3 or later**, and [quorum queues](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#topology).  
+
+## Usage
 Create a new worker project.
 ```Console
 dotnet new worker -o BasicSubscriber
@@ -27,10 +31,10 @@ Add the following configuration to `appsettings.json`.
   }
 ```
 
-Go to the Rabbit Management UI and create a new queue named `test.direct.q`. You may bind it to the `amq.direct` exchange if you want to publish messages with a Publisher.
+Go to the Rabbit Management UI and create a new queue named `test.direct.q`, of the type `quorum`. You may bind it to the `amq.direct` exchange if you want to publish messages with a Publisher.
 
 Replace the code in `Program.cs` with the one below.  
-```csharp   
+```csharp
 var builder = Host.CreateApplicationBuilder(args);
 builder.Services.AddRabbitSubscriber<string>(builder.Configuration, "DIRECT_QUEUE");
 builder.Services.AddHostedService<Worker>();
@@ -65,7 +69,7 @@ To use a `DbContext`, or any other service with a scope, see [Services with a sc
 ### Several queues with the same message type
 Register each queue and choose one with its key:  
 ```csharp
-public class Worker([FromKeyedServices("DIRECT_QUEUE")] ISubscriber<string> subscriber) : BackgroundService
+public class Worker([FromKeyedServices("DIRECT_QUEUE")] ISubscriber<string> subscriber) : BackgroundService { ... }
 ```
 
 ## Configuration
