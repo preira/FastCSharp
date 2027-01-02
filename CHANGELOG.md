@@ -1,7 +1,7 @@
 # Changelog
 Only the changes that may break an application or surprise who operates it. Each README has the whole list, in its section about migrating.
 
-## Unreleased
+## 2027-01-02
 All the packages have a new patch version: CircuitBreaker, Publisher, Subscriber and RabbitSubscriber 4.0.1, Pool, RabbitCommon and RabbitPublisher 3.0.1, Common and Observability 2.0.1, and HealthChecks 1.0.1.
 
 The code is the same. The packages now have an icon, the documentation that the editors show, and better descriptions.
