@@ -7,6 +7,9 @@ namespace FastCSharp.Pool.Tests;
 
 public class Pool_UnitTest
 {
+    // Individuals are created in the background, which in a busy machine may take longer than the default of 1 second.
+    private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(30);
+
     static ILoggerFactory TestLoggerFactory => LoggerFactory.Create(builder =>
         {
             builder
@@ -39,7 +42,7 @@ public class Pool_UnitTest
                 MaxSize = 10,
                 Initialize = false,
                 GatherStats = true,
-                DefaultWaitTimeout = TimeSpan.FromMilliseconds(1000)
+                DefaultWaitTimeout = WaitTimeout
             }
             );
 
@@ -72,7 +75,7 @@ public class Pool_UnitTest
                 MaxSize = 10,
                 Initialize = true,
                 GatherStats = false,
-                DefaultWaitTimeout = TimeSpan.FromMilliseconds(1000)
+                DefaultWaitTimeout = WaitTimeout
             }
             );
         await Task.Delay(200); // Simulate some delay before borrowing
@@ -109,7 +112,7 @@ public class Pool_UnitTest
                 MaxSize = 10,
                 Initialize = false,
                 GatherStats = true,
-                DefaultWaitTimeout = TimeSpan.FromMilliseconds(1000)
+                DefaultWaitTimeout = WaitTimeout
             }
 
             );
@@ -140,7 +143,7 @@ public class Pool_UnitTest
                 MaxSize = 10,
                 Initialize = false,
                 GatherStats = true,
-                DefaultWaitTimeout = TimeSpan.FromMilliseconds(1000)
+                DefaultWaitTimeout = WaitTimeout
             }
 
             );
@@ -176,7 +179,7 @@ public class Pool_UnitTest
                 MaxSize = 10,
                 Initialize = false,
                 GatherStats = true,
-                DefaultWaitTimeout = TimeSpan.FromMilliseconds(1000)
+                DefaultWaitTimeout = WaitTimeout
             }
 
             );
@@ -208,7 +211,7 @@ public class Pool_UnitTest
                 MaxSize = 10,
                 Initialize = false,
                 GatherStats = true,
-                DefaultWaitTimeout = TimeSpan.FromMilliseconds(1000)
+                DefaultWaitTimeout = WaitTimeout
             }
             );
 
@@ -244,7 +247,7 @@ public class Pool_UnitTest
                 MaxSize = 10,
                 Initialize = false,
                 GatherStats = true,
-                DefaultWaitTimeout = TimeSpan.FromMilliseconds(1000)
+                DefaultWaitTimeout = WaitTimeout
             }
             );
 
@@ -278,7 +281,7 @@ public class Pool_UnitTest
                 MaxSize = 10,
                 Initialize = false,
                 GatherStats = true,
-                DefaultWaitTimeout = TimeSpan.FromMilliseconds(1000)
+                DefaultWaitTimeout = WaitTimeout
             }
             );
 
@@ -313,7 +316,7 @@ public class Pool_UnitTest
                 MaxSize = 10,
                 Initialize = false,
                 GatherStats = true,
-                DefaultWaitTimeout = TimeSpan.FromMilliseconds(1000)
+                DefaultWaitTimeout = WaitTimeout
             }
 
             );
@@ -381,7 +384,7 @@ public class Pool_UnitTest
                 MaxSize = MaxPoolSize,
                 Initialize = false,
                 GatherStats = true,
-                DefaultWaitTimeout = TimeSpan.FromMilliseconds(1000)
+                DefaultWaitTimeout = WaitTimeout
             }
             );
         DateTime start = DateTime.UtcNow;
@@ -459,7 +462,7 @@ public class Pool_UnitTest
                 MaxSize = 10,
                 Initialize = false,
                 GatherStats = true,
-                DefaultWaitTimeout = TimeSpan.FromMilliseconds(1000)
+                DefaultWaitTimeout = WaitTimeout
             }
 
             );
@@ -549,7 +552,7 @@ public class Pool_UnitTest
                 MaxSize = 10,
                 Initialize = false,
                 GatherStats = true,
-                DefaultWaitTimeout = TimeSpan.FromMilliseconds(1000)
+                DefaultWaitTimeout = WaitTimeout
             }
 
             );

@@ -354,6 +354,25 @@ public class Rabbit_IntegrationTest
     }
 
     [IntegrationFact]
+    public async Task TheValuesDecideWhoReceivesTheMessage()
+    {
+        await Broker.DeclareAsync("values");
+        var configuration = Broker.Configuration("values");
+        configuration["RabbitConfig:Publishers:0:Destinations:SALES:RoutingKey"] = "{what}";
+        await using var services = Services(configuration);
+        var received = await Consume(services.GetRequiredKeyedService<ISubscriber<Order>>("SALES_Q"));
+        var publisher = services.GetRequiredService<IAsyncPublisher<Order>>();
+
+        // The queue is only bound to "new", and all use the same channels.
+        foreach (var (id, what) in new[] { (1, "new"), (2, "old"), (3, "new"), (4, "old"), (5, "new") })
+        {
+            Assert.True(await publisher.To("SALES", new() { ["what"] = what }).PublishAsync(new Order(id)));
+        }
+        await Received(received, 1, 3, 5);
+        Assert.Equal(3, received.Count);
+    }
+
+    [IntegrationFact]
     public async Task TheObsoleteConfigurationAndMethodsStillWork()
     {
         await Broker.DeclareAsync("obsolete");

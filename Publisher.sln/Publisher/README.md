@@ -59,6 +59,13 @@ app.Run();
 * An empty batch is `Published`, without contacting the broker.
 * Return a `bool` from an endpoint, and not the `PublishResult`, which would be written as a JSON object.
 
+### Destinations with values
+When the destination depends on a value, such as the country of an order, give it to `To`. The configuration has its name, and decides what to do with it, such as [in RabbitMQ](https://github.com/preira/FastCSharp/blob/main/RabbitPublisher.sln/RabbitPublisher/README.md#routing-keys-with-values):  
+```csharp
+await publisher.To("ORDER_EVENTS", new() { ["what"] = "paid", ["country"] = "pt" }).PublishAsync(order, cancellationToken);
+```
+The values are checked by `To`, which throws an `ArgumentException` that tells everything that is wrong.  
+
 ## Batches
 `PublishAsync(messages)` is enough if the whole batch may be published again when it fails. To know what happened to each message, use `PublishBatchAsync`:  
 ```csharp
@@ -89,6 +96,9 @@ if (!result)
 * If it is cancelled after sending the first message, it returns what happened to each one. Before that, it throws an `OperationCanceledException`.
 * It still throws, before sending anything, if a message can't be serialized or a handler fails. The handlers run again for the messages that are published again.
 * `Message` is the object that you gave, and not what the handlers returned.
+
+## Migrating to 4.1
+* `To` with values is new. Other implementations of the interface still compile, and throw a `NotSupportedException` until they implement it.
 
 ## Migrating to 4.0
 * `PublishBatchAsync` is new. Mocks and other implementations of the interface need it.

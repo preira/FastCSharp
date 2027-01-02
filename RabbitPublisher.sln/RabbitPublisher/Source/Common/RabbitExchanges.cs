@@ -6,7 +6,7 @@ namespace FastCSharp.RabbitPublisher.Common;
 
 internal record RabbitExchange(ExchangeConfig Config, TimeSpan Timeout, string PoolName, IRabbitConnectionPool Pool);
 
-internal record RabbitDestination(RabbitExchange Exchange, string? Queue, string? RoutingKey);
+internal record RabbitDestination(RabbitExchange Exchange, string? Queue, RoutingKeyTemplate RoutingKey);
 
 /// <summary>
 /// Finds a destination, or an exchange, and the connection pool to reach it. There is a pool for each configured publisher.
@@ -24,6 +24,8 @@ internal sealed class RabbitExchanges : IDisposable, IAsyncDisposable
 
     internal RabbitExchanges(RabbitConfig config, Func<RabbitPublisherConfig, IRabbitConnectionPool> newPool)
     {
+        // Before creating any pool, which may already open its connections.
+        var routingKeys = config.Publishers.SelectMany(p => p.Destinations).ToDictionary(d => d.Key, d => new RoutingKeyTemplate(d.Key, d.Value.RoutingKey));
         foreach (var publisher in config.Publishers.Where(p => Keys(p).Any()))
         {
             var pool = newPool(publisher);
@@ -31,7 +33,7 @@ internal sealed class RabbitExchanges : IDisposable, IAsyncDisposable
             foreach (var (key, destination) in publisher.Destinations)
             {
                 var exchange = new RabbitExchange(new() { Name = destination.Exchange }, publisher.Timeout, poolName, pool);
-                destinations.Add(key, new(exchange, destination.Queue, destination.RoutingKey));
+                destinations.Add(key, new(exchange, destination.Queue, routingKeys[key]));
             }
 #pragma warning disable CS0618 // They are obsolete, but still accepted.
             foreach (var (key, exchange) in publisher.Exchanges)

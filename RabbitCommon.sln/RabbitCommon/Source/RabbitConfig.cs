@@ -198,6 +198,7 @@ public class DestinationConfig
     public string? Exchange { get; set; }
     /// <summary>
     /// Who receives the message is up to the topology, and may be no one.
+    /// It may have names in braces, such as order.{country}, whose values are given by the code when it chooses the destination.
     /// </summary>
     public string? RoutingKey { get; set; }
     /// <summary>

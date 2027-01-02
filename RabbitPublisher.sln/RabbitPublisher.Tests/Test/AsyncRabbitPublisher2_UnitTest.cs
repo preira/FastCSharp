@@ -37,7 +37,8 @@ public class AsyncRabbitPublisherTests
             {
                 ["ex"] = new() { Exchange = "ex" },
                 ["TO_ROUTE"] = new() { Exchange = "ex", RoutingKey = "rk" },
-                ["TO_QUEUE"] = new() { Exchange = "ex", Queue = "q" }
+                ["TO_QUEUE"] = new() { Exchange = "ex", Queue = "q" },
+                ["EVENTS"] = new() { Exchange = "ex", RoutingKey = "order.{what}.{country}" }
             }
         };
         exchanges = new RabbitExchanges(new RabbitConfig { Publishers = { publisher } }, _ => poolMock.Object);
@@ -64,7 +65,7 @@ public class AsyncRabbitPublisherTests
     {
         var error = Assert.Throws<ArgumentException>(() => new AsyncRabbitPublisher<string>(exchanges, loggerFactory).To("TO_ROUT"));
         Assert.Contains("'TO_ROUT'", error.Message);
-        Assert.Contains("ex, TO_ROUTE, TO_QUEUE", error.Message);
+        Assert.Contains("ex, TO_ROUTE, TO_QUEUE, EVENTS", error.Message);
     }
 
     [Fact]
@@ -518,6 +519,7 @@ public class AsyncRabbitPublisherTests
         {
             (publisher.To("TO_QUEUE"), "destination 'TO_QUEUE', exchange 'ex', queue 'q'"),
             (publisher.To("TO_ROUTE"), "destination 'TO_ROUTE', exchange 'ex'"),
+            (publisher.To("EVENTS", new() { ["what"] = "paid", ["country"] = "pt" }), "destination 'EVENTS', exchange 'ex', routing key 'order.paid.pt'"),
             (publisher.ForExchange("ex").ForQueue("q"), "exchange 'ex', queue 'q'"),
             (publisher.ForExchange("ex"), "exchange 'ex'")
         })

@@ -76,12 +76,49 @@ await publisher.To("NEW_ORDERS").PublishAsync(order);
 | Setting | |
 |---|---|
 | `Exchange` | The name of the exchange. Required |
-| `RoutingKey` | Who receives the message is up to the topology, and may be no one. See [What a successful publish means](#what-a-successful-publish-means) |
+| `RoutingKey` | Who receives the message is up to the topology, and may be no one. See [What a successful publish means](#what-a-successful-publish-means). It may have [values given by the code](#routing-keys-with-values) |
 | `Queue` | The name of the queue that must receive the message. The exchange must have a binding whose routing key is the name of the queue |
 
 Set either `RoutingKey` or `Queue`, not both. With neither, the message has an empty routing key, which suits e.g. a `fanout` exchange.  
 
 `To` doesn't change the publisher: it returns another one, always for the same destination. Use the one that is returned. You may keep it and share it, even among threads, during its scope. See [Sharing among threads](#sharing-among-threads).  
+
+### Routing keys with values
+With a few routing keys, give each one its own destination: the configuration then shows all that the application publishes. When they depend on a value that is only known when publishing, such as a country or a store, write its name in braces:  
+```json
+"ORDER_EVENTS": { "Exchange": "orders", "RoutingKey": "order.{what}.{country}" }
+```
+```csharp
+await publisher.To("ORDER_EVENTS", new() { ["what"] = "paid", ["country"] = "pt" }).PublishAsync(order);
+```
+The code gives the values, and the configuration decides where they go in the routing key, here `order.paid.pt`.  
+
+**What is wrong is noticed before publishing.** A wrong template, such as one with a brace without its pair or a repeated name, keeps the application from starting. `To` throws an `ArgumentException` that tells everything to correct, when:  
+* A name has no value, or there is a value whose name isn't in the template. The letter case matters.
+* A value is empty or has a dot, which would add a word and change who receives the message.
+* A value is `*` or `#`, which are only wildcards in the binding of a queue.
+* The routing key would have more than 255 bytes, the limit of the protocol.
+
+If the values come from a user, check them before, as any other input.  
+
+**A value that is valid but wrong isn't noticed**, such as `PT` instead of `pt`: the message is `Published`, even if no queue is bound to receive it. So:  
+* Build the values in a single place, from types that only have what is valid:
+```csharp
+public enum What { Paid, Cancelled }
+public enum Country { Pt, Es }
+
+public record OrderEventKey(What What, Country Country)
+{
+    public Dictionary<string, string> Values => new() 
+    { 
+        ["what"] = What.ToString().ToLowerInvariant(), 
+        ["country"] = Country.ToString().ToLowerInvariant() 
+    };
+}
+```
+* Set an [alternate exchange](https://github.com/preira/FastCSharp/blob/main/RabbitCommon.sln/RabbitCommon/README.md#topology) in the broker, to keep the messages that no queue receives.
+
+All the messages of a batch have the same routing key, so publish a batch for each one. The values aren't sent in the message: if who receives it needs them, make them part of it.  
 
 ## Messages
 A message is published as JSON, written by `System.Text.Json` with its default options. **What counts is the type of the publisher, and not the one of the object.** With `IAsyncPublisher<Order>`, publishing an `Express`, which extends `Order`, only sends the properties of `Order`, and nothing tells that the others are missing. To send them, and to get an `Express` back in the subscriber, declare it in the base type:  
@@ -257,6 +294,9 @@ Send an IEnumerable of messages and they will be published in a single batch, in
 * If it returns `Unconfirmed`, or throws, **some may have been published**. Publishing the batch again duplicates them, so consumers must be able to handle duplicates.
 * `Timeout` isn't for the whole batch: it is how long to wait without getting any confirmation. So a large batch may take longer, as long as it advances. A single message that takes longer than that to send needs a longer `Timeout`.
 * All the messages are serialized before sending the first one, so the whole batch is in memory.
+
+## Migrating to 3.1
+* A `RoutingKey` may have [names in braces](#routing-keys-with-values). If yours already had braces, which used to be sent as they are, the application doesn't start, or `To` asks for the value. To keep it, give a value that has the braces.
 
 ## Migrating to 3.0
 **RabbitMQ 4.3 or later is required.**  

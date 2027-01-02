@@ -23,6 +23,8 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     private readonly RabbitExchange? exchange;
     // Null if the exchange was chosen instead.
     private readonly string? destinationKey;
+    // Otherwise the routing key is the one in the configuration, and the key of the destination is enough to find it.
+    private readonly bool isRoutingKeyBuilt;
     // The one that was injected, which the container disposes.
     private readonly AsyncRabbitPublisher<T>? injected;
     private readonly RabbitExchanges exchanges;
@@ -45,7 +47,7 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         this.handlers = [.. handlers ?? [], .. handlerList ?? []];
     }
 
-    private AsyncRabbitPublisher(AsyncRabbitPublisher<T> source, RabbitExchange exchange, string? queue = null, string? routingKey = null, string? destinationKey = null)
+    private AsyncRabbitPublisher(AsyncRabbitPublisher<T> source, RabbitExchange exchange, string? queue = null, string? routingKey = null, string? destinationKey = null, bool isRoutingKeyBuilt = false)
     {
         injected = source.injected ?? source;
         exchanges = source.exchanges;
@@ -55,13 +57,21 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
         this.queue = queue;
         this.routingKey = routingKey;
         this.destinationKey = destinationKey;
+        this.isRoutingKeyBuilt = isRoutingKeyBuilt;
     }
 
     /// <inheritdoc/>
-    public IAsyncPublisher<T> To(string destination)
+    public IAsyncPublisher<T> To(string destination) => To(destination, []);
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The values replace the names in braces of the RoutingKey in the configuration, such as order.{country}.
+    /// </remarks>
+    public IAsyncPublisher<T> To(string destination, Dictionary<string, string> values)
     {
+        ArgumentNullException.ThrowIfNull(values);
         var chosen = exchanges.GetDestination(destination);
-        return new AsyncRabbitPublisher<T>(this, chosen.Exchange, chosen.Queue, chosen.RoutingKey, destination);
+        return new AsyncRabbitPublisher<T>(this, chosen.Exchange, chosen.Queue, chosen.RoutingKey.Build(values), destination, chosen.RoutingKey.HasNames);
     }
 
     /// <inheritdoc/>
@@ -271,7 +281,7 @@ internal class AsyncRabbitPublisher<T> : IAsyncPublisher<T>
     /// The key is what the code knows, and the others are what the broker knows.
     /// </summary>
     private string Target(RabbitExchange destination) =>
-        $"{(destinationKey == null ? "" : $"destination '{destinationKey}', ")}exchange '{destination.Config.Name}'{(queue == null ? "" : $", queue '{queue}'")}";
+        $"{(destinationKey == null ? "" : $"destination '{destinationKey}', ")}exchange '{destination.Config.Name}'{(queue == null ? "" : $", queue '{queue}'")}{(isRoutingKeyBuilt ? $", routing key '{routingKey}'" : "")}";
 
     /// <summary>
     /// Null if publishing again may work.

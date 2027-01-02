@@ -79,6 +79,8 @@ public class OrdersWorker(ISubscriber<Order> subscriber, ILogger<OrdersWorker> l
 ```
 Run it with `dotnet run --urls http://localhost:5000` and visit http://localhost:5000/order/1. The browser shows `Published`, and the console `Received Order { Id = 1 }`. To remove RabbitMQ, run `docker rm -f -v rabbitmq`.  
 
+**Next, see [FastCSharp by example](https://github.com/preira/FastCSharp.TestRabbitImpl)**: 15 small applications that answer one question each, such as how to use several servers, a topic exchange or a circuit breaker, and what happens when something fails.  
+
 ## Packages
 ### Messaging
 | Package | What for | NuGet | Downloads |
@@ -122,6 +124,7 @@ Run it with `dotnet run --urls http://localhost:5000` and visit http://localhost
 * There is [no circuit breaker unless you add one](docs/adr/0001-circuit-breakers-are-chosen-by-the-application.md), and the publisher doesn't try again by itself.
 
 ## More
+* [Examples](https://github.com/preira/FastCSharp.TestRabbitImpl), ready to run with a RabbitMQ in a container.
 * [Changelog](CHANGELOG.md): what changes in each version. The README of each package tells how to migrate.
 * [Main decisions](docs/adr), and the reasons for them.
 * [Integration tests](Integration.Tests/README.md), with a real RabbitMQ in a container.

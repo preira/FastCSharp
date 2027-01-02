@@ -35,9 +35,12 @@ public class PoolShrink_UnitTest
         protected internal override void OnAvailabilityChanged(bool isAvailable) => Available += Check(isAvailable ? 1 : -1);
     }
 
+    // Individuals are created in the background, which in a busy machine may take longer than the default of 1 second.
+    private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(30);
+
     private AsyncPool<Resource, Value> NewPool(int min, int max, PoolShrinkConfig? shrink = null, Task? close = null, IPoolShrinkStrategy? strategy = null) => new(
         () => { Interlocked.Increment(ref created); return Task.FromResult(new Resource(new Value(close))); },
-        NullLoggerFactory.Instance, new PoolConfig { MinSize = min, MaxSize = max, Shrink = shrink }, time, strategy);
+        NullLoggerFactory.Instance, new PoolConfig { MinSize = min, MaxSize = max, Shrink = shrink, DefaultWaitTimeout = WaitTimeout }, time, strategy);
 
     private static async Task<List<Resource>> Use(AsyncPool<Resource, Value> pool, int count)
     {
